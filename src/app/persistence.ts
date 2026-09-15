@@ -6,6 +6,7 @@ import { ObjectRegistry, type ObjectTypeDef } from '../skin/ObjectRegistry';
 import { GroupRegistry, type GroupDef } from '../skin/GroupRegistry';
 import { SketchLayer, type Sketch } from './sketchLayer';
 import { AnnotationLayer, type Annotation } from './annotationLayer';
+import type { CameraScene } from './cameraScenes';
 import type { CustomIconDef } from '../skin/customIconLibrary';
 import type { CanvasBackground } from './theme';
 import type { EdgeId, NodeDef, EdgeDef, NodeId } from '../core/types';
@@ -113,6 +114,20 @@ export interface SavedFile {
    * same convention as canvasBackground/objectTypes) parse unchanged;
    * populateState falls back to no groups at all when absent. */
   groups?: GroupDef[];
+  /** Camera Scenes (2026-09-15, cameraScenes.ts) — named camera x/y/
+   * zoom snapshots. Optional, no version bump — same convention as
+   * every other field added here since objectTypes. Deliberately NOT
+   * routed through serializeState/populateState/clearAllStores'
+   * store-mutation parameters the way objectTypes/groups/annotations
+   * are: there's no class/store instance backing this (see
+   * cameraScenes.ts's own doc comment on why it's plain React state
+   * in App.tsx instead), so App.tsx reads/writes this field directly
+   * off the same raw SavedFile object it already has in hand at every
+   * save/load call site — exactly the pattern `settings` itself
+   * (gridSpacing/tickIntervalMs/canvasBackground) already uses,
+   * except `settings` gets a return value from populateState and this
+   * doesn't even need that, since it's read straight off `saved`. */
+  cameraScenes?: CameraScene[];
 }
 
 /** Reads everything out of the four live stores (they're the single
@@ -504,6 +519,7 @@ export function makeBlankProjectData(settings: CanvasSettings): SavedFile {
     settings,
     objectTypes: [],
     groups: [],
+    cameraScenes: [],
   };
 }
 

@@ -1,0 +1,121 @@
+/**
+ * Camera Scenes (2026-09-15 — Falcon: "its just managing the camera
+ * only first like camera position and zoom ... in the manage tab
+ * there will be scenes which will contain the exact zoom and
+ * positioning only ... when i click multiple scenes i will just get
+ * navigated to that exact view regardless of the changes"): a named
+ * snapshot of the camera's x/y/zoom. This is deliberately the first,
+ * smallest slice of the larger camera-path idea flagged in the build
+ * log's "Next up" backlog (the "longer-term keyframeable-camera
+ * 'final phase' idea"), scoped down to exactly what Falcon asked for
+ * this round rather than built as a scaffold for that bigger feature.
+ * If a keyframe timeline/playback/export feature happens later, it's
+ * free to reuse this same shape as one KIND of keyframe (a static
+ * "jump to this saved view" marker) rather than needing to replace it
+ * — but nothing here assumes that future exists.
+ *
+ * Lives in `app/` alongside `selection.ts`/`sketchLayer.ts` — pure
+ * UI/view-navigation state, no simulation meaning at all, the same
+ * reasoning `GroupRegistry.ts`'s own doc comment gives for living
+ * outside the Logic/Floor/Skin three-layer model (design doc §2).
+ *
+ * Kept as a plain data shape + a couple of pure helpers, not a class
+ * like sketchLayer.ts/GroupRegistry.ts: unlike those, nothing here is
+ * ever read from the hot per-frame canvas render loop (the smooth-
+ * transition tween below is driven by FluxCanvas's OWN ref-held state,
+ * not this file) — only ordinary React renders and the one-shot "jump"
+ * action ever touch a `CameraScene` object itself — so plain React
+ * state in App.tsx (`useState<CameraScene[]>`) is simpler and
+ * sufficient; a mutable class + manual re-render plumbing would be
+ * solving a problem this feature doesn't have.
+ *
+ * UI note (placement history, so a future session doesn't re-litigate
+ * it): first shipped as a Ribbon MANAGE-tab group; moved to
+ * PropertiesPanel's idle view per "i want the scenes reside at the
+ * options panel" — except Falcon meant the LEFT rail (LeftPanel.tsx,
+ * the one he's called "the options panel" since 2026-09-09's "i cant
+ * scroll the options panel" / overflowRowStyle.ts's own doc comment),
+ * not the right-docked PropertiesPanel. Final layout (2026-09-15,
+ * second pass): MANAGE tab's ribbon group has a "Scenes" tile
+ * (mirrors HOME's "More" tiles) that swaps LeftPanel into a
+ * CameraScenesPanel list (same list/rename/delete shape as FileTab's
+ * Projects list, including its window.prompt/window.confirm
+ * convention — see FileTab.tsx's own doc comment for why a real modal
+ * wasn't built for this either); clicking a scene there both jumps
+ * the camera to it AND selects it, so PropertiesPanel's right side
+ * shows that one scene's own properties (position, with an "Update
+ * position" button that overwrites it from the CURRENT live camera —
+ * not free-typed coordinates — plus the transition controls below).
+ */
+export interface CameraScene {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  zoom: number;
+  /** Falcon, second pass (2026-09-15): "each scene will have the
+   * animation kind of transition cause by default its so snappy and
+   * quick but i want to have an option like smooth transition with
+   * speed." 'instant' preserves the original first-pass behavior (a
+   * straight assignment, no per-frame work at all) — 'smooth' hands
+   * FluxCanvas's jumpToCamera an eased tween instead (see its own
+   * doc comment). Always present (not optional) so nothing downstream
+   * needs an `?? 'instant'` fallback scattered around; scenes loaded
+   * from an older saved project (before this field existed) are
+   * normalized to the 'instant' default by `normalizeCameraScenes`
+   * below, once, at load time. */
+  transitionKind: CameraSceneTransitionKind;
+  /** Only meaningful when transitionKind === 'smooth' — kept present
+   * (not optional) for the same "no scattered fallback" reason above.
+   * A named speed rather than a raw millisecond number: Falcon asked
+   * for "speed", not a duration dial, and a free-typed ms value has no
+   * intuitive feel without previewing it anyway. */
+  transitionSpeed: CameraSceneTransitionSpeed;
+  /** Third pass (Falcon: "i will have to add a time delay feature on
+   * the scene properties panel before the next scene to be played") --
+   * only meaningful during Animate Scenes playback (App.tsx's
+   * `playSceneAtIndex`): how long, after this scene's own transition
+   * finishes, to hold before advancing to the next one. Milliseconds
+   * for the same "no unit confusion downstream" reason x/y/zoom are
+   * plain numbers; the Properties panel input converts to/from
+   * seconds for typing. Always present, same backfill reasoning as
+   * transitionKind/transitionSpeed above. */
+  delayMs: number;
+}
+
+export type CameraSceneTransitionKind = 'instant' | 'smooth';
+export type CameraSceneTransitionSpeed = 'slow' | 'normal' | 'fast';
+
+/** Duration each named speed maps to, for FluxCanvas's tween — an
+ * ease-in-out curve (the same "Eased (ease-in-out)" pick Falcon made
+ * back when we first scoped a bigger keyframeable-camera feature;
+ * reused here now that a real transition exists, rather than
+ * inventing a different curve for this smaller feature). */
+export const CAMERA_SCENE_TRANSITION_DURATIONS_MS: Record<CameraSceneTransitionSpeed, number> = {
+  slow: 900,
+  normal: 500,
+  fast: 250,
+};
+
+export const DEFAULT_CAMERA_SCENE_TRANSITION_KIND: CameraSceneTransitionKind = 'instant';
+export const DEFAULT_CAMERA_SCENE_TRANSITION_SPEED: CameraSceneTransitionSpeed = 'normal';
+/** One second felt like a reasonable "you can actually see this scene
+ * before it moves on" default without being told otherwise. */
+export const DEFAULT_CAMERA_SCENE_DELAY_MS = 1000;
+
+/** Back-fills `transitionKind`/`transitionSpeed` on scenes saved by
+ * the first pass (before either field existed) or read from any
+ * external/partial source — the ONE place that assumption lives,
+ * rather than an `?? 'instant'` at every read site. Called once, at
+ * load time (App.tsx's project-open and project-switch paths), same
+ * spot persistence.ts's own "no version bump" optional-field
+ * convention expects a reader to backfill at. */
+export function normalizeCameraScenes(scenes: CameraScene[] | undefined): CameraScene[] {
+  if (!scenes) return [];
+  return scenes.map((s) => ({
+    ...s,
+    transitionKind: s.transitionKind ?? DEFAULT_CAMERA_SCENE_TRANSITION_KIND,
+    transitionSpeed: s.transitionSpeed ?? DEFAULT_CAMERA_SCENE_TRANSITION_SPEED,
+    delayMs: s.delayMs ?? DEFAULT_CAMERA_SCENE_DELAY_MS,
+  }));
+}

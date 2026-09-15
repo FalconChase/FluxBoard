@@ -13,6 +13,14 @@ import { StatusBar } from './StatusBar';
 import { PropertiesPanel } from './PropertiesPanel';
 import { ObjectRegistryManager } from './ObjectRegistryManager';
 import { collapseSelection, type Selection } from './selection';
+import {
+  normalizeCameraScenes,
+  DEFAULT_CAMERA_SCENE_TRANSITION_KIND,
+  DEFAULT_CAMERA_SCENE_TRANSITION_SPEED,
+  DEFAULT_CAMERA_SCENE_DELAY_MS,
+  CAMERA_SCENE_TRANSITION_DURATIONS_MS,
+  type CameraScene,
+} from './cameraScenes';
 import { SketchLayer, getSketchReshapePoints, applySketchReshapePoints, type Sketch, type SketchAttachment, type SketchSegment } from './sketchLayer';
 import { AnnotationLayer, type AnnotationIconKind } from './annotationLayer';
 import { CustomIconLibrary, type CustomIconDef } from '../skin/customIconLibrary';
@@ -305,29 +313,57 @@ function isCopperCompatible(kind: NodeKind): boolean {
  * senses and triggers signal[,] the command node is the one has
  * command on it"; generalized 2026-09-11 for the Command/Counter/Time
  * extension's role split — "Command is the ONLY actuator... nothing
- * else applies an effect to another node"): unlike every other node's
- * real physical input, each of these kinds' one signal-only input slot
- * (portCapacity.ts's NATURAL_PORT_CAPACITY) may ONLY ever be filled by
- * a Command node's signal -- never a Sensor's directly, even though a
- * Sensor is ultimately what drives that Command. None of these four
- * has an onItemArrival that reads this slot as a physical item either,
- * so a real item wired in here would simply vanish, the same
- * conservation gap isCopperCompatible/touchesSensor already guards
- * Sensor's own ports against. 'gate' is the newest addition — the
- * breaking change: Gate's OWN Sensor connection (built 2026-09-09) is
- * superseded, and any pre-existing live Sensor->Gate wire is spliced
- * through an auto-inserted Command at load time instead (see
- * persistence.ts's migrateSensorGateToCommand) rather than silently
- * breaking. One-directional on purpose: every one of these kinds may
- * still freely SOURCE an edge to anything its normal output cap
- * already allows -- this only restricts what may TARGET it. Checked as
- * its own rule at every edge/sketch-convert call site rather than
- * folded into that site's `touchesSensor` check, since this one is
- * asymmetric where that one is symmetric (and doesn't require a Sensor
- * be involved at all -- Command -> Source/Gate/Counter/Time never
- * touches a Sensor directly). */
+ * else applies an effect to another node").
+ *
+ * NARROWED 2026-09-14 (bug fix — Falcon, docking a Source to both a
+ * Command and a Sensor, then finding he could no longer wire an
+ * ordinary real product path from Source to a Counter: "a counter only
+ * accepts an incoming connection from a Command node"): this used to
+ * include 'gate' and 'counter' too, on the theory that it protects
+ * "each of these kinds' ONE signal-only input slot" — but the check
+ * itself never actually distinguished WHICH of a Gate/Counter's two
+ * input slots a new edge was headed for, so it blocked BOTH — including
+ * their genuine real-item physical input (a Gate forwards a real
+ * arrival, gate.ts; a Counter tallies one, counter.ts — neither is a
+ * signal-only kind the way Source/Time are). Narrowed to just 'source'
+ * and 'time', the two kinds whose onItemArrival truly doesn't exist at
+ * all (portCapacity.ts) — every incoming edge on THOSE can only ever be
+ * a signal, so blocking every non-Command sender is still correct
+ * there, unchanged. Gate/Counter's own "a Sensor may never drive it
+ * directly, only through a Command" rule (the actual breaking change
+ * from 2026-09-09/11 this function was protecting) now lives in
+ * `sensorMustRouteThroughCommand` below instead — a real item edge
+ * from any ordinary upstream node is exactly the case this narrowing
+ * re-opens, and it's the case Falcon actually needed.
+ *
+ * One-directional on purpose: every one of these kinds may still freely
+ * SOURCE an edge to anything its normal output cap already allows --
+ * this only restricts what may TARGET it. Checked as its own rule at
+ * every edge/sketch-convert call site rather than folded into that
+ * site's `touchesSensor` check, since this one is asymmetric where that
+ * one is symmetric (and doesn't require a Sensor be involved at all --
+ * Command -> Source/Time never touches a Sensor directly). */
 function isCommandOnlyTarget(targetKind: NodeKind): boolean {
-  return targetKind === 'source' || targetKind === 'gate' || targetKind === 'counter' || targetKind === 'time';
+  return targetKind === 'source' || targetKind === 'time';
+}
+
+/** Gate/Counter's narrower sibling rule to `isCommandOnlyTarget` above
+ * (split out 2026-09-14 in the same bug fix): unlike Source/Time, a
+ * Gate or Counter DOES have a real physical input meant for an ordinary
+ * upstream node (gate.ts forwards a real arrival while open; counter.ts
+ * tallies one) — so it can't be Command-only across the board. What
+ * must still hold, though, is the actual 2026-09-09/11 breaking change
+ * this was guarding: a Sensor may never drive a Gate or Counter
+ * directly any more, only through a Command (gate.ts's own
+ * breaking-change doc comment; persistence.ts's
+ * migrateSensorGateToCommand splices any old live Sensor->Gate wire at
+ * load time for exactly this reason). So this only blocks a SENSOR
+ * specifically -- every other kind (Source, Buffer, Distributor,
+ * Command, ...) may still wire a real item straight into a Gate/
+ * Counter's physical input, same as any other ordinary node pair,
+ * subject only to the usual maxInputs cap further down. */
+function sensorMustRouteThroughCommand(targetKind: NodeKind): boolean {
+  return targetKind === 'gate' || targetKind === 'counter';
 }
 
 /** Command's own connectivity rule (2026-09-10, same-day follow-up —
@@ -434,6 +470,90 @@ export function App() {
   // to be real React state, since the ribbon/properties panel need to
   // re-render on those.
   const [selection, setSelection] = useState<Selection | null>(null);
+  // Camera Scenes (2026-09-15, second pass): which scene is selected
+  // for editing in PropertiesPanel -- a separate piece of state from
+  // `selection` above rather than a new `Selection` variant, since
+  // that union is specifically "what's selected ON THE CANVAS"
+  // (selection.ts's own doc comment) and a scene never arises from a
+  // canvas click/marquee. `updateSelection` below is the ONE place
+  // `selection` should be set from here on (every pre-existing
+  // setSelection call site in this file was renamed to it) so that
+  // selecting anything on the canvas always clears a lingering scene
+  // selection -- the two are mutually exclusive, and PropertiesPanel
+  // trusts that instead of re-checking both on every branch.
+  const [selectedCameraSceneId, setSelectedCameraSceneId] = useState<string | null>(null);
+  function updateSelection(next: Selection | null): void {
+    setSelectedCameraSceneId(null);
+    setSelection(next);
+  }
+
+  /** Animate Scenes (Falcon, third pass: "this ANIMATE SCENES button
+   * will allow to continuously play or auto play according with
+   * respect to the arrangement of the scene lists"). `animatingSceneId`
+   * non-null both drives the Ribbon button's ON/OFF look and marks
+   * playback as active -- there's deliberately no separate boolean, so
+   * the two can't drift out of sync. The timeout chain itself lives in
+   * a ref (not state) since it's a plain scheduling handle, not
+   * something any render needs to read. */
+  const [animatingSceneId, setAnimatingSceneId] = useState<string | null>(null);
+  const sceneAnimationTimeoutRef = useRef<number | null>(null);
+
+  function stopSceneAnimation(): void {
+    if (sceneAnimationTimeoutRef.current !== null) {
+      window.clearTimeout(sceneAnimationTimeoutRef.current);
+      sceneAnimationTimeoutRef.current = null;
+    }
+    setAnimatingSceneId(null);
+  }
+
+  // Unmount safety -- nothing else clears this timeout if the
+  // component goes away mid-playback.
+  useEffect(() => {
+    return () => {
+      if (sceneAnimationTimeoutRef.current !== null) window.clearTimeout(sceneAnimationTimeoutRef.current);
+    };
+  }, []);
+
+  /** Plays `cameraScenes[index]`, then schedules `index + 1` after that
+   * scene's own transition duration plus its own delay -- each scene
+   * carries its own pacing, there's no single global speed. Falling
+   * off the end (index >= length) is the auto-stop Falcon asked for:
+   * "the animation will auto stop once the last scene was played" --
+   * no wraparound back to the first scene. */
+  function playSceneAtIndex(index: number): void {
+    if (index >= cameraScenes.length) {
+      stopSceneAnimation();
+      return;
+    }
+    const scene = cameraScenes[index];
+    if (!scene) {
+      stopSceneAnimation();
+      return;
+    }
+    setAnimatingSceneId(scene.id);
+    fluxCanvasRef.current?.jumpToCamera(scene.x, scene.y, scene.zoom, {
+      kind: scene.transitionKind,
+      speed: scene.transitionSpeed,
+    });
+    const transitionMs = scene.transitionKind === 'smooth' ? CAMERA_SCENE_TRANSITION_DURATIONS_MS[scene.transitionSpeed] : 0;
+    sceneAnimationTimeoutRef.current = window.setTimeout(() => {
+      playSceneAtIndex(index + 1);
+    }, transitionMs + scene.delayMs);
+  }
+
+  function handleToggleSceneAnimation(): void {
+    if (animatingSceneId !== null) {
+      stopSceneAnimation();
+      return;
+    }
+    if (cameraScenes.length === 0) return;
+    // A canvas/scene selection sitting open while the camera auto-jumps
+    // around would leave PropertiesPanel showing stale properties for
+    // wherever the user last clicked -- clear both before playback.
+    setSelection(null);
+    setSelectedCameraSceneId(null);
+    playSceneAtIndex(0);
+  }
   const [placementKind, setPlacementKind] = useState<NodeKind | null>(null);
   // Falcon, 2026-09-03: wants an 8-unit grid, on by default (was
   // 64/off) — snap-to-grid is still an F8/ribbon toggle, just starts
@@ -454,14 +574,22 @@ export function App() {
   const [activeRibbonTab, setActiveRibbonTab] = useState<RibbonTab>('home');
   // Falcon, 2026-09-09 ("i want the icons to be in the left side
   // pannel never to collapse the ribbon in order to not scroll
-  // sideward"): LeftPanel now swaps between the Projects list and the
-  // full built-in icon library depending on this. Only INSERT's
-  // "More" tile (Ribbon.tsx) sets it to 'icons' -- switching to any
-  // OTHER ribbon tab resets it back to 'projects' below, matching
-  // Falcon's "projects will only show when home tab was clicked"
-  // (generalized to "any tab that isn't INSERT", since the icon view
-  // only makes sense while INSERT is active).
-  const [leftPanelView, setLeftPanelView] = useState<'projects' | 'icons' | 'nodes' | 'paths' | 'modify'>('projects');
+  // sideward"): LeftPanel (Falcon's "options panel") now swaps between
+  // the Projects list and the full built-in icon library depending on
+  // this.
+  //
+  // Revised 2026-09-15 (second pass): the previous reset rule here
+  // ("any tab that isn't INSERT resets to 'projects'") didn't actually
+  // match the "projects will only show when home tab was clicked" it
+  // claimed to implement -- MANAGE/VIEW/TOOLS all fell through to
+  // 'projects' too. Fixed for real this time in onTabChange below:
+  // HOME -> 'projects', MANAGE -> 'cameraScenes' via its own "Scenes"
+  // tile (onShowCameraScenes), INSERT left alone (its own "More" tile
+  // is the only thing that changes it), everything else -> 'none'
+  // (matches nothing below, so the rail just renders empty).
+  const [leftPanelView, setLeftPanelView] = useState<'projects' | 'icons' | 'nodes' | 'paths' | 'modify' | 'cameraScenes' | 'none'>(
+    'projects',
+  );
   const [armedEdgeStyle, setArmedEdgeStyle] = useState<EdgeStyle | null>(null);
   // Planning sketches (Falcon, 2026-09-03): pure visual scratch lines,
   // no simulation meaning, not tied to any node — sketchArmed mirrors
@@ -512,6 +640,11 @@ export function App() {
   // BACKGROUND COLOR" — per-project, persisted alongside gridSpacing/
   // tickIntervalMs in CanvasSettings.
   const [canvasBackground, setCanvasBackground] = useState<CanvasBackground>('white');
+  // Camera Scenes (2026-09-15, cameraScenes.ts) — named camera x/y/zoom
+  // snapshots, listed/managed from the Ribbon's Manage tab. Plain React
+  // state (not a class store) since nothing here is ever read from the
+  // hot per-frame canvas loop — see cameraScenes.ts's own doc comment.
+  const [cameraScenes, setCameraScenes] = useState<CameraScene[]>([]);
   const [cursorWorldPosition, setCursorWorldPosition] = useState<Point | null>(null);
   const [isRunning, setIsRunning] = useState(true);
   const fluxCanvasRef = useRef<FluxCanvasHandle | null>(null);
@@ -536,6 +669,8 @@ export function App() {
   tickIntervalMsRef.current = tickIntervalMs;
   const canvasBackgroundRef = useRef(canvasBackground);
   canvasBackgroundRef.current = canvasBackground;
+  const cameraScenesRef = useRef(cameraScenes);
+  cameraScenesRef.current = cameraScenes;
 
   /** Undo/redo (Falcon, 2026-09-05: "i want to activate the undo and
    * redo features also"). Implemented as full-project snapshots —
@@ -676,7 +811,8 @@ export function App() {
           tickIntervalMs: tickIntervalMsRef.current,
           canvasBackground: canvasBackgroundRef.current,
         };
-        const data = legacy ?? serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings);
+        const data =
+          legacy ?? { ...serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings), cameraScenes: [] };
         await saveProjectFile(id, data);
         manifest = {
           activeProjectId: id,
@@ -694,6 +830,9 @@ export function App() {
         setGridSpacing(settings.gridSpacing);
         setTickIntervalMs(settings.tickIntervalMs);
         setCanvasBackground(settings.canvasBackground ?? 'white');
+        setCameraScenes(normalizeCameraScenes(activeData.cameraScenes));
+        setSelectedCameraSceneId(null);
+        stopSceneAnimation();
         advanceNextIdPast(nextIdRef, [
           ...activeData.nodes.map((n) => n.id),
           ...activeData.edges.map((e) => e.id),
@@ -759,7 +898,11 @@ export function App() {
         canvasBackground: canvasBackgroundRef.current,
       };
       const saved = serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings);
-      void saveProjectFile(activeProjectIdRef.current, saved);
+      // Camera Scenes (2026-09-15) — view state, same as `settings`
+      // above, so it rides the autosave but (see captureContentSnapshot
+      // below) deliberately stays OUT of the undo/redo content
+      // fingerprint, same treatment `settings` itself already gets.
+      void saveProjectFile(activeProjectIdRef.current, { ...saved, cameraScenes: cameraScenesRef.current });
     }
 
     const intervalId = window.setInterval(doSave, 3000);
@@ -834,7 +977,7 @@ export function App() {
     undoIndexRef.current = index;
     undoLastSeenRef.current = contentFingerprint(snap);
     undoDirtyRef.current = false;
-    setSelection(null);
+    updateSelection(null);
     setCanUndo(undoIndexRef.current > 0);
     setCanRedo(undoIndexRef.current < undoHistoryRef.current.length - 1);
     undoRestoringRef.current = false;
@@ -957,7 +1100,7 @@ export function App() {
       canvasBackground: canvasBackgroundRef.current,
     };
     const saved = serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings);
-    await saveProjectFile(activeProjectIdRef.current, saved);
+    await saveProjectFile(activeProjectIdRef.current, { ...saved, cameraScenes: cameraScenesRef.current });
   }
 
   /** Writes the manifest with a given active id + project list, and
@@ -986,6 +1129,9 @@ export function App() {
       setGridSpacing(settings.gridSpacing);
       setTickIntervalMs(settings.tickIntervalMs);
       setCanvasBackground(settings.canvasBackground ?? 'white');
+      setCameraScenes(normalizeCameraScenes(data.cameraScenes));
+      setSelectedCameraSceneId(null);
+      stopSceneAnimation();
       advanceNextIdPast(nextIdRef, [
         ...data.nodes.map((n) => n.id),
         ...data.edges.map((e) => e.id),
@@ -996,7 +1142,7 @@ export function App() {
       nextIdRef.current = 1;
     }
     resetUndoHistory();
-    setSelection(null);
+    updateSelection(null);
     activeProjectIdRef.current = id;
     setActiveProjectId(id);
     persistManifest(
@@ -1020,9 +1166,11 @@ export function App() {
     setGridSpacing(settings.gridSpacing);
     setTickIntervalMs(settings.tickIntervalMs);
     setCanvasBackground(settings.canvasBackground ?? 'white');
+    setCameraScenes([]);
+    setSelectedCameraSceneId(null);
     nextIdRef.current = 1;
     resetUndoHistory();
-    setSelection(null);
+    updateSelection(null);
     activeProjectIdRef.current = id;
     setActiveProjectId(id);
     persistManifest(id, [...projects, { id, name, lastOpenedAt: Date.now() }]);
@@ -1160,7 +1308,7 @@ export function App() {
         if (!alreadyThisGroup) {
           const def = groupRegistry.get(groupId);
           if (def) {
-            setSelection({ type: 'multi', nodeIds: def.nodeIds, edgeIds: def.edgeIds, sketchIds: def.sketchIds, groupId });
+            updateSelection({ type: 'multi', nodeIds: def.nodeIds, edgeIds: def.edgeIds, sketchIds: def.sketchIds, groupId });
             return;
           }
         }
@@ -1168,7 +1316,7 @@ export function App() {
         // fall through to select the specific member clicked.
       }
     }
-    setSelection(next);
+    updateSelection(next);
   }
 
   function handleDeleteSelection(): void {
@@ -1186,7 +1334,7 @@ export function App() {
     } else {
       deleteEdgeOnly(selection.id);
     }
-    setSelection(null);
+    updateSelection(null);
   }
 
   /** Duplicate tool (FBP014, 2026-09-05) — clones every node in the
@@ -1268,7 +1416,7 @@ export function App() {
       skinConfig.setEdgeSkin(newEdgeId, skinConfig.getEdgeSkin(edge.id));
     }
 
-    setSelection(newIds.length === 1 ? { type: 'node', id: newIds[0]! } : { type: 'multi', nodeIds: newIds, edgeIds: [], sketchIds: [] });
+    updateSelection(newIds.length === 1 ? { type: 'node', id: newIds[0]! } : { type: 'multi', nodeIds: newIds, edgeIds: [], sketchIds: [] });
   }
 
   /** FBP016 (2026-09-06, "flip(horisontally,vertically) ...
@@ -1332,7 +1480,7 @@ export function App() {
     }
     const id = `group-${nextIdRef.current++}`;
     groupRegistry.create(id, nodeIds, edgeIds, sketchIds);
-    setSelection({ type: 'multi', nodeIds, edgeIds, sketchIds, groupId: id });
+    updateSelection({ type: 'multi', nodeIds, edgeIds, sketchIds, groupId: id });
   }
 
   /** FBP016 (2026-09-06, "ungroup/explode reverting the group into as
@@ -1343,7 +1491,7 @@ export function App() {
   function handleUngroupSelection(): void {
     if (!selection || selection.type !== 'multi' || !selection.groupId) return;
     groupRegistry.dissolve(selection.groupId);
-    setSelection({ type: 'multi', nodeIds: selection.nodeIds, edgeIds: selection.edgeIds, sketchIds: selection.sketchIds });
+    updateSelection({ type: 'multi', nodeIds: selection.nodeIds, edgeIds: selection.edgeIds, sketchIds: selection.sketchIds });
   }
 
   function handlePlaceNode(kind: NodeKind, worldPoint: Point): void {
@@ -1360,7 +1508,7 @@ export function App() {
     const id = `user-node-${nextIdRef.current++}`;
     graph.addNode({ id, kind, config: defaultConfigFor(kind) });
     floorLayout.setNodePosition(id, worldPoint);
-    setSelection({ type: 'node', id });
+    updateSelection({ type: 'node', id });
     setPlacementKind(null);
   }
 
@@ -1413,6 +1561,15 @@ export function App() {
     }
     if (isCommandOnlyTarget(targetNode.kind) && sourceNode.kind !== 'command') {
       flashMessage(`A ${targetNode.kind} only accepts an incoming connection from a Command node.`);
+      return;
+    }
+    // 2026-09-14 bug fix (see sensorMustRouteThroughCommand's own doc
+    // comment): a Gate/Counter's real physical input is fair game for
+    // any ordinary node — only a Sensor is barred from driving one
+    // directly, the actual rule isCommandOnlyTarget used to (over-)
+    // enforce for these two kinds.
+    if (sensorMustRouteThroughCommand(targetNode.kind) && sourceNode.kind === 'sensor') {
+      flashMessage(`A Sensor can't drive a ${targetNode.kind} directly — wire it through a Command node instead.`);
       return;
     }
     const touchesCommand = sourceNode.kind === 'command' || targetNode.kind === 'command';
@@ -1504,7 +1661,7 @@ export function App() {
       skinConfig.setEdgeSkin(id, { style });
       setArmedEdgeStyle(null);
     }
-    setSelection({ type: 'edge', id });
+    updateSelection({ type: 'edge', id });
   }
 
   /** Docking (design doc §5.6, 2026-09-09 — "attaching the node
@@ -1812,7 +1969,7 @@ export function App() {
       // wire, not a physical conveyor.
       skinConfig.setEdgeSkin(id, { style: 'copper' });
     }
-    setSelection({ type: 'node', id: movingNodeId });
+    updateSelection({ type: 'node', id: movingNodeId });
     flashMessage(`Docked ${edgeTargetNode.kind} to ${edgeSourceNode.kind}.`);
   }
 
@@ -1910,7 +2067,7 @@ export function App() {
    * next marquee drag decides the area, and only what actually falls
    * inside that box, of the armed kind(s), joins the selection. */
   function handleQuickSelect(kind: 'all' | 'nodes' | 'paths' | 'sketches'): void {
-    setSelection(null);
+    updateSelection(null);
     handleArmMultiSelect(true);
     setQuickSelectFilter(kind);
   }
@@ -1950,7 +2107,7 @@ export function App() {
     } else {
       annotationLayer.add({ id, position, kind: 'icon', icon: payload.icon });
     }
-    setSelection({ type: 'annotation', id });
+    updateSelection({ type: 'annotation', id });
   }
 
   /** Falcon, 2026-09-09 ("import svgs or images for user custom" —
@@ -1982,6 +2139,117 @@ export function App() {
     void saveCustomIconLibraryFile(customIconLibrary.getAll());
   }
 
+  /** Camera Scenes (2026-09-15, cameraScenes.ts). "Save current view"
+   * (LeftPanel's CameraScenesPanel) reads the live camera through
+   * FluxCanvas's imperative handle (nothing about the camera's
+   * position is ever mirrored into React state day to day — this is
+   * the one place it gets read out). No-ops silently if the handle
+   * isn't ready yet (mirrors every other fluxCanvasRef call in this
+   * file) — there's nothing sensible to save without a live camera to
+   * read. New scenes default to an instant transition — the smooth
+   * option (second pass, below) is opt-in per scene. */
+  function handleSaveCameraScene(name: string): void {
+    const snapshot = fluxCanvasRef.current?.getCameraSnapshot();
+    if (!snapshot) return;
+    const id = `camera-scene-${nextIdRef.current++}`;
+    setCameraScenes((prev) => [
+      ...prev,
+      {
+        id,
+        name,
+        ...snapshot,
+        transitionKind: DEFAULT_CAMERA_SCENE_TRANSITION_KIND,
+        transitionSpeed: DEFAULT_CAMERA_SCENE_TRANSITION_SPEED,
+        delayMs: DEFAULT_CAMERA_SCENE_DELAY_MS,
+      },
+    ]);
+  }
+
+  /** Clicking a scene in LeftPanel's list (Falcon, second pass: "when
+   * i click the scenes tab it will ... the scenes list appear on the
+   * options panel and the properties panel will show a scene's
+   * respective properties"): does both jobs in one click -- selects
+   * the scene (clearing any canvas selection, so PropertiesPanel shows
+   * ITS view) and jumps the camera there, using that scene's own
+   * transition setting. */
+  function handleSelectCameraScene(id: string): void {
+    const scene = cameraScenes.find((s) => s.id === id);
+    if (!scene) return;
+    // Manually picking a scene while Animate Scenes is mid-playback
+    // would otherwise fight the running timeout for the camera.
+    stopSceneAnimation();
+    setSelection(null);
+    setSelectedCameraSceneId(id);
+    fluxCanvasRef.current?.jumpToCamera(scene.x, scene.y, scene.zoom, { kind: scene.transitionKind, speed: scene.transitionSpeed });
+  }
+
+  /** Re-jumps to an already-selected scene without touching selection
+   * -- PropertiesPanel's "Jump here" button, mainly for previewing a
+   * transition-speed change without leaving that view. */
+  function handleJumpToCameraScene(id: string): void {
+    const scene = cameraScenes.find((s) => s.id === id);
+    if (!scene) return;
+    fluxCanvasRef.current?.jumpToCamera(scene.x, scene.y, scene.zoom, { kind: scene.transitionKind, speed: scene.transitionSpeed });
+  }
+
+  function handleRenameCameraScene(id: string, name: string): void {
+    setCameraScenes((prev) => prev.map((s) => (s.id === id ? { ...s, name } : s)));
+  }
+
+  /** PropertiesPanel's "Update position" (Falcon, second pass: "can be
+   * changed the position like 'update position' and overrides the
+   * current position") -- overwrites the scene's stored x/y/zoom with
+   * whatever the LIVE camera is doing right now, not free-typed
+   * coordinates (which would be meaningless without visual context). */
+  function handleUpdateCameraScenePosition(id: string): void {
+    const snapshot = fluxCanvasRef.current?.getCameraSnapshot();
+    if (!snapshot) return;
+    setCameraScenes((prev) => prev.map((s) => (s.id === id ? { ...s, ...snapshot } : s)));
+  }
+
+  function handleUpdateCameraSceneTransition(
+    id: string,
+    transitionKind: CameraScene['transitionKind'],
+    transitionSpeed: CameraScene['transitionSpeed'],
+  ): void {
+    setCameraScenes((prev) => prev.map((s) => (s.id === id ? { ...s, transitionKind, transitionSpeed } : s)));
+  }
+
+  function handleUpdateCameraSceneDelay(id: string, delayMs: number): void {
+    setCameraScenes((prev) => prev.map((s) => (s.id === id ? { ...s, delayMs } : s)));
+  }
+
+  function handleDeleteCameraScene(id: string): void {
+    setCameraScenes((prev) => prev.filter((s) => s.id !== id));
+    // A deleted scene can't stay "selected" -- PropertiesPanel would
+    // otherwise keep showing a Delete/Update UI for a scene that no
+    // longer exists in `cameraScenes`.
+    setSelectedCameraSceneId((prev) => (prev === id ? null : prev));
+  }
+
+  /** LeftPanel's up/down arrows (Falcon, third pass: "add rearranging
+   * features for scenes like reordering... i only want up and down
+   * since the properties panel is where the editing and deleting
+   * happens"). Order is just array order -- swapping the scene with
+   * its neighbor is the whole operation, no separate "position" field
+   * to keep in sync. A no-op past either end (index out of range)
+   * rather than wrapping around. */
+  function handleMoveCameraScene(id: string, direction: 'up' | 'down'): void {
+    setCameraScenes((prev) => {
+      const index = prev.findIndex((s) => s.id === id);
+      if (index === -1) return prev;
+      const targetIndex = direction === 'up' ? index - 1 : index + 1;
+      if (targetIndex < 0 || targetIndex >= prev.length) return prev;
+      const current = prev[index];
+      const target = prev[targetIndex];
+      if (!current || !target) return prev;
+      const next = [...prev];
+      next[index] = target;
+      next[targetIndex] = current;
+      return next;
+    });
+  }
+
   function handleUpdateAnnotationLabel(id: string, label: string): void {
     annotationLayer.update(id, { label });
   }
@@ -2011,7 +2279,7 @@ export function App() {
       fromAttachment: fromOk ? fromAttachment! : null,
       toAttachment: toOk ? toAttachment! : null,
     });
-    setSelection({ type: 'sketch', id });
+    updateSelection({ type: 'sketch', id });
     setSketchArmed(false);
   }
 
@@ -2088,6 +2356,11 @@ export function App() {
     }
     if (isCommandOnlyTarget(targetNode.kind) && sourceNode.kind !== 'command') {
       flashMessage(`Can't convert \u2014 a ${targetNode.kind} only accepts an incoming connection from a Command node.`);
+      return;
+    }
+    // 2026-09-14 bug fix \u2014 same narrowing as handleCreateEdge above.
+    if (sensorMustRouteThroughCommand(targetNode.kind) && sourceNode.kind === 'sensor') {
+      flashMessage(`Can't convert \u2014 a Sensor can't drive a ${targetNode.kind} directly, only through a Command node.`);
       return;
     }
     const touchesCommand = sourceNode.kind === 'command' || targetNode.kind === 'command';
@@ -2170,7 +2443,7 @@ export function App() {
       skinConfig.setEdgeSkin(id, { style });
     }
     sketchLayer.remove(sketchId);
-    setSelection({ type: 'edge', id });
+    updateSelection({ type: 'edge', id });
   }
 
   /** Multi-select's batch "Convert to path" (Falcon, 2026-09-05: "the
@@ -2213,6 +2486,11 @@ export function App() {
         continue;
       }
       if (isCommandOnlyTarget(targetNode.kind) && sourceNode.kind !== 'command') {
+        skippedIncompatible++;
+        continue;
+      }
+      // 2026-09-14 bug fix — same narrowing as handleCreateEdge above.
+      if (sensorMustRouteThroughCommand(targetNode.kind) && sourceNode.kind === 'sensor') {
         skippedIncompatible++;
         continue;
       }
@@ -2289,7 +2567,7 @@ export function App() {
       if (skippedIncompatible > 0) reasons.push(`${skippedIncompatible} incompatible wiring`);
       flashMessage(`${converted} converted, ${skipped} skipped \u2014 ${reasons.join(', ')}.`);
     }
-    setSelection(null);
+    updateSelection(null);
   }
 
   /** Multi-select's batch "Convert all" for a paths-only selection —
@@ -2380,10 +2658,19 @@ export function App() {
         activeTab={activeRibbonTab}
         onTabChange={(tab) => {
           setActiveRibbonTab(tab);
-          // Leaving INSERT means the icon library view no longer
-          // applies -- back to Projects (Falcon: "projects will only
-          // show when home tab was clicked").
-          if (tab !== 'insert') setLeftPanelView('projects');
+          // Falcon, 2026-09-15 (second pass -- the previous version of
+          // this check didn't actually implement the rule its own
+          // comment claimed): "i want it the projects list only
+          // visible only when i go to home tab". Every tab starts
+          // blank ('none') except HOME ('projects'); leaving INSERT is
+          // the one exception (keeps whatever it was showing -- its
+          // own "More" tile is the only thing that changes it).
+          // Landing on MANAGE is deliberately blank too, not an
+          // automatic 'cameraScenes' -- its own "Scenes" tile
+          // (onShowCameraScenes below) is what shows that list, same
+          // "click to see it" gesture as every other "More" tile.
+          if (tab === 'home') setLeftPanelView('projects');
+          else if (tab !== 'insert') setLeftPanelView('none');
         }}
         armedKind={placementKind}
         onArmKind={handleArmNodeKind}
@@ -2434,6 +2721,10 @@ export function App() {
         onShowMoreNodes={() => setLeftPanelView('nodes')}
         onShowMorePaths={() => setLeftPanelView('paths')}
         onShowMoreModify={() => setLeftPanelView('modify')}
+        onShowCameraScenes={() => setLeftPanelView('cameraScenes')}
+        isAnimatingScenes={animatingSceneId !== null}
+        canAnimateScenes={cameraScenes.length > 0}
+        onToggleSceneAnimation={handleToggleSceneAnimation}
       />
       <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
         <LeftPanel
@@ -2445,6 +2736,11 @@ export function App() {
           onDeleteProject={handleDeleteProject}
           view={leftPanelView}
           onBackToProjects={() => setLeftPanelView('projects')}
+          cameraScenes={cameraScenes}
+          activeCameraSceneId={selectedCameraSceneId}
+          onSaveCameraScene={handleSaveCameraScene}
+          onSelectCameraScene={handleSelectCameraScene}
+          onMoveCameraScene={handleMoveCameraScene}
           armedKind={placementKind}
           onArmKind={handleArmNodeKind}
           armedEdgeStyle={armedEdgeStyle}
@@ -2528,6 +2824,14 @@ export function App() {
           onPinSketchEnd={handlePinSketchEnd}
           onBatchConvertSketches={handleBatchConvertSketches}
           onBatchRestyleEdges={handleBatchRestyleEdges}
+          selectedCameraScene={cameraScenes.find((s) => s.id === selectedCameraSceneId) ?? null}
+          onCloseCameraScene={() => setSelectedCameraSceneId(null)}
+          onRenameCameraScene={handleRenameCameraScene}
+          onJumpToCameraScene={handleJumpToCameraScene}
+          onUpdateCameraScenePosition={handleUpdateCameraScenePosition}
+          onUpdateCameraSceneTransition={handleUpdateCameraSceneTransition}
+          onUpdateCameraSceneDelay={handleUpdateCameraSceneDelay}
+          onDeleteCameraScene={handleDeleteCameraScene}
         />
       </div>
       <StatusBar

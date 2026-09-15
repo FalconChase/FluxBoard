@@ -28,6 +28,7 @@ import { AnnotationLayer, type Annotation, type AnnotationIconKind } from './ann
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_DEFAULT_FONT_FAMILY } from '../skin/annotationIcons';
 import { CANVAS_THEMES, type CanvasBackground } from './theme';
+import { CAMERA_SCENE_TRANSITION_DURATIONS_MS, type CameraSceneTransitionKind, type CameraSceneTransitionSpeed } from './cameraScenes';
 
 /** Falcon, 2026-09-05 ("no way to end the continuous lines... so im
  * proposing a path style... 'single path','polypath'"): which gesture
@@ -258,9 +259,38 @@ interface FluxCanvasProps {
 
 /** Imperative handle (App.tsx's Play/Pause button lives in the bottom
  * bar, outside this component, but the sim driver it controls is only
- * ever created inside FluxCanvas's own effect). */
+ * ever created inside FluxCanvas's own effect).
+ *
+ * getCameraSnapshot/jumpToCamera (2026-09-15, Camera Scenes — Falcon:
+ * "camera position and zoom only ... when i click multiple scenes i
+ * will just get navigated to that exact view"): same shape as
+ * toggleRunning above -- the live `Camera` instance is also only ever
+ * created inside this component's own effect (never previously reached
+ * by anything outside FluxCanvas, since nothing needed to before this),
+ * so App.tsx's "save current view" / "jump to scene" actions need
+ * their own pair of imperative methods to reach it. Returns null
+ * before the effect has run (camera doesn't exist yet) -- App.tsx's
+ * callers already no-op on that, same as every other ref call here.
+ *
+ * jumpToCamera's optional `transition` (second pass, same day —
+ * Falcon: "each scene will have the animation kind of transition
+ * cause by default its so snappy and quick but i want to have an
+ * option like smooth transition with speed") -- omitted or
+ * `{kind:'instant'}` is the original straight assignment (no per-frame
+ * work at all, so every pre-existing caller is still exactly as cheap
+ * as before); `{kind:'smooth', speed}` instead arms `cameraTweenRef`
+ * below and lets the render loop's own `frame()` ease the camera there
+ * over a few frames -- see the tween block right after `elapsedMs` is
+ * computed. */
 export interface FluxCanvasHandle {
   toggleRunning: () => void;
+  getCameraSnapshot: () => { x: number; y: number; zoom: number } | null;
+  jumpToCamera: (
+    x: number,
+    y: number,
+    zoom: number,
+    transition?: { kind: CameraSceneTransitionKind; speed?: CameraSceneTransitionSpeed },
+  ) => void;
 }
 
 const CLICK_MOVE_THRESHOLD_PX = 5;
@@ -377,6 +407,17 @@ const ANCHOR_ROLE_COLOR = { out: '#ff5d5d', in: '#2ecc71' };
  * whole group together as one hard-blocked unit, whether or not the
  * multi-select tool is still armed.
  */
+
+/** Camera Scenes' smooth-transition curve (2026-09-15, second pass) —
+ * the same "Eased (ease-in-out)" shape Falcon picked back when a
+ * bigger keyframeable-camera feature was first scoped, reused here now
+ * that a real transition exists rather than inventing a different
+ * curve for this smaller one. A plain standalone function (not a
+ * shared easing module) since this is the only tween in the codebase
+ * so far — factor it out if a second one shows up. */
+function easeInOutCubic(t: number): number {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
 export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function FluxCanvas(
   {
     graph,
@@ -416,6 +457,27 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
 ) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const driverRef = useRef<InterpolatedSimDriver | null>(null);
+  // Camera Scenes (2026-09-15): same "created inside the effect, reached
+  // from outside via a ref" bridge driverRef already uses for
+  // toggleRunning below.
+  const cameraRef = useRef<Camera | null>(null);
+  // Smooth-transition tween state (2026-09-15, second pass) — set by
+  // jumpToCamera when a scene's transition is 'smooth', consumed and
+  // cleared by frame()'s own tween block once it reaches t>=1 (or
+  // immediately replaced/cleared by the next jumpToCamera call, instant
+  // or smooth). A plain ref, not React state — this is per-frame-read
+  // camera-position bookkeeping, exactly like `camera` itself, so it
+  // has no business triggering a re-render.
+  const cameraTweenRef = useRef<{
+    fromX: number;
+    fromY: number;
+    fromZoom: number;
+    toX: number;
+    toY: number;
+    toZoom: number;
+    startMs: number;
+    durationMs: number;
+  } | null>(null);
 
   // Interaction props change far more often than the sim/graph setup
   // (every click) — routing them through refs keeps them out of the
@@ -481,12 +543,51 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     onRunningChangeRef.current?.(driver.isRunning());
   }
 
-  // Exposes RUN/HOLD control to App.tsx's bottom-bar Play/Pause button
-  // — recreated every render (no deps array) rather than memoized, so
-  // it always calls the current toggleRunning closure; this handle is
-  // called rarely (one click at a time), so there's no cost to skipping
-  // memoization here.
-  useImperativeHandle(ref, () => ({ toggleRunning }));
+  // Camera Scenes (2026-09-15) — "save current view" reads the live
+  // camera; "jump to scene" writes straight into it, the exact same
+  // plain-mutation pattern pan()/zoomAt() already use elsewhere in this
+  // file. Both are instant (no easing) per Falcon's own pick for this
+  // first, smallest slice of the camera feature — see cameraScenes.ts.
+  function getCameraSnapshot(): { x: number; y: number; zoom: number } | null {
+    const camera = cameraRef.current;
+    if (!camera) return null;
+    return { x: camera.x, y: camera.y, zoom: camera.zoom };
+  }
+  function jumpToCamera(
+    x: number,
+    y: number,
+    zoom: number,
+    transition?: { kind: CameraSceneTransitionKind; speed?: CameraSceneTransitionSpeed },
+  ): void {
+    const camera = cameraRef.current;
+    if (!camera) return;
+    if (!transition || transition.kind === 'instant') {
+      // Cancels any tween still in flight from a previous smooth jump
+      // -- an instant jump always means "there right now", never
+      // "finish easing toward the old target first".
+      cameraTweenRef.current = null;
+      camera.x = x;
+      camera.y = y;
+      camera.zoom = zoom;
+      return;
+    }
+    cameraTweenRef.current = {
+      fromX: camera.x,
+      fromY: camera.y,
+      fromZoom: camera.zoom,
+      toX: x,
+      toY: y,
+      toZoom: zoom,
+      startMs: performance.now(),
+      durationMs: CAMERA_SCENE_TRANSITION_DURATIONS_MS[transition.speed ?? 'normal'],
+    };
+  }
+
+  // Exposes RUN/HOLD control (and now Camera Scenes) to App.tsx —
+  // recreated every render (no deps array) rather than memoized, so it
+  // always calls the current closures; this handle is called rarely (one
+  // click at a time), so there's no cost to skipping memoization here.
+  useImperativeHandle(ref, () => ({ toggleRunning, getCameraSnapshot, jumpToCamera }));
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -508,6 +609,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     onRunningChangeRef.current?.(driver.isRunning());
 
     const camera = new Camera();
+    cameraRef.current = camera;
     const nodePositions = graph
       .getAllNodes()
       .map((n) => floorLayout.getNodePosition(n.id))
@@ -902,6 +1004,24 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       }
       lastFrameMs = nowMs;
       const elapsedMs = animElapsedMs;
+
+      // Camera Scenes smooth transition (2026-09-15, second pass) --
+      // runs every frame regardless of driver.isRunning(), same as the
+      // rest of this render loop, so a scene jump still eases smoothly
+      // while the sim is paused. Reads real wall-clock time (`nowMs`,
+      // the rAF timestamp — same clock `performance.now()` used to
+      // stamp `startMs` in jumpToCamera) rather than `elapsedMs` above,
+      // since `elapsedMs` freezes while paused and a paused transition
+      // should still visibly finish.
+      const tween = cameraTweenRef.current;
+      if (tween) {
+        const t = Math.min(1, (nowMs - tween.startMs) / tween.durationMs);
+        const eased = easeInOutCubic(t);
+        camera.x = tween.fromX + (tween.toX - tween.fromX) * eased;
+        camera.y = tween.fromY + (tween.toY - tween.fromY) * eased;
+        camera.zoom = tween.fromZoom + (tween.toZoom - tween.fromZoom) * eased;
+        if (t >= 1) cameraTweenRef.current = null;
+      }
 
       canvas!.style.cursor =
         placementKindRef.current ||
@@ -2577,6 +2697,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     return () => {
       cancelAnimationFrame(raf);
       driverRef.current = null;
+      cameraRef.current = null;
       window.removeEventListener('resize', resize);
       resizeObserver?.disconnect();
       canvas.removeEventListener('pointerdown', onPointerDown);

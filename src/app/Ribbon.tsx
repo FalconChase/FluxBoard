@@ -231,6 +231,23 @@ interface RibbonProps {
   onShowMoreNodes: () => void;
   onShowMorePaths: () => void;
   onShowMoreModify: () => void;
+  /** Camera Scenes (2026-09-15, second pass, MANAGE tab): mirrors the
+   * "More" tiles above -- swaps LeftPanel (Falcon's "options panel")
+   * into its CameraScenesPanel list. Ribbon itself carries no scene
+   * data anymore (that all lives in LeftPanel/PropertiesPanel now, per
+   * "i want the scenes reside at the options panel") -- this is just
+   * the one entry point into it, same role onShowMoreNodes etc. play
+   * for their own overflow views. */
+  onShowCameraScenes: () => void;
+  /** Animate Scenes (Falcon, third pass: "Animations section on the
+   * MANAGE tab with the Animate tab on it beside the scenes section
+   * ... this ANIMATE SCENES button will allow to continuously play or
+   * auto play according with respect to the arrangement of the scene
+   * lists"). Ribbon carries no playback state of its own -- just this
+   * one toggle plus enough to know what to show. */
+  isAnimatingScenes: boolean;
+  canAnimateScenes: boolean;
+  onToggleSceneAnimation: () => void;
 }
 
 /**
@@ -248,10 +265,10 @@ interface RibbonProps {
  * properties panel's old "Canvas & simulation" section (grid
  * spacing, sim tick interval, snap-to-grid) plus the new workspace-
  * background setting Falcon asked for. TOOLS got its first real group
- * 2026-09-14 (the Measure/ruler tool). INSERT/MANAGE/LAYERS are still
- * inert placeholders — real content for those needs more spec first
- * (ICONS/LABEL overlay, LAYERS' z-axis floor stacking — see
- * claude/build-log.md).
+ * 2026-09-14 (the Measure/ruler tool). MANAGE got its first real group
+ * 2026-09-15 (Camera Scenes' "Scenes" tile — see cameraScenes.ts).
+ * LAYERS is still an inert placeholder — real content needs more spec
+ * first (z-axis floor stacking — see claude/build-log.md).
  */
 export function Ribbon({
   projectName,
@@ -307,6 +324,10 @@ export function Ribbon({
   onShowMoreNodes,
   onShowMorePaths,
   onShowMoreModify,
+  onShowCameraScenes,
+  isAnimatingScenes,
+  canAnimateScenes,
+  onToggleSceneAnimation,
 }: RibbonProps) {
   // Multi-select's hover flyout (2026-09-05) — open while the mouse is
   // over the button OR the flyout itself. Rendered via a portal into
@@ -530,7 +551,44 @@ export function Ribbon({
           </RibbonGroup>
         )}
 
-        {(activeTab === 'manage' || activeTab === 'layers') && <PlaceholderTabContent tab={activeTab} />}
+        {activeTab === 'manage' && (
+          <RibbonGroup
+            title="Scenes"
+            info='Named camera position + zoom snapshots. Click "Scenes" to see the saved list in the left panel — pick one there to jump to it and edit its position/transition in the Properties panel.'
+          >
+            <div style={{ display: 'flex', gap: 4 }}>
+              <MoreTileButton label="Scenes" title="Show saved camera scenes in the left panel" onClick={onShowCameraScenes} />
+            </div>
+          </RibbonGroup>
+        )}
+
+        {activeTab === 'manage' && (
+          <RibbonGroup
+            title="Animation"
+            info="Plays every saved scene in the order shown in the left panel's list, using each scene's own transition and delay, then stops automatically after the last one."
+          >
+            <div style={{ display: 'flex', gap: 4 }}>
+              <RibbonIconButton
+                label={isAnimatingScenes ? 'Stop' : 'Animate Scenes'}
+                title={
+                  isAnimatingScenes
+                    ? 'Stop playing scenes'
+                    : canAnimateScenes
+                      ? 'Play through every saved scene in order'
+                      : 'Save at least one scene first'
+                }
+                active={isAnimatingScenes}
+                activeColor={theme.danger}
+                disabled={!isAnimatingScenes && !canAnimateScenes}
+                onClick={onToggleSceneAnimation}
+                icon={isAnimatingScenes ? <StopIcon /> : <PlayIcon />}
+                dangerous={isAnimatingScenes}
+              />
+            </div>
+          </RibbonGroup>
+        )}
+
+        {activeTab === 'layers' && <PlaceholderTabContent tab={activeTab} />}
       </div>
     </div>
   );
@@ -538,7 +596,6 @@ export function Ribbon({
 
 function PlaceholderTabContent({ tab }: { tab: RibbonTab }) {
   const copy: Record<string, string> = {
-    manage: 'Manage — bulk project/graph operations. Not built yet.',
     layers: 'Layers — stacking floors along a z-axis. Not built yet.',
   };
   return (
@@ -1658,6 +1715,22 @@ const quickSelectItemStyle: CSSProperties = {
 
 function iconProps(size = 16) {
   return { width: size, height: size, viewBox: '0 0 16 16', fill: 'none' as const, stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
+}
+
+export function PlayIcon() {
+  return (
+    <svg {...iconProps()} fill="currentColor" stroke="none">
+      <path d="M4 2.5v11l9-5.5-9-5.5Z" />
+    </svg>
+  );
+}
+
+export function StopIcon() {
+  return (
+    <svg {...iconProps()} fill="currentColor" stroke="none">
+      <rect x="3.5" y="3.5" width="9" height="9" rx="1.5" />
+    </svg>
+  );
 }
 
 export function DeleteIcon() {

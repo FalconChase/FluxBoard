@@ -67,9 +67,8 @@ export function StatusBar({ isRunning, onPlayPauseClick, instructionText, cursor
           fontWeight: isWarning ? 600 : 400,
           flex: 1,
           minWidth: 0,
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-          whiteSpace: 'nowrap',
+          whiteSpace: 'normal',
+          overflowWrap: 'anywhere',
         }}
       >
         {instructionText}

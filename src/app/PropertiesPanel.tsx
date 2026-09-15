@@ -12,6 +12,7 @@ import type { Selection } from './selection';
 import type { Sketch, SketchLayer } from './sketchLayer';
 import type { AnnotationLayer } from './annotationLayer';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
+import type { CameraScene } from './cameraScenes';
 import {
   ANNOTATION_ICON_LABEL,
   ANNOTATION_ICON_ORDER,
@@ -75,6 +76,49 @@ interface PropertiesPanelProps {
    * generic Duplicate/Delete below. */
   onBatchConvertSketches: (sketchIds: string[], style: EdgeStyle) => void;
   onBatchRestyleEdges: (edgeIds: string[], style: EdgeStyle) => void;
+  /** Camera Scenes (2026-09-15, cameraScenes.ts). Placement history:
+   * first the Ribbon's MANAGE tab; then briefly this panel's idle
+   * view (a misread of "options panel" — Falcon meant LeftPanel.tsx,
+   * the left rail, not this right-docked one); final layout: the
+   * scene LIST lives in LeftPanel's own CameraScenesPanel (reached via
+   * MANAGE's "Scenes" tile), and clicking a scene there both jumps the
+   * camera and selects it — `selectedCameraScene` non-null is what
+   * that selection looks like here, same idea as `selection` above
+   * but for a camera scene instead of a canvas node/edge/sketch (kept
+   * as its own separate prop rather than folded into the `Selection`
+   * union in selection.ts, since that union is specifically "what's
+   * selected ON THE CANVAS" per its own doc comment, and a scene never
+   * arises from a canvas click/marquee — App.tsx's `updateSelection`
+   * wrapper keeps the two mutually exclusive). */
+  selectedCameraScene: CameraScene | null;
+  onCloseCameraScene: () => void;
+  /** Renaming a scene (Falcon, third pass: "the properties panel is
+   * where the editing and deleting happens") -- used to be a pencil
+   * icon in LeftPanel's CameraScenesPanel row, moved here once that
+   * row was trimmed down to just the name button plus up/down reorder
+   * arrows. */
+  onRenameCameraScene: (id: string, name: string) => void;
+  /** Re-jumps to `selectedCameraScene` on demand (e.g. to preview a
+   * transition-speed change) without altering the selection. */
+  onJumpToCameraScene: (id: string) => void;
+  /** Overwrites `selectedCameraScene`'s stored x/y/zoom from the
+   * CURRENT live camera — Falcon: "can be changed the position like
+   * 'update position' and overrides the current position." Free-typed
+   * coordinates would be meaningless without visual context, so this
+   * is the only way to change a scene's position: navigate there,
+   * then click this. */
+  onUpdateCameraScenePosition: (id: string) => void;
+  /** Third pass (Falcon: "i will have to add a time delay feature on
+   * the scene properties panel before the next scene to be played") --
+   * only consulted by App.tsx's Animate Scenes playback, not shown
+   * anywhere else. */
+  onUpdateCameraSceneDelay: (id: string, delayMs: number) => void;
+  onUpdateCameraSceneTransition: (
+    id: string,
+    transitionKind: CameraScene['transitionKind'],
+    transitionSpeed: CameraScene['transitionSpeed'],
+  ) => void;
+  onDeleteCameraScene: (id: string) => void;
 }
 
 const labelStyle: CSSProperties = { fontSize: 11, fontWeight: 600, color: theme.text2, display: 'block', marginBottom: 3 };
@@ -126,19 +170,31 @@ export function PropertiesPanel({
   onPinSketchEnd,
   onBatchConvertSketches,
   onBatchRestyleEdges,
+  selectedCameraScene,
+  onCloseCameraScene,
+  onRenameCameraScene,
+  onJumpToCameraScene,
+  onUpdateCameraScenePosition,
+  onUpdateCameraSceneDelay,
+  onUpdateCameraSceneTransition,
+  onDeleteCameraScene,
 }: PropertiesPanelProps) {
   // Keys just the selection-editing block, not the whole panel — so
   // every field inside NodeProperties/EdgeProperties can hold plain
   // local state without worrying about stale values from a previous
   // selection, while the panel itself (and its idle placeholder)
-  // stays permanently mounted.
-  const selectionKey = selection
-    ? selection.type === 'multi'
-      ? `multi:${selection.nodeIds.join(',')}|${selection.edgeIds.join(',')}|${selection.sketchIds.join(',')}`
-      : selection.type === 'sketch' && selection.segmentIndex !== undefined
-        ? `sketch:${selection.id}:${selection.segmentIndex}`
-        : `${selection.type}:${selection.id}`
-    : 'none';
+  // stays permanently mounted. A selected camera scene is mutually
+  // exclusive with a canvas `selection` (App.tsx's `updateSelection`
+  // wrapper enforces it) so it's folded into the same key space here.
+  const selectionKey = selectedCameraScene
+    ? `cameraScene:${selectedCameraScene.id}`
+    : selection
+      ? selection.type === 'multi'
+        ? `multi:${selection.nodeIds.join(',')}|${selection.edgeIds.join(',')}|${selection.sketchIds.join(',')}`
+        : selection.type === 'sketch' && selection.segmentIndex !== undefined
+          ? `sketch:${selection.id}:${selection.segmentIndex}`
+          : `${selection.type}:${selection.id}`
+      : 'none';
 
   return (
     <div
@@ -165,10 +221,22 @@ export function PropertiesPanel({
         Properties
       </div>
       <div key={selectionKey}>
-        {selection === null && (
+        {selection === null && selectedCameraScene === null && (
           <p style={{ fontSize: 12, color: theme.text3, lineHeight: 1.5 }}>
             Select a node or path to edit its properties.
           </p>
+        )}
+        {selectedCameraScene !== null && (
+          <CameraSceneProperties
+            scene={selectedCameraScene}
+            onClose={onCloseCameraScene}
+            onRename={onRenameCameraScene}
+            onJump={onJumpToCameraScene}
+            onUpdatePosition={onUpdateCameraScenePosition}
+            onUpdateDelay={onUpdateCameraSceneDelay}
+            onUpdateTransition={onUpdateCameraSceneTransition}
+            onDelete={onDeleteCameraScene}
+          />
         )}
         {selection?.type === 'node' && (
           <NodeProperties
@@ -224,6 +292,138 @@ export function PropertiesPanel({
           />
         )}
       </div>
+    </div>
+  );
+}
+
+/** Camera Scenes (Falcon, 2026-09-15, second pass): the selected
+ * scene's own properties — shown here once it's picked from the list
+ * in LeftPanel's CameraScenesPanel (that click both selects it AND
+ * jumps the camera to it, so by the time this renders the live camera
+ * is normally already sitting right on top of the saved position).
+ * "Update position" doesn't take free-typed coordinates — Falcon:
+ * "can be changed the position like 'update position' and overrides
+ * the current position" — it captures whatever the live camera is
+ * doing RIGHT NOW and writes that back into the scene, so the real
+ * workflow is: jump here (or pan/zoom around from here), then click
+ * Update to redefine the scene as wherever you ended up. Transition
+ * picks instant vs. a smooth eased glide + speed for future jumps to
+ * this scene (FluxCanvas's tween — see cameraScenes.ts); "Jump here"
+ * lets you preview whatever transition you just picked without
+ * leaving this view. */
+function CameraSceneProperties({
+  scene,
+  onClose,
+  onRename,
+  onJump,
+  onUpdatePosition,
+  onUpdateDelay,
+  onUpdateTransition,
+  onDelete,
+}: {
+  scene: CameraScene;
+  onClose: () => void;
+  onRename: (id: string, name: string) => void;
+  onJump: (id: string) => void;
+  onUpdatePosition: (id: string) => void;
+  onUpdateDelay: (id: string, delayMs: number) => void;
+  onUpdateTransition: (id: string, kind: CameraScene['transitionKind'], speed: CameraScene['transitionSpeed']) => void;
+  onDelete: (id: string) => void;
+}) {
+  return (
+    <div>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 2, gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, overflowWrap: 'anywhere' }}>{scene.name}</div>
+          <button
+            type="button"
+            onClick={() => {
+              const name = window.prompt('Rename scene', scene.name);
+              if (name && name.trim()) onRename(scene.id, name.trim());
+            }}
+            title="Rename scene"
+            style={{ ...smallButtonStyle, flex: '0 0 auto', padding: '2px 6px', fontSize: 10 }}
+          >
+            Rename
+          </button>
+        </div>
+        <button type="button" onClick={onClose} title="Deselect this scene" style={{ ...smallButtonStyle, flex: '0 0 auto', padding: '2px 7px' }}>
+          ✕
+        </button>
+      </div>
+      <div style={{ fontSize: 11, color: theme.text3, marginBottom: 4 }}>Camera scene</div>
+
+      <div style={rowStyle}>
+        <label style={labelStyle}>Position</label>
+        <p style={{ fontSize: 12, color: theme.text2, fontFamily: 'monospace' }}>
+          x {Math.round(scene.x)}, y {Math.round(scene.y)}, zoom {scene.zoom.toFixed(2)}
+        </p>
+        <button type="button" onClick={() => onUpdatePosition(scene.id)} style={smallButtonStyle}>
+          Update position
+        </button>
+        <p style={{ fontSize: 10, color: theme.text3, marginTop: 3, lineHeight: 1.4 }}>
+          Overwrites this scene with the camera's CURRENT position and zoom — navigate to where you want it first.
+        </p>
+      </div>
+
+      <div style={rowStyle}>
+        <label style={labelStyle}>Transition</label>
+        <select
+          value={scene.transitionKind}
+          style={inputStyle}
+          onChange={(e) => onUpdateTransition(scene.id, e.target.value as CameraScene['transitionKind'], scene.transitionSpeed)}
+        >
+          <option value="instant">Instant snap</option>
+          <option value="smooth">Smooth glide</option>
+        </select>
+      </div>
+      {scene.transitionKind === 'smooth' && (
+        <div style={rowStyle}>
+          <label style={labelStyle}>Speed</label>
+          <select
+            value={scene.transitionSpeed}
+            style={inputStyle}
+            onChange={(e) => onUpdateTransition(scene.id, scene.transitionKind, e.target.value as CameraScene['transitionSpeed'])}
+          >
+            <option value="slow">Slow</option>
+            <option value="normal">Normal</option>
+            <option value="fast">Fast</option>
+          </select>
+        </div>
+      )}
+
+      <div style={rowStyle}>
+        <label style={labelStyle}>Delay before next scene</label>
+        <input
+          type="number"
+          min={0}
+          step={0.1}
+          value={scene.delayMs / 1000}
+          style={inputStyle}
+          onChange={(e) => {
+            const seconds = Number(e.target.value);
+            if (Number.isFinite(seconds) && seconds >= 0) onUpdateDelay(scene.id, Math.round(seconds * 1000));
+          }}
+        />
+        <p style={{ fontSize: 10, color: theme.text3, marginTop: 3, lineHeight: 1.4 }}>
+          Seconds to hold on this scene during Animate Scenes playback (Manage tab) before advancing to the next one.
+        </p>
+      </div>
+
+      <div style={rowStyle}>
+        <button type="button" onClick={() => onJump(scene.id)} style={smallButtonStyle}>
+          Jump here
+        </button>
+      </div>
+
+      <div style={sectionTitleStyle}>Danger zone</div>
+      <button
+        type="button"
+        onClick={() => onDelete(scene.id)}
+        style={{ ...smallButtonStyle, color: theme.danger, flex: 'none', width: '100%' }}
+      >
+        Delete scene
+      </button>
     </div>
   );
 }
