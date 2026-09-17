@@ -90,6 +90,45 @@ export interface Annotation {
    * color. Optional, defaults to white when badge is on but this is
    * unset (matches the badge's original always-on look). */
   badgeColor?: string;
+  /** Falcon, 2026-09-16 ("the text like overlays with timeframe"):
+   * 'world' (the default, unchanged behavior) keeps `position` a
+   * point on the canvas -- pans/zooms with the graph, good for
+   * pointing at a specific node/area. 'screen' instead treats
+   * `position` as a 0..1 FRACTION of the current canvas viewport's
+   * width/height -- stays fixed in the same spot on screen regardless
+   * of pan/zoom, good for a caption/title-card overlay. Optional so
+   * every annotation created before this existed parses as 'world'
+   * unchanged (FluxCanvas/PropertiesPanel treat a missing anchorMode
+   * as 'world', same convention as a missing `kind` meaning 'icon'). */
+  anchorMode?: 'world' | 'screen';
+  /** Independent start/end timeframe (Falcon: "lets try independent
+   * start/end time" -- explicitly NOT tied to Camera Scenes playback
+   * and NOT the sim tick clock, see overlayClock.ts) in SECONDS on
+   * that dedicated overlay clock. Both optional and independent of
+   * each other: undefined startTimeSec means "visible from the very
+   * start", undefined endTimeSec means "visible forever, no end" --
+   * an annotation with neither set (every annotation created before
+   * this existed, and the default for a freshly-dropped one) is
+   * always visible, exactly like today. */
+  startTimeSec?: number;
+  endTimeSec?: number;
+}
+
+/** Pure timeframe check shared by FluxCanvas's render/hit-test and
+ * PropertiesPanel -- both bounds optional and independently
+ * inclusive, so an annotation with neither set is always visible. */
+export function isWithinAnnotationTimeframe(a: Annotation, timeSec: number): boolean {
+  if (a.startTimeSec !== undefined && timeSec < a.startTimeSec) return false;
+  if (a.endTimeSec !== undefined && timeSec > a.endTimeSec) return false;
+  return true;
+}
+
+/** True when the annotation has any timeframe restriction at all --
+ * used to decide whether the "outside its window" dimmed treatment
+ * applies, so the overwhelming majority of annotations (no timeframe
+ * set at all) never pay for the edge-case rendering path. */
+export function hasAnnotationTimeframe(a: Annotation): boolean {
+  return a.startTimeSec !== undefined || a.endTimeSec !== undefined;
 }
 
 /**

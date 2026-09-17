@@ -24,7 +24,8 @@ import { octagonVertices, isPointInOctagon } from '../skin/octagon';
 import { isDockCompatible } from '../core/nodes/portCapacity';
 import { normalizeMultiParts, collapseSelection, type Selection } from './selection';
 import { SketchLayer, getSketchReshapePoints, applySketchReshapePoints, type SketchAttachment, type SketchSegment } from './sketchLayer';
-import { AnnotationLayer, type Annotation, type AnnotationIconKind } from './annotationLayer';
+import { AnnotationLayer, type Annotation, type AnnotationIconKind, isWithinAnnotationTimeframe } from './annotationLayer';
+import { OverlayClock } from './overlayClock';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_DEFAULT_FONT_FAMILY } from '../skin/annotationIcons';
 import { CANVAS_THEMES, type CanvasBackground } from './theme';
@@ -190,6 +191,13 @@ interface FluxCanvasProps {
    * `customIconId` looks up into — mutated directly like every other
    * store here, read fresh every render loop. */
   customIconLibrary: CustomIconLibrary;
+  /** Falcon, 2026-09-16 ("the text like overlays with timeframe"):
+   * gates annotation visibility (dimmed when outside its own
+   * startTimeSec/endTimeSec window) and drives a screen-anchored
+   * overlay's fixed on-screen position -- mutated directly/read fresh
+   * every render loop, same "stable service object" convention as
+   * annotationLayer/sketchLayer above. */
+  overlayClock: OverlayClock;
 
   /** FBP014 (2026-09-05): while armed, an empty-canvas drag draws a
    * marquee (rubber-band select) instead of panning, and clicking a
@@ -357,6 +365,13 @@ const ANNOTATION_ICON_SIZE = 18;
  * size while the rest of the graph scales around it. */
 const ANNOTATION_DEFAULT_FONT_SIZE = 14;
 const ANNOTATION_DEFAULT_COLOR = '#1f2430';
+/** Falcon, 2026-09-16 ("the text like overlays with timeframe"): an
+ * annotation currently outside its own startTimeSec/endTimeSec window
+ * is still drawn at this opacity (never hidden outright) so it stays
+ * findable/editable while scrubbing to a different moment on the
+ * overlay clock -- same "never render as nothing" spirit as a missing
+ * custom-icon library entry elsewhere in this file. */
+const ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA = 0.28;
 
 /** Builds a canvas `font` string from an annotation's own formatting
  * (Falcon, 2026-09-09: "adding font size... font style, type
@@ -444,6 +459,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     annotationLayer,
     onDropAnnotation,
     customIconLibrary,
+    overlayClock,
     multiSelectArmed,
     quickSelectFilter,
     moveArmed,
@@ -655,6 +671,17 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       return camera.screenToWorld(screenPoint, currentViewport());
     }
 
+    /** Falcon, 2026-09-16 ("the text like overlays with timeframe"):
+     * canvas-LOCAL pixel point (origin at the canvas's own top-left),
+     * no camera transform at all -- the screen-anchor equivalent of
+     * toWorld() above, used only for screen-anchored annotations
+     * (position stored as a 0..1 fraction of the viewport, immune to
+     * pan/zoom by design). */
+    function toCanvasLocal(clientX: number, clientY: number): Point {
+      const rect = canvas!.getBoundingClientRect();
+      return { x: clientX - rect.left, y: clientY - rect.top };
+    }
+
     /** Rounds a world point to the nearest grid line when snap-to-grid
      * is on (App.tsx state, F8 shortcut); passes it through unchanged
      * otherwise. Shared by drag-to-move and node placement so both
@@ -772,8 +799,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
      * iteration order so a more-recently-dropped annotation (drawn
      * last, reads as "on top") wins a click over an older one sitting
      * at nearly the same spot, same tie-break spirit as node z-order. */
-    function hitTestAnnotation(worldPoint: Point): string | undefined {
+    function hitTestAnnotation(worldPoint: Point, screenLocalPoint: Point): string | undefined {
       const all = annotationLayer.getAll();
+      const hitViewport = currentViewport();
       for (let i = all.length - 1; i >= 0; i--) {
         const a = all[i]!;
         // Falcon, 2026-09-09 ("insert textbox"): a text-kind
@@ -794,6 +822,15 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           a.kind === 'text'
             ? Math.max(ANNOTATION_HIT_RADIUS_PX, (a.label ?? 'Text').length * 3.4 * fontScale)
             : ANNOTATION_HIT_RADIUS_PX * iconScale;
+        // Falcon, 2026-09-16: a screen-anchored annotation's
+        // `position` is a 0..1 viewport fraction, immune to pan/zoom
+        // -- hit-test it against screenLocalPoint in un-zoomed screen
+        // pixels instead of worldPoint/camera.zoom.
+        if (a.anchorMode === 'screen') {
+          const screenPx = { x: a.position.x * hitViewport.width, y: a.position.y * hitViewport.height };
+          if (Math.hypot(screenPx.x - screenLocalPoint.x, screenPx.y - screenLocalPoint.y) <= radiusPx) return a.id;
+          continue;
+        }
         const toleranceWorld = radiusPx / camera.zoom;
         if (Math.hypot(a.position.x - worldPoint.x, a.position.y - worldPoint.y) <= toleranceWorld) return a.id;
       }
@@ -1434,9 +1471,25 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // --- Annotations (INSERT tab, Falcon 2026-09-09): free-
       // floating icon+label markers, no simulation meaning -- drawn
       // on top of nodes/paths/sketches so they always read clearly. ---
+      const overlayClockSec = overlayClock.getElapsedSec();
       for (const annotation of annotationLayer.getAll()) {
-        const screen = camera.worldToScreen(annotation.position, viewport);
+        // Falcon, 2026-09-16 ("the text like overlays with
+        // timeframe"): 'screen' anchors to a fixed 0..1 fraction of
+        // the CURRENT viewport (immune to pan/zoom, good for a
+        // caption/title card); 'world' (default, unchanged) keeps the
+        // original camera-projected point.
+        const screen =
+          annotation.anchorMode === 'screen'
+            ? { x: annotation.position.x * viewport.width, y: annotation.position.y * viewport.height }
+            : camera.worldToScreen(annotation.position, viewport);
         const isSelected = sel?.type === 'annotation' && sel.id === annotation.id;
+        // Outside its own startTimeSec/endTimeSec window: still drawn
+        // (findable/editable while scrubbing) but heavily dimmed
+        // rather than hidden outright -- see
+        // ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA's own doc comment.
+        const timeframeVisible = isWithinAnnotationTimeframe(annotation, overlayClockSec);
+        ctx!.save();
+        if (!timeframeVisible) ctx!.globalAlpha = ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA;
 
         if (annotation.kind === 'text') {
           // Falcon, 2026-09-09 ("insert textbox"): plain text, no
@@ -1461,6 +1514,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
             ctx!.strokeRect(screen.x - w / 2, screen.y - h / 2, w, h);
           }
           ctx!.restore();
+          ctx!.restore(); // outer per-annotation timeframe-alpha wrapper
           continue;
         }
 
@@ -1542,6 +1596,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
             ctx!.fillText(annotation.label, screen.x, labelY);
           }
           ctx!.restore();
+          ctx!.restore(); // outer per-annotation timeframe-alpha wrapper
           continue;
         }
 
@@ -1590,6 +1645,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           ctx!.fillText(annotation.label, screen.x, labelY);
         }
         ctx!.restore();
+        ctx!.restore(); // outer per-annotation timeframe-alpha wrapper
       }
 
       // FBP014 (2026-09-05): the marquee rectangle itself, drawn last
@@ -1671,6 +1727,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     let pendingAnnotationHitId: string | undefined;
     let annotationMoveOriginalPosition: Point | undefined;
     let annotationMoveOriginWorld: Point | undefined;
+    let annotationMoveOriginScreenLocal: Point | undefined;
     // Falcon, 2026-09-05 ("click directly on that segment"): which
     // leg of pendingSketchHitId the press actually landed on, if it
     // turns into a drill-down click (see onPointerUp).
@@ -1943,12 +2000,13 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         return;
       }
 
-      const annotationHit = hitTestAnnotation(worldPoint);
+      const annotationHit = hitTestAnnotation(worldPoint, toCanvasLocal(e.clientX, e.clientY));
       if (annotationHit) {
         pointerMode = 'annotation-down';
         pendingAnnotationHitId = annotationHit;
         annotationMoveOriginalPosition = annotationLayer.get(annotationHit)?.position;
         annotationMoveOriginWorld = worldPoint;
+        annotationMoveOriginScreenLocal = toCanvasLocal(e.clientX, e.clientY);
         return;
       }
 
@@ -2091,12 +2149,27 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // Falcon, 2026-09-09 (INSERT tab): same single-delta-from-
         // origin convention as sketch-move just above, so the drag
         // never drifts under rounding.
-        const current = toWorld(e.clientX, e.clientY);
-        const dx = current.x - annotationMoveOriginWorld.x;
-        const dy = current.y - annotationMoveOriginWorld.y;
-        annotationLayer.update(pendingAnnotationHitId, {
-          position: { x: annotationMoveOriginalPosition.x + dx, y: annotationMoveOriginalPosition.y + dy },
-        });
+        // Falcon, 2026-09-16: a screen-anchored annotation's position
+        // is a 0..1 viewport fraction -- the drag delta is computed in
+        // canvas-LOCAL PIXELS (toCanvasLocal, immune to pan/zoom) and
+        // converted back to a fraction, instead of world units.
+        const movedAnnotation = annotationLayer.get(pendingAnnotationHitId);
+        if (movedAnnotation?.anchorMode === 'screen' && annotationMoveOriginScreenLocal) {
+          const moveViewport = currentViewport();
+          const currentLocal = toCanvasLocal(e.clientX, e.clientY);
+          const dxFrac = (currentLocal.x - annotationMoveOriginScreenLocal.x) / moveViewport.width;
+          const dyFrac = (currentLocal.y - annotationMoveOriginScreenLocal.y) / moveViewport.height;
+          annotationLayer.update(pendingAnnotationHitId, {
+            position: { x: annotationMoveOriginalPosition.x + dxFrac, y: annotationMoveOriginalPosition.y + dyFrac },
+          });
+        } else {
+          const current = toWorld(e.clientX, e.clientY);
+          const dx = current.x - annotationMoveOriginWorld.x;
+          const dy = current.y - annotationMoveOriginWorld.y;
+          annotationLayer.update(pendingAnnotationHitId, {
+            position: { x: annotationMoveOriginalPosition.x + dx, y: annotationMoveOriginalPosition.y + dy },
+          });
+        }
       }
 
       if (pointerMode === 'marquee') {

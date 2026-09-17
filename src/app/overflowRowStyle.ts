@@ -41,6 +41,19 @@ export const overflowRowLabelStyle: CSSProperties = {
 export const overflowPanelListStyle: CSSProperties = {
   width: 200,
   flexShrink: 0,
+  // Falcon, 2026-09-16 ("the left side panel gets truncated when the
+  // timeline panel was enabled"): this style was missing `flex: 1` --
+  // FileTab.tsx/IconLibraryPanel.tsx/CameraScenesPanel.tsx each got
+  // their own copy of the full fix (flex:1 + minHeight:0 +
+  // overflowY:auto) back when this exact bug first showed up
+  // ("i cant scroll the options panel"), but this SHARED style
+  // (Nodes/Paths/Modify overflow panels) only ever got two of the
+  // three. Without flex:1 the panel sizes to its own content instead
+  // of LeftPanel's actual available height, so a long list just runs
+  // past the bottom with nothing to scroll -- harmless while LeftPanel
+  // always had the full window to work with, exposed the moment
+  // something else (the bottom Timeline panel) claims real space.
+  flex: 1,
   padding: '12px 10px',
   display: 'flex',
   flexDirection: 'column',

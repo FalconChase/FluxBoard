@@ -13,6 +13,7 @@ import type { Sketch, SketchLayer } from './sketchLayer';
 import type { AnnotationLayer } from './annotationLayer';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
 import type { CameraScene } from './cameraScenes';
+import type { OverlayClock } from './overlayClock';
 import {
   ANNOTATION_ICON_LABEL,
   ANNOTATION_ICON_ORDER,
@@ -42,6 +43,11 @@ interface PropertiesPanelProps {
    * 'custom'-kind annotation's icon name/preview; importing/deleting
    * lives in the Ribbon's INSERT tab, not this panel. */
   customIconLibrary: CustomIconLibrary;
+  /** Falcon, 2026-09-16 ("the text like overlays with timeframe"):
+   * only read here for its current elapsed time, so AnnotationProperties'
+   * "Set to now" buttons can stamp a timeframe bound from wherever the
+   * MANAGE tab's overlay scrubber currently sits. */
+  overlayClock: OverlayClock;
   /** OBJECTS registry (FBP011, 2026-09-05) — lets SourceFields/
    * SorterFields/MixerFields offer a dropdown of actually-registered
    * item types instead of a free-text field that can silently
@@ -163,6 +169,7 @@ export function PropertiesPanel({
   annotationLayer,
   onUpdateAnnotationLabel,
   customIconLibrary,
+  overlayClock,
   objectRegistry,
   onDelete,
   onDuplicate,
@@ -287,6 +294,7 @@ export function PropertiesPanel({
             annotationId={selection.id}
             annotationLayer={annotationLayer}
             customIconLibrary={customIconLibrary}
+            overlayClock={overlayClock}
             onUpdateLabel={onUpdateAnnotationLabel}
             onDelete={onDelete}
           />
@@ -2686,17 +2694,28 @@ function AnnotationProperties({
   annotationId,
   annotationLayer,
   customIconLibrary,
+  overlayClock,
   onUpdateLabel,
   onDelete,
 }: {
   annotationId: string;
   annotationLayer: AnnotationLayer;
   customIconLibrary: CustomIconLibrary;
+  overlayClock: OverlayClock;
   onUpdateLabel: (id: string, label: string) => void;
   onDelete: () => void;
 }) {
   const annotation = annotationLayer.get(annotationId);
   const [label, setLabel] = useState(annotation?.label ?? '');
+  // Falcon, 2026-09-16 ("the text like overlays with timeframe"):
+  const [anchorMode, setAnchorMode] = useState<'world' | 'screen'>(annotation?.anchorMode ?? 'world');
+  // Raw-text buffers, not numbers -- an empty field means "no bound"
+  // (undefined), and typing needs to allow a momentarily-empty/partial
+  // value without instantly snapping back (same typing-friction lesson
+  // as the sketch/edge curvature fix: never derive UI state from the
+  // committed value on every keystroke).
+  const [startTimeText, setStartTimeText] = useState(annotation?.startTimeSec !== undefined ? String(annotation.startTimeSec) : '');
+  const [endTimeText, setEndTimeText] = useState(annotation?.endTimeSec !== undefined ? String(annotation.endTimeSec) : '');
   const [fontSize, setFontSize] = useState(annotation?.fontSize ?? 14);
   const [fontFamily, setFontFamily] = useState(annotation?.fontFamily ?? ANNOTATION_DEFAULT_FONT_FAMILY);
   const [color, setColor] = useState(annotation?.color ?? '#1f2430');
@@ -2895,6 +2914,124 @@ function AnnotationProperties({
         >
           I
         </button>
+      </div>
+
+      <div style={sectionTitleStyle}>Anchor</div>
+      <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4, marginBottom: 6 }}>
+        World pans/zooms with the canvas -- good for pointing at a node or area. Screen stays fixed in the same
+        viewport spot regardless of pan/zoom -- good for a caption or title card.
+      </p>
+      <div style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
+        {(['world', 'screen'] as const).map((mode) => (
+          <button
+            key={mode}
+            type="button"
+            onClick={() => {
+              setAnchorMode(mode);
+              // Falcon, 2026-09-16: switching TO screen anchoring
+              // re-centers it (0.5, 0.5) rather than reinterpreting
+              // its current world coordinates as a fraction, which
+              // would fling it wildly off-screen; switching back to
+              // world just keeps whatever world position it already
+              // had (its last on-screen spot has no obvious world
+              // equivalent without the live camera, which this panel
+              // doesn't have -- close enough, and it's draggable).
+              annotationLayer.update(annotationId, {
+                anchorMode: mode,
+                position: mode === 'screen' ? { x: 0.5, y: 0.5 } : annotation.position,
+              });
+            }}
+            title={mode === 'world' ? 'Pinned to the canvas, pans/zooms with it' : 'Fixed to the viewport regardless of pan/zoom'}
+            style={{
+              ...smallButtonStyle,
+              flex: 1,
+              fontWeight: 700,
+              textTransform: 'capitalize',
+              color: anchorMode === mode ? theme.accentStrong : theme.text1,
+              borderColor: anchorMode === mode ? theme.accent : theme.borderStrong,
+            }}
+          >
+            {mode}
+          </button>
+        ))}
+      </div>
+
+      <div style={sectionTitleStyle}>Timeframe</div>
+      <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4, marginBottom: 6 }}>
+        Shows this {isText ? 'text box' : 'annotation'} only while the MANAGE tab's overlay clock is within this
+        window (independent of Camera Scenes and the simulation clock). Leave a field blank for no bound on that
+        side -- both blank means always visible, same as before this existed. Outside its window it still renders,
+        dimmed, so it stays findable while scrubbing.
+      </p>
+      <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
+        <div style={{ flex: 1 }}>
+          <label style={labelStyle}>Start (s)</label>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <input
+              type="text"
+              inputMode="decimal"
+              placeholder="none"
+              value={startTimeText}
+              style={inputStyle}
+              onChange={(e) => {
+                const text = e.target.value;
+                setStartTimeText(text);
+                if (text.trim() === '') {
+                  annotationLayer.update(annotationId, { startTimeSec: undefined });
+                  return;
+                }
+                const n = Number(text);
+                if (Number.isFinite(n)) annotationLayer.update(annotationId, { startTimeSec: Math.max(0, n) });
+              }}
+            />
+            <button
+              type="button"
+              title="Set to the overlay clock's current position"
+              onClick={() => {
+                const now = Math.max(0, Math.round(overlayClock.getElapsedSec() * 10) / 10);
+                setStartTimeText(String(now));
+                annotationLayer.update(annotationId, { startTimeSec: now });
+              }}
+              style={{ ...smallButtonStyle, padding: '0 8px' }}
+            >
+              Now
+            </button>
+          </div>
+        </div>
+        <div style={{ flex: 1 }}>
+          <label style={labelStyle}>End (s)</label>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <input
+              type="text"
+              inputMode="decimal"
+              placeholder="none"
+              value={endTimeText}
+              style={inputStyle}
+              onChange={(e) => {
+                const text = e.target.value;
+                setEndTimeText(text);
+                if (text.trim() === '') {
+                  annotationLayer.update(annotationId, { endTimeSec: undefined });
+                  return;
+                }
+                const n = Number(text);
+                if (Number.isFinite(n)) annotationLayer.update(annotationId, { endTimeSec: Math.max(0, n) });
+              }}
+            />
+            <button
+              type="button"
+              title="Set to the overlay clock's current position"
+              onClick={() => {
+                const now = Math.max(0, Math.round(overlayClock.getElapsedSec() * 10) / 10);
+                setEndTimeText(String(now));
+                annotationLayer.update(annotationId, { endTimeSec: now });
+              }}
+              style={{ ...smallButtonStyle, padding: '0 8px' }}
+            >
+              Now
+            </button>
+          </div>
+        </div>
       </div>
 
       <div style={sectionTitleStyle}>Danger zone</div>

@@ -23,6 +23,8 @@ import {
 } from './cameraScenes';
 import { SketchLayer, getSketchReshapePoints, applySketchReshapePoints, type Sketch, type SketchAttachment, type SketchSegment } from './sketchLayer';
 import { AnnotationLayer, type AnnotationIconKind } from './annotationLayer';
+import { OverlayClock } from './overlayClock';
+import { TimelinePanel, DEFAULT_TIMELINE_PANEL_HEIGHT } from './TimelinePanel';
 import { CustomIconLibrary, type CustomIconDef } from '../skin/customIconLibrary';
 import { ObjectRegistry } from '../skin/ObjectRegistry';
 import { GroupRegistry } from '../skin/GroupRegistry';
@@ -447,6 +449,11 @@ export function App() {
   // singleton, mutated directly, single source of truth" convention
   // as every other store here.
   const annotationLayer = useMemo(() => new AnnotationLayer(), []);
+  // Falcon, 2026-09-16 ("the text like overlays with timeframe"): the
+  // independent clock gating annotation Start/End timeframes -- same
+  // "stable singleton, mutated directly" convention as the store
+  // above, deliberately separate from Camera Scenes/RUN/HOLD.
+  const overlayClock = useMemo(() => new OverlayClock(), []);
   // Falcon, 2026-09-09 ("can i make my own custom icon library...
   // became preloded on the app?"): a SHARED, app-wide store -- unlike
   // every other store here, deliberately not threaded through
@@ -497,8 +504,26 @@ export function App() {
    * something any render needs to read. */
   const [animatingSceneId, setAnimatingSceneId] = useState<string | null>(null);
   const sceneAnimationTimeoutRef = useRef<number | null>(null);
+  /** Falcon, 2026-09-16 ("scenes keep repeating even though the
+   * timeblocks already passed"): a generation counter, bumped on
+   * every start/stop. Each recursive `playSceneAtIndex` step is
+   * stamped with the generation it was scheduled under and checks it
+   * against this ref before doing anything -- so a chain that gets
+   * superseded (stopped, or a fresh play started) can never "come
+   * back to life" and keep advancing on its own, even if two starts
+   * ever raced (e.g. the Ribbon's own Animate Scenes button and the
+   * Timeline panel's Play button, which now both funnel through this
+   * same chain). Without this, a stale chain whose timeout id got
+   * overwritten in `sceneAnimationTimeoutRef` before it fired was
+   * never actually cancelled -- clearTimeout only clears the id
+   * that's CURRENTLY in the ref, not any earlier one -- so it kept
+   * recursing to completion on its own schedule, invisible to
+   * stopSceneAnimation. That's the exact shape of "auto-stop looks
+   * right for one pass, but it still repeats." */
+  const sceneAnimationGenerationRef = useRef(0);
 
   function stopSceneAnimation(): void {
+    sceneAnimationGenerationRef.current += 1;
     if (sceneAnimationTimeoutRef.current !== null) {
       window.clearTimeout(sceneAnimationTimeoutRef.current);
       sceneAnimationTimeoutRef.current = null;
@@ -520,7 +545,10 @@ export function App() {
    * off the end (index >= length) is the auto-stop Falcon asked for:
    * "the animation will auto stop once the last scene was played" --
    * no wraparound back to the first scene. */
-  function playSceneAtIndex(index: number): void {
+  function playSceneAtIndex(index: number, generation: number): void {
+    // Superseded by a stop or a newer play -- this chain is dead,
+    // regardless of what its own index/timeout still thinks.
+    if (generation !== sceneAnimationGenerationRef.current) return;
     if (index >= cameraScenes.length) {
       stopSceneAnimation();
       return;
@@ -537,7 +565,7 @@ export function App() {
     });
     const transitionMs = scene.transitionKind === 'smooth' ? CAMERA_SCENE_TRANSITION_DURATIONS_MS[scene.transitionSpeed] : 0;
     sceneAnimationTimeoutRef.current = window.setTimeout(() => {
-      playSceneAtIndex(index + 1);
+      playSceneAtIndex(index + 1, generation);
     }, transitionMs + scene.delayMs);
   }
 
@@ -552,7 +580,28 @@ export function App() {
     // wherever the user last clicked -- clear both before playback.
     setSelection(null);
     setSelectedCameraSceneId(null);
-    playSceneAtIndex(0);
+    sceneAnimationGenerationRef.current += 1;
+    playSceneAtIndex(0, sceneAnimationGenerationRef.current);
+  }
+
+  /** Falcon, 2026-09-16 ("should Play also kick off Animate Scenes" --
+   * yes): the Timeline panel's own Play/Pause button calls this
+   * instead of touching overlayClock/Animate Scenes separately --
+   * starts (or stops) BOTH together. Deliberately NOT real
+   * synchronization (their durations aren't reconciled, so a longer
+   * timeline can see them drift apart) -- just "press play, see both
+   * tracks do something," per the explicit scope call. Each only
+   * starts/stops if it isn't already in that state, so this stays a
+   * no-op on whichever one the Ribbon's own Animate Scenes button (or
+   * a previous call to this same handler) already started/stopped. */
+  function handleToggleTimelinePlayback(): void {
+    const willPlay = !overlayClock.isPlaying();
+    overlayClock.toggle();
+    if (willPlay) {
+      if (animatingSceneId === null && cameraScenes.length > 0) handleToggleSceneAnimation();
+    } else if (animatingSceneId !== null) {
+      stopSceneAnimation();
+    }
   }
   const [placementKind, setPlacementKind] = useState<NodeKind | null>(null);
   // Falcon, 2026-09-03: wants an 8-unit grid, on by default (was
@@ -572,6 +621,13 @@ export function App() {
   // actual toggle is called through fluxCanvasRef since the sim
   // driver only exists inside FluxCanvas's own effect.
   const [activeRibbonTab, setActiveRibbonTab] = useState<RibbonTab>('home');
+  // Falcon, 2026-09-16, phase 1 of the bottom Timeline panel proposal:
+  // panel visibility is the ONLY new state this phase needs -- the
+  // panel itself reads overlayClock/cameraScenes/annotationLayer
+  // directly (same "stable service object" convention as everywhere
+  // else), no new project-level data.
+  const [timelinePanelOpen, setTimelinePanelOpen] = useState(false);
+  const [timelinePanelHeight, setTimelinePanelHeight] = useState(DEFAULT_TIMELINE_PANEL_HEIGHT);
   // Falcon, 2026-09-09 ("i want the icons to be in the left side
   // pannel never to collapse the ribbon in order to not scroll
   // sideward"): LeftPanel (Falcon's "options panel") now swaps between
@@ -833,6 +889,7 @@ export function App() {
         setCameraScenes(normalizeCameraScenes(activeData.cameraScenes));
         setSelectedCameraSceneId(null);
         stopSceneAnimation();
+        overlayClock.reset();
         advanceNextIdPast(nextIdRef, [
           ...activeData.nodes.map((n) => n.id),
           ...activeData.edges.map((e) => e.id),
@@ -1132,6 +1189,7 @@ export function App() {
       setCameraScenes(normalizeCameraScenes(data.cameraScenes));
       setSelectedCameraSceneId(null);
       stopSceneAnimation();
+      overlayClock.reset();
       advanceNextIdPast(nextIdRef, [
         ...data.nodes.map((n) => n.id),
         ...data.edges.map((e) => e.id),
@@ -1168,6 +1226,7 @@ export function App() {
     setCanvasBackground(settings.canvasBackground ?? 'white');
     setCameraScenes([]);
     setSelectedCameraSceneId(null);
+    overlayClock.reset();
     nextIdRef.current = 1;
     resetUndoHistory();
     updateSelection(null);
@@ -2725,6 +2784,8 @@ export function App() {
         isAnimatingScenes={animatingSceneId !== null}
         canAnimateScenes={cameraScenes.length > 0}
         onToggleSceneAnimation={handleToggleSceneAnimation}
+        timelinePanelOpen={timelinePanelOpen}
+        onToggleTimelinePanel={() => setTimelinePanelOpen((v) => !v)}
       />
       <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
         <LeftPanel
@@ -2798,6 +2859,7 @@ export function App() {
             annotationLayer={annotationLayer}
             onDropAnnotation={handleDropAnnotation}
             customIconLibrary={customIconLibrary}
+            overlayClock={overlayClock}
             multiSelectArmed={multiSelectArmed}
             quickSelectFilter={quickSelectFilter}
             moveArmed={moveArmed}
@@ -2816,6 +2878,7 @@ export function App() {
           sketchLayer={sketchLayer}
           annotationLayer={annotationLayer}
           customIconLibrary={customIconLibrary}
+          overlayClock={overlayClock}
           objectRegistry={objectRegistry}
           onDelete={handleDeleteSelection}
           onUpdateAnnotationLabel={handleUpdateAnnotationLabel}
@@ -2834,6 +2897,20 @@ export function App() {
           onDeleteCameraScene={handleDeleteCameraScene}
         />
       </div>
+      {timelinePanelOpen && (
+        <TimelinePanel
+          overlayClock={overlayClock}
+          cameraScenes={cameraScenes}
+          onUpdateCameraSceneDelay={handleUpdateCameraSceneDelay}
+          onSelectCameraScene={handleSelectCameraScene}
+          annotationLayer={annotationLayer}
+          onSelectAnnotation={(id) => updateSelection({ type: 'annotation', id })}
+          onClose={() => setTimelinePanelOpen(false)}
+          height={timelinePanelHeight}
+          onResizeHeight={setTimelinePanelHeight}
+          onTogglePlay={handleToggleTimelinePlayback}
+        />
+      )}
       <StatusBar
         isRunning={isRunning}
         onPlayPauseClick={handlePlayPauseClick}

@@ -248,6 +248,15 @@ interface RibbonProps {
   isAnimatingScenes: boolean;
   canAnimateScenes: boolean;
   onToggleSceneAnimation: () => void;
+  /** Falcon, 2026-09-16, phase 1 of the bottom Timeline panel
+   * proposal: Ribbon carries no timeline data of its own -- just this
+   * toggle, same "one entry point, state lives elsewhere" role
+   * onShowCameraScenes plays for the Scenes list. Replaces the
+   * compact overlay-clock Play/Pause+scrubber this same MANAGE-tab
+   * slot used to hold (Falcon: "replace it") -- the panel has its own,
+   * better version of that control now. */
+  timelinePanelOpen: boolean;
+  onToggleTimelinePanel: () => void;
 }
 
 /**
@@ -328,6 +337,8 @@ export function Ribbon({
   isAnimatingScenes,
   canAnimateScenes,
   onToggleSceneAnimation,
+  timelinePanelOpen,
+  onToggleTimelinePanel,
 }: RibbonProps) {
   // Multi-select's hover flyout (2026-09-05) — open while the mouse is
   // over the button OR the flyout itself. Rendered via a portal into
@@ -585,6 +596,21 @@ export function Ribbon({
                 dangerous={isAnimatingScenes}
               />
             </div>
+          </RibbonGroup>
+        )}
+
+        {activeTab === 'manage' && (
+          <RibbonGroup
+            title="Timeline"
+            info="Opens a bottom panel showing Scenes and Captions laid out on a shared ruler -- drag a scene block's right edge to change how long it holds, click a block to jump to it. Phase 1: no audio track yet, and Scenes/Captions don't share a runtime clock (Scenes still plays via Animate Scenes above; Captions via the panel's own playhead)."
+          >
+            <RibbonIconButton
+              label={timelinePanelOpen ? 'Close' : 'Edit Timeline'}
+              title={timelinePanelOpen ? 'Close the timeline panel' : 'Open the bottom timeline panel'}
+              active={timelinePanelOpen}
+              onClick={onToggleTimelinePanel}
+              icon={<TimelineIcon />}
+            />
           </RibbonGroup>
         )}
 
@@ -1729,6 +1755,26 @@ export function StopIcon() {
   return (
     <svg {...iconProps()} fill="currentColor" stroke="none">
       <rect x="3.5" y="3.5" width="9" height="9" rx="1.5" />
+    </svg>
+  );
+}
+
+export function PauseIcon() {
+  return (
+    <svg {...iconProps()} fill="currentColor" stroke="none">
+      <rect x="3.5" y="2.5" width="3" height="11" rx="1" />
+      <rect x="9.5" y="2.5" width="3" height="11" rx="1" />
+    </svg>
+  );
+}
+
+export function TimelineIcon() {
+  return (
+    <svg {...iconProps()}>
+      <rect x="2" y="3" width="12" height="10" rx="1.5" />
+      <path d="M2 6.5h12" />
+      <path d="M6 3v3.5" />
+      <path d="M11 3v3.5" />
     </svg>
   );
 }
