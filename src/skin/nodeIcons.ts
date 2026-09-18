@@ -247,6 +247,45 @@ const time: IconDrawFn = (ctx, cx, cy, size) => {
   ctx.stroke();
 };
 
+/** Operation (build prompt "Operation Node," 2026-09-17) — two input
+ * lines converging (same "merge" read as Merger's icon) into a small
+ * diamond "ALU" body carrying a minus glyph (the default operation,
+ * Subtract) with one output line continuing on — reads as "two values
+ * combine into one computed value," distinct from Merger's plain
+ * convergence (no processing implied) and from Mixer's overlapping
+ * rings (a recipe, not arithmetic). */
+const operation: IconDrawFn = (ctx, cx, cy, size) => {
+  const s = size * 0.55;
+  ctx.lineWidth = Math.max(1.5, size * 0.13);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  // Input A / Input B converging toward the diamond body.
+  ctx.beginPath();
+  ctx.moveTo(cx - s * 0.78, cy - s * 0.55);
+  ctx.lineTo(cx - s * 0.18, cy - s * 0.12);
+  ctx.moveTo(cx - s * 0.78, cy + s * 0.55);
+  ctx.lineTo(cx - s * 0.18, cy + s * 0.12);
+  ctx.stroke();
+  // Diamond "ALU" body at the merge point.
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - s * 0.42);
+  ctx.lineTo(cx + s * 0.32, cy);
+  ctx.lineTo(cx, cy + s * 0.42);
+  ctx.lineTo(cx - s * 0.32, cy);
+  ctx.closePath();
+  ctx.stroke();
+  // Minus glyph inside (default operation: Subtract).
+  ctx.beginPath();
+  ctx.moveTo(cx - s * 0.14, cy);
+  ctx.lineTo(cx + s * 0.14, cy);
+  ctx.stroke();
+  // Output line onward.
+  ctx.beginPath();
+  ctx.moveTo(cx + s * 0.32, cy);
+  ctx.lineTo(cx + s * 0.8, cy);
+  ctx.stroke();
+};
+
 export const nodeIcons = {
   source,
   sink,
@@ -261,4 +300,5 @@ export const nodeIcons = {
   command,
   transform,
   time,
+  operation,
 } as const;

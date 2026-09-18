@@ -66,6 +66,7 @@ export const BASIC_NODE_KINDS: NodeKind[] = [
   'counter',
   'command',
   'time',
+  'operation',
 ];
 export const COMPOUND_NODE_KINDS: NodeKind[] = ['transform', 'mixer'];
 /** Full flat list, both categories concatenated -- kept for any future

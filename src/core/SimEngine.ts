@@ -106,7 +106,7 @@ export class SimEngine {
    */
   tick(dt: number, itemSizeOf?: (itemType: string) => number): void {
     this.advanceItems(dt);
-    this.deliverArrivals();
+    this.deliverArrivals(itemSizeOf);
     this.runPerTickHooks(dt, itemSizeOf);
     if (itemSizeOf) this.enforceItemSpacing(itemSizeOf);
     this.tickCount += 1;
@@ -207,25 +207,48 @@ export class SimEngine {
    * reports room — this feature only exists because spacing exists; a
    * source feeding an edge with no size enforcement keeps its old
    * always-spawn behavior untouched. */
-  private sourceHasRoomToSpawn(node: NodeDef, outputEdges: EdgeDef[], itemSizeOf: (itemType: string) => number): boolean {
-    const edge = outputEdges.find((e) => e.active);
+  /** Shared core of "is there room on this edge for one more item of
+   * this size" (2026-09-18 — Falcon: "it only ever refuses because
+   * the downstream target (if docked) has no room and should still
+   * continue if the path still has room for item"). Generalized off
+   * the spawn-only version this used to be, so forwarding node kinds
+   * (Buffer/Counter/Distributor/Gate/Transform, via backpressure.ts's
+   * new targetCannotAcceptForward) can ask the exact same room
+   * question a Source already asks itself before spawning, instead of
+   * only ever checking the ultimate target's own stated capacity from
+   * all the way back at the forwarding node. Edge-kind-agnostic on
+   * purpose: `spacingEnabled` already excludes dock edges (and any
+   * edge with spacing turned off, or no bridged pathLength yet),
+   * reporting "always has room" for those — a caller that needs a
+   * HARD check for a dock target still goes through
+   * targetBufferIsFull for that case; this function only ever answers
+   * the path-length question, never the target's. */
+  private edgeHasRoomForItem(edgeId: EdgeId, itemType: string, itemSizeOf: (itemType: string) => number): boolean {
+    const edge = this.graph.getEdge(edgeId);
     if (!edge || !this.spacingEnabled(edge)) return true;
 
     let nearest: InFlightItem | undefined;
     for (const inFlight of this.items.values()) {
-      if (inFlight.edgeId !== edge.id) continue;
+      if (inFlight.edgeId !== edgeId) continue;
       if (!nearest || inFlight.progress < nearest.progress) nearest = inFlight;
     }
     if (!nearest) return true;
 
-    const itemType = typeof node.config.itemType === 'string' ? node.config.itemType : 'item';
     const gapWorld = itemSizeOf(itemType) + itemSizeOf(nearest.item.type);
     const gapProgress = gapWorld / edge.pathLength!;
     return nearest.progress >= gapProgress;
   }
 
-  private deliverArrivals(): void {
+  private sourceHasRoomToSpawn(node: NodeDef, outputEdges: EdgeDef[], itemSizeOf: (itemType: string) => number): boolean {
+    const edge = outputEdges.find((e) => e.active);
+    if (!edge) return true;
+    const itemType = typeof node.config.itemType === 'string' ? node.config.itemType : 'item';
+    return this.edgeHasRoomForItem(edge.id, itemType, itemSizeOf);
+  }
+
+  private deliverArrivals(itemSizeOf?: (itemType: string) => number): void {
     const arrived = [...this.items.entries()].filter(([, inFlight]) => inFlight.progress >= 1);
+    const ctx = this.makeTickContext(itemSizeOf);
 
     for (const [itemId, inFlight] of arrived) {
       const edge = this.graph.getEdge(inFlight.edgeId);
@@ -242,7 +265,7 @@ export class SimEngine {
 
       const state = this.runtime.get(targetNode.id) ?? {};
       const outputEdges = this.graph.outputEdges(targetNode.id);
-      const result = handler(inFlight.item, targetNode, state, outputEdges, edge, () => this.nextItemId(), this.makeTickContext());
+      const result = handler(inFlight.item, targetNode, state, outputEdges, edge, () => this.nextItemId(), ctx);
 
       if (result.accepted === false) {
         // Node refused the item this tick (backpressure) — it stays
@@ -262,11 +285,13 @@ export class SimEngine {
    * PerTickHooks that need to see beyond their own node (today: only
    * sensor's `evaluateSignals`, design doc §4.8) -- see NodeTickContext's
    * own doc comment in contract.ts. */
-  private makeTickContext(): NodeTickContext {
+  private makeTickContext(itemSizeOf?: (itemType: string) => number): NodeTickContext {
     return {
       getNode: (id) => this.graph.getNode(id),
       getNodeState: (id) => this.runtime.get(id),
       getInputEdges: (id) => this.graph.inputEdges(id),
+      getOutputEdges: (id) => this.graph.outputEdges(id),
+      edgeHasRoom: (edgeId, itemType) => (itemSizeOf ? this.edgeHasRoomForItem(edgeId, itemType, itemSizeOf) : true),
     };
   }
 
@@ -378,7 +403,7 @@ export class SimEngine {
   }
 
   private runPerTickHooks(dt: number, itemSizeOf?: (itemType: string) => number): void {
-    const ctx = this.makeTickContext();
+    const ctx = this.makeTickContext(itemSizeOf);
     for (const node of this.graph.getAllNodes()) {
       const behavior = nodeHandlers[node.kind];
       if (!behavior) continue;

@@ -48,6 +48,12 @@ export const nodeSkinDefaults: Record<NodeKind, NodeSkinDefaults> = {
   // of the two kinds it most often sits near (Command mediates both
   // Gate and Time, and a Sensor can watch either).
   time: { fill: '#84cc16', stroke: '#4d7c0f', icon: nodeIcons.time },
+  // Operation (build prompt "Operation Node," 2026-09-17) — a
+  // copper/ledger brown, thematically fitting the net-cash worked
+  // example (build prompt's own "Suggested First Use Case") without
+  // colliding with gate's amber, distributor's orange, or any other
+  // hue already on the wheel.
+  operation: { fill: '#b45309', stroke: '#7c2d12', icon: nodeIcons.operation },
 };
 
 /**
@@ -93,6 +99,19 @@ export const nodeSkinDefaults: Record<NodeKind, NodeSkinDefaults> = {
  * full NodeDef, not just its kind, because the Source case needs to
  * read `node.config` — Buffer/Counter still only ever look at `state`. */
 export function getBadgeCount(node: NodeDef, state: RuntimeState): number | string | undefined {
+  // hideBadge (Falcon, 2026-09-18: "an option to hide the digit
+  // display to be hidden but unhidden by default") — an explicit,
+  // per-node opt-in only offered on the panel for the kinds that
+  // actually show one of these live-state badges (Buffer/Silo,
+  // Counter, Operation; see BufferFields/CounterFields/
+  // OperationFields in PropertiesPanel.tsx). Unset/false is the
+  // pre-existing default behavior (badge shown) — same "undefined
+  // means old behavior" convention every other config flag in this
+  // file already follows — so every graph saved before this feature
+  // existed keeps showing its badge exactly as before.
+  if (node.config.hideBadge === true) {
+    return undefined;
+  }
   if (node.kind === 'buffer') {
     const queue = state.queue;
     return Array.isArray(queue) ? queue.length : undefined;
@@ -117,7 +136,44 @@ export function getBadgeCount(node: NodeDef, state: RuntimeState): number | stri
     const value = typeof state.value === 'number' ? state.value : 0;
     return value.toFixed(1);
   }
+  // Operation (build prompt "Operation Node," 2026-09-17) — the live
+  // computed result IS the point of the node (build prompt's own
+  // Acceptance Criteria 1/3: "a live output value ... Output updates
+  // in real time"), same "this badge is its only UI surface"
+  // reasoning Counter/Time already have. Format is purely cosmetic
+  // (build prompt Acceptance Criteria 4: "changes only the rendered
+  // format, not the underlying value") — see formatOperationValue.
+  if (node.kind === 'operation') {
+    const result = typeof state.result === 'number' ? state.result : 0;
+    return formatOperationValue(result, node.config);
+  }
   return undefined;
+}
+
+/** Operation node display formatting (build prompt "Display
+ * Properties" — "Format: General Number | Currency ... a property on
+ * the node, not a separate node type"). General Number rounds to 2
+ * decimal places and drops a trailing ".00" so an ordinary integer
+ * Counter-derived net (the common case) reads as a plain integer, not
+ * "12.00". Currency (build prompt: "2 decimal places, project's
+ * default currency symbol/locale — extend later with abbreviated
+ * formatting ... not required for v1") always keeps both decimals and
+ * prefixes `config.currencySymbol` (defaults to ₱, matching this
+ * project's own locale) with the minus sign placed before the symbol
+ * for a negative value (build prompt's own overdraft/debt case,
+ * Acceptance Criteria 5 — "displays a negative value correctly, no
+ * floor at zero"). No thousands-grouping or abbreviated notation yet
+ * — explicitly deferred by the build prompt itself. */
+export function formatOperationValue(value: number, config: Record<string, unknown>): string {
+  const format = config.format === 'currency' ? 'currency' : 'number';
+  const symbol = typeof config.currencySymbol === 'string' && config.currencySymbol.length > 0 ? config.currencySymbol : '₱';
+  const negative = value < 0;
+  const magnitude = Math.abs(value);
+  if (format === 'currency') {
+    return `${negative ? '-' : ''}${symbol}${magnitude.toFixed(2)}`;
+  }
+  const rounded = Math.round(magnitude * 100) / 100;
+  return `${negative ? '-' : ''}${rounded}`;
 }
 
 /** Badge is a pill overlaid ON TOP of the icon — not exclusive with it

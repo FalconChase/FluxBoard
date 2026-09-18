@@ -1,6 +1,6 @@
 import type { Item } from '../types';
 import type { NodeBehavior, OnItemArrival } from './contract';
-import { targetBufferIsFull } from './backpressure';
+import { targetCannotAcceptForward } from './backpressure';
 
 /**
  * Transform (2026-09-10 — originally explored as a "Mixer used with a
@@ -37,12 +37,17 @@ const onItemArrival: OnItemArrival = (item, node, state, outputEdges, _arrivalEd
   if (!target) {
     return { newState: state, actions: [], accepted: false };
   }
-  if (targetBufferIsFull(target, ctx)) {
-    return { newState: state, actions: [], accepted: false };
-  }
-
   const outputType = typeof node.config.outputType === 'string' ? node.config.outputType : item.type;
   const outgoing: Item = outputType === item.type ? item : { ...item, type: outputType };
+
+  // Checked against the OUTGOING (post-conversion) item, not the one
+  // that arrived — it's `outgoing`'s size/type that actually goes onto
+  // `target`, so that's what any room-on-the-path or target-capacity
+  // question needs to be asked about (2026-09-18 fix's own
+  // generalization — see targetCannotAcceptForward).
+  if (targetCannotAcceptForward(target, outgoing, ctx)) {
+    return { newState: state, actions: [], accepted: false };
+  }
 
   const convertedCount = typeof state.convertedCount === 'number' ? state.convertedCount : 0;
   return {

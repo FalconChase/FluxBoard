@@ -93,7 +93,26 @@ export type NodeKind =
    * only, not any Sensor directly — see command.ts) wired/docked to its
    * one signal-only input slot, which snaps `value` back to its mode's
    * starting point. See time.ts. */
-  | 'time';
+  | 'time'
+  /** Operation (build prompt "Operation Node," 2026-09-17): reads two
+   * live numeric operands — each wired in over an ordinary copper/
+   * signal edge from a Counter, Buffer, Source, Time, or another
+   * Operation node's own output — and combines them with
+   * `config.operation` ('add' | 'subtract', default 'subtract': net =
+   * inflow - outflow). Zero physical ports, same "pure state node"
+   * shape as Sensor/Command/Time (no onItemArrival) — see
+   * operation.ts. The live result is stored as `state.result`,
+   * recomputed every tick (onTick, mirroring Counter's own
+   * unconditional per-tick hook) and surfaced two ways: as this
+   * node's own canvas badge (nodeSkin.ts's getBadgeCount, formatted
+   * per `config.format` — 'number' | 'currency') and as an ordinary
+   * watched value any downstream Operation's own Input A/B, or a
+   * Sensor, can read straight off this node's runtime state — no
+   * signal Action is ever emitted, the exact same "watched, not
+   * emitting" relationship Buffer/Counter/Time already have. No
+   * clamping: a Subtract where B > A yields a negative `result`,
+   * rendered as-is (intentional — overdraft/debt visualizations). */
+  | 'operation';
 
 /** Pure topology + static config for one node. No runtime state here. */
 export interface NodeDef {

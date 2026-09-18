@@ -1,6 +1,7 @@
 import type { EdgeDef, NodeDef, NodeId } from '../types';
 import type { RuntimeState } from '../NodeRuntimeState';
 import type { NodeBehavior, OnItemArrival } from './contract';
+import { targetCannotAcceptForward, isGateOpenToArrival } from './backpressure';
 
 /**
  * Gate (design doc §4.8, 2026-09-09 node-design session) — 1 input,
@@ -42,19 +43,71 @@ import type { NodeBehavior, OnItemArrival } from './contract';
  * nothing is currently in flight simply stays armed until an item
  * eventually shows up, exactly like a real momentary-open valve rather
  * than a fixed time window that could miss a delayed item entirely.
+ *
+ * Manual toggle (Falcon, 2026-09-17: "now i want the gate node to be
+ * manually open when toggled"): `config.manualOpen` is a THIRD,
+ * independent way to open the gate, alongside the Command latch and
+ * pulse above — a plain on/off switch in PropertiesPanel's GateFields,
+ * the same "config field the panel writes directly, no wiring
+ * required" shape Source's own `active` toggle already has. It's a
+ * pure OR with the Command latch (`latchOpen` below is true if EITHER
+ * is true) — never overwritten by SimEngine or by a Command's own
+ * signal, so flipping it doesn't fight with, or get clobbered by,
+ * whatever a wired Command happens to be doing; a Gate can be driven
+ * by a Command, by this manual switch, by both at once, or by neither
+ * (closed) — design doc §4.8's "a Gate with zero Sensor/Command
+ * connections can never open" no longer holds unconditionally now
+ * that a manual override exists, but it's still true that nothing
+ * wired in at all leaves the gate closed by default (manualOpen is
+ * undefined/false until someone flips it).
  */
-const onItemArrival: OnItemArrival = (item, _node, state, outputEdges) => {
-  const latchOpen = state.open === true;
+const onItemArrival: OnItemArrival = (item, node, state, outputEdges, _arrivalEdge, _makeItemId, ctx) => {
+  // Bug fix (2026-09-18 — Falcon, after the 09-17 fix below still
+  // didn't clear it up: "seeing the zeroing of the silo means it goes
+  // straight inside the gate indefinitely storing the items instead
+  // of not storing anything at all"): the open/closed question itself
+  // is now `isGateOpenToArrival` (backpressure.ts) — the exact same
+  // predicate a Buffer's own tryDrain now calls (via
+  // targetBufferIsFull's new 'gate' branch) to decide whether IT
+  // should hold rather than eagerly drain into this Gate. Pulled out
+  // so the two call sites can never drift into disagreeing about what
+  // "this Gate would refuse right now" means. pulseSeq/
+  // lastConsumedPulseSeq are still read here too, separately, only
+  // for the post-acceptance bookkeeping below (which pulse gets
+  // marked consumed once an item actually gets through) —
+  // isGateOpenToArrival only answers the yes/no question, it never
+  // mutates anything.
   const pulseSeq = typeof state.pulseSeq === 'number' ? state.pulseSeq : 0;
   const lastConsumedPulseSeq = typeof state.lastConsumedPulseSeq === 'number' ? state.lastConsumedPulseSeq : 0;
   const pulsePending = pulseSeq > lastConsumedPulseSeq;
 
-  if (!latchOpen && !pulsePending) {
+  if (!isGateOpenToArrival(node, state)) {
     return { newState: state, actions: [], accepted: false };
   }
 
   const target = outputEdges.find((e) => e.active && e.edgeKind !== 'signal');
   if (!target) {
+    return { newState: state, actions: [], accepted: false };
+  }
+  // Bug fix (Falcon, 2026-09-17: "some sort of bug on the gate node
+  // like it acts like a silo that stores item instead of just a gate
+  // only") — Gate used to be the one kind backpressure.ts's own doc
+  // comment explicitly carved out as "keeps its original eager
+  // behavior" (same gap Counter/Distributor/Buffer's tryDrain already
+  // got fixed for). Concretely: a Gate feeding a full Buffer/Silo kept
+  // yanking items off its INPUT edge and dumping them onto its OUTPUT
+  // edge regardless, where the full Buffer refused them — parked at
+  // progress 1 right after the Gate, invisibly if that output happens
+  // to be a `dock` edge (excluded from the item-token render pass, design
+  // doc §5.6), so a growing pile of refused items silently accumulated
+  // right at the Gate's own doorstep, reading exactly like the Gate
+  // itself was storing them. Same `targetBufferIsFull` check every
+  // other forwarding node already uses: a pending pulse is NOT
+  // consumed and the arrival is refused (backpressure, retried next
+  // tick, still parked safely upstream on the INPUT edge where it's
+  // actually visible) whenever the chosen output's target is a
+  // Buffer already at capacity.
+  if (targetCannotAcceptForward(target, item, ctx)) {
     return { newState: state, actions: [], accepted: false };
   }
 

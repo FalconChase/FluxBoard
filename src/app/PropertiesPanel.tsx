@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { GraphModel } from '../core/GraphModel';
 import type { EdgeDef, NodeDef } from '../core/types';
 import { getPortCapacity } from '../core/nodes/portCapacity';
-import { hasSignalInput, watchedNodeIds, defaultVerbForTargetKind } from '../core/nodes/index';
+import { hasSignalInput, watchedNodeIds, defaultVerbForTargetKind, resolveOperandEdges } from '../core/nodes/index';
 import { compassLabel } from '../skin/octagon';
 import type { FloorLayout } from '../floor/floorLayout';
 import type { SkinConfig } from '../skin/SkinConfig';
@@ -509,12 +509,13 @@ function NodeProperties({
       {node.kind === 'sink' && (
         <p style={{ fontSize: 12, color: theme.text3 }}>Sink has nothing to configure — it just consumes.</p>
       )}
-      {node.kind === 'gate' && <GateFields nodeId={nodeId} graph={graph} />}
+      {node.kind === 'gate' && <GateFields node={node} graph={graph} onChange={patch} />}
       {node.kind === 'sensor' && <SensorFields node={node} graph={graph} onChange={patch} />}
       {node.kind === 'counter' && <CounterFields node={node} graph={graph} onChange={patch} />}
       {node.kind === 'command' && <CommandFields node={node} graph={graph} onChange={patch} />}
       {node.kind === 'time' && <TimeFields node={node} graph={graph} onChange={patch} />}
       {node.kind === 'transform' && <TransformFields node={node} onChange={patch} objectRegistry={objectRegistry} />}
+      {node.kind === 'operation' && <OperationFields node={node} graph={graph} onChange={patch} />}
 
       <SingleOutputSidePicker nodeId={nodeId} kind={node.kind} graph={graph} floorLayout={floorLayout} />
 
@@ -1812,11 +1813,26 @@ function BufferFields({ node, onChange, graph }: { node: NodeDef; onChange: (fie
   const [capacity, setCapacity] = useState(
     typeof node.config.capacity === 'number' ? String(node.config.capacity) : '',
   );
-  const [overflowPolicy, setOverflowPolicy] = useState(node.config.overflowPolicy === 'divert' ? 'divert' : 'block');
+  // 2026-09-18: 'auto' is now the default for a buffer with no
+  // explicit overflowPolicy set — see buffer.ts's own doc comment.
+  // Displaying it correctly (rather than defaulting the dropdown to
+  // "Block" for an unset config, which used to be accurate but no
+  // longer is) matters so the panel never shows a policy the Silo
+  // isn't actually running.
+  const [overflowPolicy, setOverflowPolicy] = useState(
+    node.config.overflowPolicy === 'block' ? 'block' : node.config.overflowPolicy === 'divert' ? 'divert' : 'auto',
+  );
   const [overflowPort, setOverflowPort] = useState(
     typeof node.config.overflowPort === 'number' ? node.config.overflowPort : 1,
   );
   const [outputPort, setOutputPort] = useState(typeof node.config.outputPort === 'number' ? node.config.outputPort : 0);
+  // hideBadge (Falcon, 2026-09-18: "an option to hide the digit
+  // display to be hidden but unhidden by default") -- unset/false
+  // keeps showing the live queue-length badge, same "undefined means
+  // old behavior" convention overflowPolicy's own 'auto' default
+  // above follows. See nodeSkin.ts's getBadgeCount for where this is
+  // actually enforced.
+  const [hideBadge, setHideBadge] = useState(node.config.hideBadge === true);
   // 2026-09-10 ("the ports are named according to compass"): both of
   // Silo's two real output roles (main drain + optional overflow) are
   // output-role, so both pull from the same actual outputEdges set,
@@ -1849,11 +1865,12 @@ function BufferFields({ node, onChange, graph }: { node: NodeDef; onChange: (fie
             onChange({ overflowPolicy: e.target.value });
           }}
         >
-          <option value="block">Block (backpressure)</option>
-          <option value="divert">Divert to overflow port</option>
+          <option value="auto">Auto (overflow if possible, else block)</option>
+          <option value="divert">Always divert to overflow port</option>
+          <option value="block">Block (never overflow)</option>
         </select>
       </div>
-      {overflowPolicy === 'divert' && (
+      {overflowPolicy !== 'block' && (
         <div style={rowStyle}>
           <label style={labelStyle}>Overflow port</label>
           {outputEdges.length === 0 ? (
@@ -1887,39 +1904,77 @@ function BufferFields({ node, onChange, graph }: { node: NodeDef; onChange: (fie
           />
         )}
       </div>
+      <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginTop: 4 }}>
+        <input
+          type="checkbox"
+          checked={hideBadge}
+          onChange={(e) => {
+            const v = e.target.checked;
+            setHideBadge(v);
+            onChange({ hideBadge: v });
+          }}
+        />
+        Hide digit display
+      </label>
     </>
   );
 }
 
-/** Gate (design doc §4.8, 2026-09-09) — nothing in its OWN config to
- * edit; its in/out role comes from wiring, and whether it opens comes
- * entirely from a connected Sensor's signal. The one thing worth
- * surfacing here is the "mandatory Sensor connection" rule itself
- * (design doc §4.6's silent-rejection convention, applied to a read
- * rather than a write) -- `hasSignalInput` is the exact same pure
- * check the Logic layer itself relies on for correctness (gate.ts),
- * just re-used here to warn a person building the graph rather than
- * to change behavior. */
-function GateFields({ nodeId, graph }: { nodeId: string; graph: GraphModel }) {
+/** Gate (design doc §4.8, 2026-09-09; manual toggle added 2026-09-17
+ * — Falcon: "now i want the gate node to be manually open when
+ * toggled") — its in/out role comes from wiring, and it opens from
+ * either a connected Command's signal OR this panel's own manual
+ * switch (a plain OR — see gate.ts's own doc comment on
+ * `config.manualOpen`, the same "config field this panel writes
+ * directly" shape Source's own Active toggle already has). The
+ * "mandatory Command connection" warning below is softened to match:
+ * with no Command wired in, the manual switch is now the only way to
+ * open this Gate, not a permanently-stuck-closed dead end. */
+function GateFields({
+  node,
+  graph,
+  onChange,
+}: {
+  node: NodeDef;
+  graph: GraphModel;
+  onChange: (fields: Record<string, unknown>) => void;
+}) {
   // Explicit 'command' (2026-09-11, Command role-split finalization):
   // matches hasSignalInput's own default now, but named explicitly
   // here so this call reads correctly on its own regardless of what
   // that default happens to be — a Gate only ever listens to a
   // Command node now, never a Sensor directly (see gate.ts's own doc
   // comment and command.ts's evaluateSignals).
-  const connected = hasSignalInput(nodeId, graph.getAllEdges(), graph.getAllNodes(), 'command');
+  const connected = hasSignalInput(node.id, graph.getAllEdges(), graph.getAllNodes(), 'command');
+  const manualOpen = node.config.manualOpen === true;
   return (
     <div>
       <p style={{ fontSize: 12, color: theme.text3, lineHeight: 1.5 }}>
-        Gate has nothing of its own to configure. It forwards an arriving item immediately while open, and refuses
-        it while closed — only a Command wired to this Gate with an "Edge kind: Signal" connection can open it (see
-        that edge's own Logic section, and that Command node's own properties for its Verb/Duration).
+        Gate forwards an arriving item immediately while open, and refuses it while closed. It opens from a Command
+        wired in with an "Edge kind: Signal" connection (see that edge's own Logic section, and that Command node's
+        own Verb/Duration), or from the manual switch below — whichever says open, wins.
       </p>
+      <button
+        type="button"
+        onClick={() => onChange({ manualOpen: !manualOpen })}
+        style={{
+          ...smallButtonStyle,
+          width: '100%',
+          marginBottom: 8,
+          fontWeight: 700,
+          color: manualOpen ? theme.success : theme.text1,
+          borderColor: manualOpen ? theme.success : theme.borderStrong,
+        }}
+      >
+        {manualOpen ? 'Manually opened — click to close' : 'Manually closed — click to open'}
+      </button>
       {connected ? (
-        <p style={{ fontSize: 11, color: theme.success }}>✓ A Command is wired in — this Gate can open.</p>
+        <p style={{ fontSize: 11, color: theme.success }}>✓ A Command is also wired in — it can open/close this Gate too.</p>
+      ) : manualOpen ? (
+        <p style={{ fontSize: 11, color: theme.text3 }}>No Command connected — open purely from the manual switch above.</p>
       ) : (
         <p style={{ fontSize: 11, color: theme.danger }}>
-          ⚠ No active Command connected via a Signal edge — this Gate can never open.
+          ⚠ No active Command connected, and the manual switch above is off — this Gate stays closed.
         </p>
       )}
     </div>
@@ -2336,6 +2391,9 @@ function CounterFields({
 }) {
   const resetSeq = typeof node.config.resetSeq === 'number' ? node.config.resetSeq : 0;
   const commandWired = hasSignalInput(node.id, graph.getAllEdges(), graph.getAllNodes(), 'command');
+  // hideBadge (Falcon, 2026-09-18) -- see BufferFields' own comment on
+  // this same flag; unset/false keeps showing the live count badge.
+  const [hideBadge, setHideBadge] = useState(node.config.hideBadge === true);
   return (
     <div>
       <p style={{ fontSize: 12, color: theme.text3, lineHeight: 1.5 }}>
@@ -2354,6 +2412,18 @@ function CounterFields({
       >
         Reset count
       </button>
+      <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginTop: 8 }}>
+        <input
+          type="checkbox"
+          checked={hideBadge}
+          onChange={(e) => {
+            const v = e.target.checked;
+            setHideBadge(v);
+            onChange({ hideBadge: v });
+          }}
+        />
+        Hide digit display
+      </label>
     </div>
   );
 }
@@ -2414,6 +2484,119 @@ function TimeFields({
           ⚠ No active Command connected via a Signal edge — this clock can only be reset by wiring one in.
         </p>
       )}
+    </div>
+  );
+}
+
+/** Operation (build prompt "Operation Node," 2026-09-17) — reads two
+ * live numeric operands off whatever's wired into Input A / Input B
+ * (a Counter, a Buffer/Silo, a Source, a Time node, or another
+ * Operation node's own output) and combines them (Add or Subtract).
+ * Nothing here touches runtime state directly — no Fields component
+ * in this panel does (see Counter's/Time's own doc comments above) —
+ * the live computed result is the node's own canvas badge, formatted
+ * per the Display format picked below (build prompt Acceptance
+ * Criteria 4: "Toggling the display property ... changes only the
+ * rendered format, not the underlying value"). Input A/Input B use
+ * the exact same compass-labeled PortSelect + explicit-config-wins/
+ * auto-fallback resolution (resolveOperandEdges, operation.ts) the
+ * live sim itself runs, so what this panel shows never drifts from
+ * what's actually being computed. */
+function OperationFields({
+  node,
+  graph,
+  onChange,
+}: {
+  node: NodeDef;
+  graph: GraphModel;
+  onChange: (fields: Record<string, unknown>) => void;
+}) {
+  const operation = node.config.operation === 'add' ? 'add' : 'subtract';
+  const format = node.config.format === 'currency' ? 'currency' : 'number';
+  const currencySymbol =
+    typeof node.config.currencySymbol === 'string' && node.config.currencySymbol.length > 0 ? node.config.currencySymbol : '₱';
+  // hideBadge (Falcon, 2026-09-18) -- see BufferFields' own comment on
+  // this same flag; unset/false keeps showing the live result badge.
+  const [hideBadge, setHideBadge] = useState(node.config.hideBadge === true);
+
+  const inputEdges = graph.inputEdges(node.id);
+  const { edgeA, edgeB } = resolveOperandEdges(node, inputEdges);
+  const portA = typeof node.config.portA === 'number' ? node.config.portA : (edgeA?.targetPort ?? 0);
+  const portB = typeof node.config.portB === 'number' ? node.config.portB : (edgeB?.targetPort ?? 0);
+
+  function operandLabel(edge: EdgeDef | undefined): string {
+    if (!edge) return 'not wired yet';
+    const sourceNode = graph.getNode(edge.source);
+    return sourceNode ? `\u2190 ${sourceNode.kind} (${sourceNode.id})` : 'unknown source';
+  }
+
+  return (
+    <div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Operation</label>
+        <select value={operation} style={inputStyle} onChange={(e) => onChange({ operation: e.target.value })}>
+          <option value="subtract">Subtract (A − B)</option>
+          <option value="add">Add (A + B)</option>
+        </select>
+      </div>
+
+      <div style={rowStyle}>
+        <label style={labelStyle}>Input A</label>
+        {inputEdges.length === 0 ? (
+          <p style={{ fontSize: 11, color: theme.text3 }}>No wires yet — wire a Counter or another Operation node in first.</p>
+        ) : (
+          <PortSelect edges={inputEdges} portOf={(e) => e.targetPort} value={portA} onChange={(v) => onChange({ portA: v })} />
+        )}
+      </div>
+      <p style={{ fontSize: 11, color: theme.text3, marginTop: -6, marginBottom: 8 }}>{operandLabel(edgeA)}</p>
+
+      <div style={rowStyle}>
+        <label style={labelStyle}>Input B</label>
+        {inputEdges.length === 0 ? (
+          <p style={{ fontSize: 11, color: theme.text3 }}>No wires yet — wire a Counter or another Operation node in first.</p>
+        ) : (
+          <PortSelect edges={inputEdges} portOf={(e) => e.targetPort} value={portB} onChange={(v) => onChange({ portB: v })} />
+        )}
+      </div>
+      <p style={{ fontSize: 11, color: theme.text3, marginTop: -6, marginBottom: 8 }}>{operandLabel(edgeB)}</p>
+
+      <div style={rowStyle}>
+        <label style={labelStyle}>Display format</label>
+        <select value={format} style={inputStyle} onChange={(e) => onChange({ format: e.target.value })}>
+          <option value="number">General Number</option>
+          <option value="currency">Currency</option>
+        </select>
+      </div>
+      {format === 'currency' && (
+        <div style={rowStyle}>
+          <label style={labelStyle}>Currency symbol</label>
+          <input
+            type="text"
+            value={currencySymbol}
+            maxLength={4}
+            style={inputStyle}
+            onChange={(e) => onChange({ currencySymbol: e.target.value })}
+          />
+        </div>
+      )}
+
+      <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: 4 }}>
+        No clamping — if B is bigger than A under Subtract, the badge shows a negative value. Wire this node's own
+        output into another Operation node's Input A/B to chain multi-stage combinations (e.g. (inflow − expense A)
+        − expense B).
+      </p>
+      <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginTop: 4 }}>
+        <input
+          type="checkbox"
+          checked={hideBadge}
+          onChange={(e) => {
+            const v = e.target.checked;
+            setHideBadge(v);
+            onChange({ hideBadge: v });
+          }}
+        />
+        Hide digit display
+      </label>
     </div>
   );
 }

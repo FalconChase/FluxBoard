@@ -1,6 +1,6 @@
 import type { Item } from '../types';
 import type { NodeBehavior, OnItemArrival, PerTickHook } from './contract';
-import { targetBufferIsFull } from './backpressure';
+import { targetCannotAcceptForward } from './backpressure';
 
 /**
  * Counter (design doc §4.8/§5.7 follow-up, 2026-09-10 — Falcon: "i
@@ -42,7 +42,7 @@ const onItemArrival: OnItemArrival = (item, _node, state, outputEdges, _arrivalE
   if (!target) {
     return { newState: state, actions: [], accepted: false };
   }
-  if (targetBufferIsFull(target, ctx)) {
+  if (targetCannotAcceptForward(target, item, ctx)) {
     return { newState: state, actions: [], accepted: false };
   }
 

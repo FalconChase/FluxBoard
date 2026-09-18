@@ -1,6 +1,6 @@
 import type { EdgeDef, Item } from '../types';
 import type { NodeBehavior, OnItemArrival } from './contract';
-import { targetBufferIsFull } from './backpressure';
+import { targetCannotAcceptForward } from './backpressure';
 
 /**
  * Distributor (design doc §4.2) — routes each arriving item to one or
@@ -62,7 +62,7 @@ const onItemArrival: OnItemArrival = (item, node, state, outputEdges, _arrivalEd
   const routedCount = typeof state.routedCount === 'number' ? state.routedCount : 0;
 
   if (mode === 'broadcast') {
-    if (active.some((edge) => targetBufferIsFull(edge, ctx))) {
+    if (active.some((edge) => targetCannotAcceptForward(edge, item, ctx))) {
       return { newState: state, actions: [], accepted: false };
     }
     const actions = active.map((edge) => ({
@@ -87,7 +87,7 @@ const onItemArrival: OnItemArrival = (item, node, state, outputEdges, _arrivalEd
 
   const rrIndex = typeof state.rrIndex === 'number' ? state.rrIndex : 0;
   const target = cycle[rrIndex % cycle.length]!;
-  if (targetBufferIsFull(target, ctx)) {
+  if (targetCannotAcceptForward(target, item, ctx)) {
     return { newState: state, actions: [], accepted: false };
   }
   return {

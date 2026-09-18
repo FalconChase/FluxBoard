@@ -227,6 +227,16 @@ function defaultConfigFor(kind: NodeKind): Record<string, unknown> {
     // until its Properties panel is actually edited.
     case 'transform':
       return { inputType: 'widget', outputType: 'widget' };
+    // Operation (build prompt "Operation Node," 2026-09-17):
+    // subtract is the default per the build prompt's own worked
+    // example (inflow - outflow = net); General Number display until
+    // explicitly switched to Currency, and a Philippine-peso symbol
+    // pre-filled since that's this project's own locale (build
+    // prompt: "project's default currency symbol/locale" -- there's
+    // no project-wide currency setting yet, so this is the per-node
+    // starting point, editable in the panel).
+    case 'operation':
+      return { operation: 'subtract', format: 'number', currencySymbol: '₱' };
     default:
       return {};
   }
@@ -305,7 +315,36 @@ function isCopperCompatible(kind: NodeKind): boolean {
     kind === 'counter' ||
     kind === 'command' ||
     kind === 'time' ||
-    kind === 'source'
+    kind === 'source' ||
+    // Operation (build prompt "Operation Node," 2026-09-17) -- so a
+    // Sensor may watch an Operation node's live result the same
+    // passive way it already watches a Buffer/Counter/Time/Source.
+    kind === 'operation'
+  );
+}
+
+/** Operation's own connectivity rule (build prompt "Operation Node,"
+ * 2026-09-17), the same "protects THIS kind's own ports from the
+ * other direction" shape as isCommandCompatible above: whichever
+ * endpoint is an Operation node, the OTHER endpoint must be one of
+ * these kinds -- a Counter, a Buffer/Silo, a Source, a Time node, or
+ * another Operation node (chaining, build prompt Acceptance Criteria
+ * 6: "Operation Node output can be wired as an input into a second
+ * Operation Node"), or a Sensor watching this Operation's own result
+ * (already covered by isCopperCompatible above, listed again here so
+ * a Sensor<->Operation pair reads the same clear rejection message
+ * from whichever check happens to run first). Every Operation<->kind
+ * edge is a copper/signal wire, never a real item edge -- Operation
+ * has no onItemArrival at all (operation.ts), same conservation
+ * rationale as Sensor/Command/Time's own fully-copper ports. */
+function isOperationCompatible(kind: NodeKind): boolean {
+  return (
+    kind === 'counter' ||
+    kind === 'buffer' ||
+    kind === 'source' ||
+    kind === 'time' ||
+    kind === 'operation' ||
+    kind === 'sensor'
   );
 }
 
@@ -1471,6 +1510,28 @@ export function App() {
         targetPort: newAnchors?.targetAnchor ?? edge.targetPort,
         flowRate: edge.flowRate,
         active: edge.active,
+        // Bug fix (2026-09-18 — Falcon, after duplicating a docked
+        // pair: "the wire path from counter node seems flowing item
+        // ... the docking thing ... shape between docked nodes was
+        // now gone"): edgeKind/docked (and the other per-edge
+        // cosmetic/physics flags below) were never copied here, only
+        // flowRate/active — so a duplicated `dock` edge silently
+        // became a plain 'item' edge. Every dock-specific behavior
+        // (FluxCanvas's seam render instead of a conveyor, skipping
+        // it in the item-token render pass, spacingEnabled's
+        // exclusion) keys off `edgeKind === 'dock'` alone, so losing
+        // that one field on the copy was enough to make it render
+        // like an ordinary path — items visibly animating across it —
+        // instead of the seam it was duplicated FROM. The duplicated
+        // nodes are a uniform translation of the originals (same
+        // relative offset), so a docked pair stays exactly as flush
+        // in the copy as it was in the original; it was only ever the
+        // EDGE's own flags that got dropped, not the geometry.
+        edgeKind: edge.edgeKind,
+        docked: edge.docked,
+        respectItemSize: edge.respectItemSize,
+        speedLocked: edge.speedLocked,
+        lockedSpeed: edge.lockedSpeed,
       });
       skinConfig.setEdgeSkin(newEdgeId, skinConfig.getEdgeSkin(edge.id));
     }
@@ -1645,7 +1706,16 @@ export function App() {
     // touchesSensor/isCommandOnlyTarget/touchesCommand booleans that
     // decide edgeKind further down also decide which output bucket
     // this NEW edge would actually count against.
-    const willBeWireEdge = touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand;
+    // Operation's own connectivity rule (build prompt "Operation
+    // Node," 2026-09-17) — checked alongside the Sensor/Command
+    // copper rules above, same "closed, easy-to-extend list" shape.
+    const touchesOperation = sourceNode.kind === 'operation' || targetNode.kind === 'operation';
+    if (touchesOperation && (!isOperationCompatible(sourceNode.kind) || !isOperationCompatible(targetNode.kind))) {
+      flashMessage('An Operation node only connects via a copper wire, to a Counter, a Buffer, a Source, a Time node, another Operation node, or a Sensor.');
+      return;
+    }
+
+    const willBeWireEdge = touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation;
 
     // Manual "Wire" arm (2026-09-11 follow-up — Falcon: "why i still
     // cant see a wire option in paths", confirmed via AskUserQuestion:
@@ -1697,7 +1767,7 @@ export function App() {
       flowRate: 0.15,
       active: true,
     });
-    if (touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand) {
+    if (touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation) {
       // Copper-path wiring rule (design doc §5.5), extended 2026-09-10
       // to a Sensor->Source/Gate/Counter/Time edge too (isCommandOnlyTarget), and again
       // the same day to any edge touching a Command node (Command's
@@ -2432,7 +2502,16 @@ export function App() {
     }
 
     // Same wire-vs-path split as handleCreateEdge above.
-    const willBeWireEdge = touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand;
+    // Operation's own connectivity rule (build prompt "Operation
+    // Node," 2026-09-17) — same check as handleCreateEdge above, so a
+    // sketch can't route around it.
+    const touchesOperation = sourceNode.kind === 'operation' || targetNode.kind === 'operation';
+    if (touchesOperation && (!isOperationCompatible(sourceNode.kind) || !isOperationCompatible(targetNode.kind))) {
+      flashMessage("Can't convert — an Operation node only connects via a copper wire, to a Counter, a Buffer, a Source, a Time node, another Operation node, or a Sensor.");
+      return;
+    }
+
+    const willBeWireEdge = touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation;
 
     // Same manual-"Wire"-arm guard as handleCreateEdge above (2026-09-11
     // follow-up) \u2014 a sketch converted while 'copper' is armed still
@@ -2491,7 +2570,7 @@ export function App() {
         sketch.segments.map((seg) => seg.bow),
       );
     }
-    if (touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand) {
+    if (touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation) {
       // Copper-path wiring rule (design doc §5.5), extended 2026-09-10
       // to Sensor->Source too, and to any Command-touching edge —
       // overrides whatever style the sketch was converting with, same
@@ -2562,7 +2641,15 @@ export function App() {
         }
       }
       // Same wire-vs-path split as handleCreateEdge above.
-      const willBeWireEdge = touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand;
+      // Operation's own connectivity rule (build prompt "Operation
+      // Node," 2026-09-17) — same check as the single-sketch
+      // conversion above.
+      const touchesOperation = sourceNode.kind === 'operation' || targetNode.kind === 'operation';
+      if (touchesOperation && (!isOperationCompatible(sourceNode.kind) || !isOperationCompatible(targetNode.kind))) {
+        skippedIncompatible++;
+        continue;
+      }
+      const willBeWireEdge = touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation;
       // Same manual-"Wire"-arm guard as handleCreateEdge/
       // handleConvertSketchToPath above (2026-09-11 follow-up) — a
       // batch-converted sketch armed with 'copper' still needs an
@@ -2606,7 +2693,7 @@ export function App() {
           sketch.segments.map((seg) => seg.bow),
         );
       }
-      if (touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand) {
+      if (touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation) {
         graph.setEdgeKind(id, 'signal');
         skinConfig.setEdgeSkin(id, { style: 'copper' });
       } else {

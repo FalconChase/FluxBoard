@@ -1,4 +1,4 @@
-import type { Item, NodeDef, EdgeDef, NodeId } from '../types';
+import type { Item, NodeDef, EdgeDef, NodeId, EdgeId } from '../types';
 import type { RuntimeState } from '../NodeRuntimeState';
 
 /**
@@ -149,6 +149,34 @@ export interface NodeTickContext {
    * this; sensor.ts falls back to config.watchNodeId when it's absent
    * or returns nothing relevant. */
   getInputEdges?: (id: NodeId) => EdgeDef[];
+  /** Room-on-the-path check (2026-09-18 — generalized from the
+   * spawn-only version SimEngine already had, `sourceHasRoomToSpawn`):
+   * true unless a forwarded item of `itemType` would immediately
+   * violate this edge's own item-spacing rule (see SimEngine's
+   * enforceItemSpacing / edgeHasRoomForItem) — i.e. an ordinary edge
+   * with real length has room to hold items in transit even while its
+   * ultimate target is momentarily full, and only refuses once the
+   * path itself is genuinely packed end to end. A `dock` edge (zero
+   * length, no slack) still needs the harder targetBufferIsFull check
+   * instead — see backpressure.ts's targetCannotAcceptForward, which
+   * every forwarding node kind calls rather than this directly.
+   * Optional for the same back-compat reason every other ctx method
+   * here is: existing test-constructed ctx objects don't implement
+   * it, and targetCannotAcceptForward treats its absence as "always
+   * has room" — the same "spacing disabled entirely" fallback used
+   * whenever SimEngine itself has no itemSizeOf wired in. */
+  edgeHasRoom?: (edgeId: EdgeId, itemType: string) => boolean;
+  /** A node's own OUTGOING edges (2026-09-18, second half of the same
+   * fix as edgeHasRoom): needed so backpressure.ts can answer "would
+   * THIS node currently accept and forward an item" for a zero-
+   * storage node kind (Gate, Counter) sitting as a dock edge's
+   * TARGET — the same recursive question `targetCannotAcceptForward`
+   * already asks about an ordinary forwarding edge, just walked one
+   * hop further for a node that keeps nothing of its own to check
+   * capacity against. Optional for the same back-compat reason every
+   * other ctx method here is; its absence is treated as "no outgoing
+   * edges" (conservative — refuses rather than guessing). */
+  getOutputEdges?: (id: NodeId) => EdgeDef[];
 }
 
 export interface PerTickResult {

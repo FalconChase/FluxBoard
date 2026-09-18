@@ -13,11 +13,13 @@ import { counterBehavior } from './counter';
 import { commandBehavior } from './command';
 import { transformBehavior } from './transform';
 import { timeBehavior } from './time';
+import { operationBehavior } from './operation';
 
 export * from './contract';
 export { hasSignalInput } from './gate';
 export { watchedNodeIds } from './sensor';
 export { defaultVerbForTargetKind } from './command';
+export { resolveOperandEdges } from './operation';
 
 /**
  * Node-kind behavior registry — SimEngine dispatches to this by
@@ -38,4 +40,5 @@ export const nodeHandlers: Partial<Record<NodeDef['kind'], NodeBehavior>> = {
   command: commandBehavior,
   transform: transformBehavior,
   time: timeBehavior,
+  operation: operationBehavior,
 };

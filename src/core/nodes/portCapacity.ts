@@ -206,6 +206,15 @@ export const NATURAL_PORT_CAPACITY: Record<NodeKind, PortCapacity> = {
   command: { maxInputs: 1, maxOutputs: 1 },
   transform: { maxInputs: 1, maxOutputs: 1 },
   time: { maxInputs: 1, maxOutputs: 1 },
+  /** Operation (build prompt, 2026-09-17): exactly 2 signal-in ports
+   * (Input A, Input B — build prompt's own explicit "no more than two
+   * inputs per node" non-goal), no real item port at all. 3 outputs,
+   * matching Buffer's own "plenty of watchers, never just one" cap —
+   * the same physical result can feed a downstream Operation's chain
+   * input, a Sensor watching it for a threshold, and still leave a
+   * spare slot, without needing a maxWireOutputs split (Operation has
+   * no competing real-item output to protect, unlike Source). */
+  operation: { maxInputs: 2, maxOutputs: 3 },
 };
 
 export function getPortCapacity(kind: NodeKind): PortCapacity {
