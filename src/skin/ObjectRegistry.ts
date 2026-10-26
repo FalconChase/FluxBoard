@@ -58,6 +58,17 @@ function builtinRoundType(): ObjectTypeDef {
   return { id: DEFAULT_OBJECT_TYPE_ID, name: 'Round (default)', shape: 'circle', size: 7, color: '#2ecc71' };
 }
 
+/** Economics built-ins (Falcon, 2026-10-24: Goods and Services are
+ * objects; only the Price node converts them into Money). Not listed in the registry --
+ * `resolve` falls back to these ids before the plain default, so a
+ * token typed 'goods'/'services' always draws its icon; creating a
+ * registry type with the same id overrides them. */
+export const ECONOMICS_OBJECT_TYPES: Record<string, ObjectTypeDef> = {
+  goods: { id: 'goods', name: 'Goods', shape: 'icon', icon: 'goods', size: 9, color: '#b45309' },
+  services: { id: 'services', name: 'Services', shape: 'icon', icon: 'services', size: 9, color: '#7c3aed' },
+  money: { id: 'money', name: 'Money', shape: 'icon', icon: 'money', size: 9, color: '#16a34a' },
+};
+
 let nextAutoId = 1;
 
 export class ObjectRegistry {
@@ -71,6 +82,12 @@ export class ObjectRegistry {
     return Array.from(this.types.values());
   }
 
+  /** Registered types plus the Economics built-ins (Goods, Services,
+   * Money) that aren't overridden -- for item-type pickers. */
+  listWithEconomics(): ObjectTypeDef[] {
+    return [...this.list(), ...Object.values(ECONOMICS_OBJECT_TYPES).filter((d) => !this.types.has(d.id))];
+  }
+
   get(id: ItemType): ObjectTypeDef | undefined {
     return this.types.get(id);
   }
@@ -80,7 +97,12 @@ export class ObjectRegistry {
    * in, pre-registry) type should still render as SOMETHING rather
    * than nothing. */
   resolve(id: ItemType): ObjectTypeDef {
-    return this.types.get(id) ?? this.types.get(DEFAULT_OBJECT_TYPE_ID) ?? builtinRoundType();
+    return (
+      this.types.get(id) ??
+      ECONOMICS_OBJECT_TYPES[id] ??
+      this.types.get(DEFAULT_OBJECT_TYPE_ID) ??
+      builtinRoundType()
+    );
   }
 
   /** Creates a new registry entry. An explicit `explicitId` is honored

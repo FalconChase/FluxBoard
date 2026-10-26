@@ -206,6 +206,18 @@ export const NATURAL_PORT_CAPACITY: Record<NodeKind, PortCapacity> = {
   command: { maxInputs: 1, maxOutputs: 1 },
   transform: { maxInputs: 1, maxOutputs: 1 },
   time: { maxInputs: 1, maxOutputs: 1 },
+  /** Salary (2026-10-24): no inputs, one real output, like a Source. */
+  salary: { maxInputs: 0, maxOutputs: 1 },
+  /** Allocator (2026-10-24): one item input, many outputs. */
+  allocator: { maxInputs: 1 },
+  /** Account (2026-10-24): several inflows, one output per schedule. */
+  account: {},
+  /** Yield (2026-10-24): several inflows, one interest output. */
+  yield: { maxOutputs: 1 },
+  /** Price (2026-10-24): instant pass-through, one in / one out. */
+  price: { maxInputs: 1, maxOutputs: 1 },
+  /** Deductive (2026-10-24): one item input, many outputs. */
+  deductive: { maxInputs: 1 },
   /** Operation (build prompt, 2026-09-17): exactly 2 signal-in ports
    * (Input A, Input B — build prompt's own explicit "no more than two
    * inputs per node" non-goal), no real item port at all. 3 outputs,

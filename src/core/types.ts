@@ -15,6 +15,15 @@ export type ItemType = string;
 export interface Item {
   id: string;
   type: ItemType;
+  /** Optional monetary value as INTEGER centavos (Economics category,
+   * 2026-10-24; see money.ts). Absent = an ordinary valueless item. */
+  value?: number;
+  /** Money label this item's value is shown with on its token
+   * (Economics, 2026-10-24); absent = numbers only. Set by Salary,
+   * inherited by Allocator's shares. */
+  currency?: 'peso' | 'dollar';
+  /** true = don't draw this item's value on its token. */
+  hideValue?: boolean;
 }
 
 export type NodeKind =
@@ -112,7 +121,25 @@ export type NodeKind =
    * emitting" relationship Buffer/Counter/Time already have. No
    * clamping: a Subtract where B > A yields a negative `result`,
    * rendered as-is (intentional — overdraft/debt visualizations). */
-  | 'operation';
+  | 'operation'
+  /** Salary (Economics, 2026-10-24): periodic Source-like node that
+   * releases one valued item per payday. See salary.ts. */
+  | 'salary'
+  /** Allocator (Economics, 2026-10-24): splits an item's value across
+   * its outputs by weight, in whole centavos. See allocator.ts. */
+  | 'allocator'
+  /** Account (Economics, 2026-10-24): stores incoming value and pays
+   * it out per-port on a schedule. See account.ts. */
+  | 'account'
+  /** Yield (Economics, 2026-10-24): holds capital, earns monthly
+   * effective interest, pays it out or compounds it. See yield.ts. */
+  | 'yield'
+  /** Price (Economics, 2026-10-24): gives a passing object a money
+   * value by item type. See price.ts. */
+  | 'price'
+  /** Deductive (Economics, 2026-10-24): fixed amounts per output,
+   * the blank output takes the overflow. See deductive.ts. */
+  | 'deductive';
 
 /** Pure topology + static config for one node. No runtime state here. */
 export interface NodeDef {
@@ -204,6 +231,15 @@ export interface EdgeDef {
    * wire — both mean "not docked," same "no version bump" convention
    * as edgeKind/speedLocked above. */
   docked?: boolean;
+  /** Two-way path (Falcon, 2026-10-24: "a path where a rejected token
+   * goes back to the parent node"): when the target REFUSES an item
+   * that has reached the end of this edge, the item turns around and
+   * travels back along the same path to the source node, which
+   * absorbs it by default (a Source always does) or, for other nodes, holds it (node config `onReturn: 'hold'`,
+   * `state.returned`, shown as a small badge on that node).
+   * Undefined/false = the old behavior (a refused item waits at the
+   * end of the path and is retried). */
+  twoWay?: boolean;
   /** Falcon, 2026-09-09 ("is it possible to never overlap the items
    * like they wont continue piling up ... respects the size of the
    * object along a path"; then, same day, "i want it to be by default

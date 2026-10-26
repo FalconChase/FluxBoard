@@ -1,6 +1,15 @@
 import type { EdgeId, NodeId } from '../core/types';
 import { BezierPath, MultiSegmentPath, curveBetween, bendPoint, type EdgePath, type Point } from './bezier';
-import { octagonPortAnchor, octagonBoundaryDistance, octagonBoundaryPointTowards, OCTAGON_PORT_COUNT } from '../skin/octagon';
+import {
+  octagonPortAnchor,
+  octagonPortDirection,
+  octagonBoundaryDistance,
+  octagonBoundaryPointTowards,
+  OCTAGON_PORT_COUNT,
+} from '../skin/octagon';
+import { ChamferedRoutePath, DEFAULT_BREAKOUT_STUB_LENGTH } from './chamferedPath';
+import { computeRouteWaypoints, type SiblingEdge, type RouteObstacle } from './pcbRouter';
+import { settleRoutes } from './routeSettle';
 
 /** World-space node radius, shared by every layer that needs to know
  * a node's physical size: FloorLayout uses it to place the 8 octagon
@@ -99,6 +108,17 @@ export class FloorLayout {
    * node's edges can be rebuilt (Milestone 5 drag-to-move) without
    * losing their original bend. */
   private edgeBow = new Map<EdgeId, number>();
+  /** Routing convention an edge's curve is built from -- only 'pcb'
+   * entries are ever stored (2026-09-18 routing/layers/elevator build
+   * prompt, Phase 4), absence meaning the existing bezier curve, same
+   * "store only the non-default case" shape edgeInteriorPoints below
+   * already uses. Pure Floor-layer state, same footing as edgeBow --
+   * NOT a field on EdgeDef (an earlier pass of this build put it
+   * there and that was a mistake: this is a rendering/geometry
+   * choice, not logic-layer topology, and EdgeDef already has no
+   * `bow` field for exactly that reason). Persisted the same way bow
+   * is, via persistence.ts's EdgeGeometry record, not via GraphModel. */
+  private edgeRouteKind = new Map<EdgeId, 'pcb'>();
   /** Falcon, 2026-09-05 ("one continuous path... treating it as
    * simple paths connected as one"): an edge converted from a
    * MULTI-segment sketch carries interior shape points here, same
@@ -158,7 +178,22 @@ export class FloorLayout {
   /** The anchor index (0-7) on `nodeId` nearest to `towardPoint`,
    * skipping any already occupied — or undefined if all 8 are taken.
    * "Nearest" is what auto-picks which side a new path attaches to
-   * when nothing more specific was targeted. */
+   * when nothing more specific was targeted.
+   *
+   * Audited 2026-09-18 (routing/layers/elevator build prompt, Phase
+   * 3 -- "port assignment should account for approach angle"):
+   * nearest-by-EUCLIDEAN-DISTANCE and nearest-by-APPROACH-DIRECTION
+   * are the exact same computation here, not two things that happen
+   * to usually agree. Every anchor point sits on the same circle
+   * (radius NODE_RADIUS's apothem) around `center`, and for any point
+   * T outside that circle, |T - anchor|^2 expands to a constant minus
+   * 2*radius*(T . anchorDirection) -- so minimizing distance to T is
+   * exactly maximizing alignment with the bearing toward T. Skipping
+   * occupied anchors doesn't break this either: it just maximizes
+   * that same alignment over a smaller candidate set, i.e. correctly
+   * falls through to the next-closest DIRECTION, never an arbitrary
+   * free index (see floorLayout.test.ts's "approach-angle audit"
+   * describe block). No change was needed here for Phase 3. */
   private nearestFreeAnchor(nodeId: NodeId, towardPoint: Point): number | undefined {
     const center = this.nodePositions.get(nodeId);
     if (!center) return undefined;
@@ -327,7 +362,148 @@ export class FloorLayout {
       const bows = this.edgeSegmentBows.get(edgeId) ?? [...interior.map(() => 0), 0];
       return new MultiSegmentPath([fromPoint, ...interior, toPoint], bows);
     }
+    // 2026-09-18 (routing/layers/elevator build prompt, Phase 4): a
+    // manually-shaped multi-segment edge (above) always wins over PCB
+    // routing -- this is the "auto-routing is only for edges that
+    // aren't manually sketched" call made during that build's design
+    // conversation, gotten for free by checking interior points first.
+    const waypoints = this.computePcbWaypoints(edgeId, fromPoint, toPoint);
+    if (waypoints) return new ChamferedRoutePath(waypoints);
     return new BezierPath(curveBetween(fromPoint, toPoint, bow));
+  }
+
+  /** The single-edge PCB route this edge would get IN ISOLATION --
+   * unaware of any other edge's route, only this edge's own siblings
+   * (same node pair, for lane fanning) and node-body obstacles. This
+   * is deliberately cheap and used for the live/per-edge path
+   * (buildEdgeGeometry, called on every drag frame) -- undefined when
+   * this edge isn't 'pcb'-routed or has no recorded anchors, same
+   * bezier-fallback condition buildEdgeGeometry itself used to check
+   * inline before this was extracted.
+   *
+   * 2026-09-19 follow-up (Falcon, live-app feedback: separate edges to
+   * different destinations were overlapping wherever their
+   * independently-computed routes crossed the same area): extracted
+   * out of buildEdgeGeometry so settlePcbRoutes (below) can gather
+   * every pcb edge's "naive" route, hand the whole batch to
+   * routeSettle.ts for mutual overlap resolution, and only THEN wrap
+   * each into a ChamferedRoutePath -- without duplicating this
+   * sibling/obstacle-gathering logic a second time. */
+  private computePcbWaypoints(edgeId: EdgeId, fromPoint: Point, toPoint: Point): Point[] | undefined {
+    const anchors = this.edgeAnchors.get(edgeId);
+    if (this.edgeRouteKind.get(edgeId) !== 'pcb' || !anchors) return undefined;
+    return computeRouteWaypoints({
+      edgeId,
+      sourceNodeId: anchors.sourceNodeId,
+      sourceAnchor: { point: fromPoint, direction: octagonPortDirection(anchors.sourceAnchor) },
+      targetNodeId: anchors.targetNodeId,
+      targetAnchor: { point: toPoint, direction: octagonPortDirection(anchors.targetAnchor) },
+      siblingEdges: this.pcbSiblingEdges(edgeId),
+      obstacles: this.pcbObstacles(anchors.sourceNodeId, anchors.targetNodeId),
+      breakoutStubLength: DEFAULT_BREAKOUT_STUB_LENGTH,
+    });
+  }
+
+  /** Mutual route separation (2026-09-19 follow-up) -- recomputes
+   * every currently pcb-routed edge's route (skipping any edge a
+   * manual multi-segment shape already wins over, same rule
+   * buildEdgeGeometry itself applies), runs routeSettle.ts's corridor
+   * pass across the whole batch so edges to DIFFERENT destinations
+   * that happen to cross the same area fan apart instead of
+   * overlapping, and caches the settled result for each affected
+   * edge. Deliberately NOT called from the cheap per-edge paths above
+   * (buildEdgeGeometry/computePcbWaypoints, which stay unaware of
+   * other edges on purpose so a live drag stays cheap) -- Falcon's own
+   * call: full mutual avoidance, but only at "settle" points (a
+   * node-drag release, a file load, a future connect-gesture commit),
+   * never continuously while something is still being dragged. A
+   * caller with fewer than 2 pcb edges on record is a no-op (nothing
+   * to mutually settle) -- checked before building the candidate map,
+   * not just relying on routeSettle's own pass-0 no-op, so this stays
+   * cheap even to call speculatively. */
+  settlePcbRoutes(): void {
+    const routedIds: EdgeId[] = [];
+    for (const [edgeId] of this.edgeAnchors) {
+      if (this.edgeRouteKind.get(edgeId) !== 'pcb') continue;
+      const interior = this.edgeInteriorPoints.get(edgeId);
+      if (interior && interior.length > 0) continue; // manual shape wins, same as buildEdgeGeometry
+      routedIds.push(edgeId);
+    }
+    if (routedIds.length < 2) return;
+
+    const candidates = new Map<EdgeId, Point[]>();
+    for (const edgeId of routedIds) {
+      const anchors = this.edgeAnchors.get(edgeId)!;
+      const fromPos = this.nodePositions.get(anchors.sourceNodeId);
+      const toPos = this.nodePositions.get(anchors.targetNodeId);
+      if (!fromPos || !toPos) continue;
+      const fromPoint = octagonPortAnchor(fromPos, NODE_RADIUS, anchors.sourceAnchor);
+      const toPoint = octagonPortAnchor(toPos, NODE_RADIUS, anchors.targetAnchor);
+      const waypoints = this.computePcbWaypoints(edgeId, fromPoint, toPoint);
+      if (waypoints) candidates.set(edgeId, waypoints);
+    }
+    if (candidates.size < 2) return;
+
+    const settled = settleRoutes(candidates);
+    for (const [edgeId, waypoints] of settled) {
+      this.edgeCurves.set(edgeId, new ChamferedRoutePath(waypoints));
+    }
+  }
+
+  /** Every OTHER edge currently routed 'pcb' that shares a node pair
+   * with `excludeEdgeId` -- the PCB router's own lane-grouping input.
+   * Deliberately scoped to 'pcb'-routed edges only: a plain bezier
+   * edge between the same two nodes already has its own bow-based
+   * offset (the existing Linear/Curve path-shape control), so folding
+   * it into this grouping too would just double up two unrelated
+   * offset mechanisms on top of each other. */
+  private pcbSiblingEdges(excludeEdgeId: EdgeId): SiblingEdge[] {
+    const siblings: SiblingEdge[] = [];
+    for (const [edgeId, anchors] of this.edgeAnchors) {
+      if (edgeId === excludeEdgeId) continue;
+      if (this.edgeRouteKind.get(edgeId) !== 'pcb') continue;
+      siblings.push({ edgeId, sourceNodeId: anchors.sourceNodeId, targetNodeId: anchors.targetNodeId });
+    }
+    return siblings;
+  }
+
+  /** Every OTHER node's body the PCB router should avoid cutting
+   * through -- every node position on record except this edge's own
+   * two endpoints. */
+  private pcbObstacles(sourceNodeId: NodeId, targetNodeId: NodeId): RouteObstacle[] {
+    const obstacles: RouteObstacle[] = [];
+    for (const [nodeId, center] of this.nodePositions) {
+      if (nodeId === sourceNodeId || nodeId === targetNodeId) continue;
+      obstacles.push({ nodeId, center, radius: NODE_RADIUS });
+    }
+    return obstacles;
+  }
+
+  /** Which geometry `edgeId`'s curve is built from -- 'bezier' when
+   * nothing was ever set, same "absent means the default" convention
+   * getEdgeBow already uses. */
+  getEdgeRouteKind(edgeId: EdgeId): 'bezier' | 'pcb' {
+    return this.edgeRouteKind.get(edgeId) ?? 'bezier';
+  }
+
+  /** Sets which geometry `edgeId`'s curve is built from and rebuilds
+   * it immediately from the edge's current anchors/node positions --
+   * same rebuild-in-place pattern setEdgeBow/setEdgeSegments already
+   * use, a no-op on the curve itself (but still remembered) if the
+   * edge has no recorded anchors yet. */
+  setEdgeRouteKind(edgeId: EdgeId, routeKind: 'bezier' | 'pcb'): void {
+    if (routeKind === 'pcb') this.edgeRouteKind.set(edgeId, 'pcb');
+    else this.edgeRouteKind.delete(edgeId);
+
+    const anchors = this.edgeAnchors.get(edgeId);
+    if (!anchors) return;
+    const fromPos = this.nodePositions.get(anchors.sourceNodeId);
+    const toPos = this.nodePositions.get(anchors.targetNodeId);
+    if (!fromPos || !toPos) return;
+    const fromPoint = octagonPortAnchor(fromPos, NODE_RADIUS, anchors.sourceAnchor);
+    const toPoint = octagonPortAnchor(toPos, NODE_RADIUS, anchors.targetAnchor);
+    const bow = this.edgeBow.get(edgeId) ?? 0;
+    this.edgeCurves.set(edgeId, this.buildEdgeGeometry(edgeId, fromPoint, toPoint, bow));
   }
 
   /** Builds (and caches) an edge's curve from its endpoints' current node
@@ -531,6 +707,7 @@ export class FloorLayout {
     this.edgeBow.delete(edgeId);
     this.edgeInteriorPoints.delete(edgeId);
     this.edgeSegmentBows.delete(edgeId);
+    this.edgeRouteKind.delete(edgeId);
   }
 
   /** Falcon, 2026-09-05 ("one continuous path... treating it as

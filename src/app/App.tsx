@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { FloorLayout, NODE_RADIUS } from '../floor/floorLayout';
+import { ConfirmDialog } from './ConfirmDialog';
 import { FluxCanvas, type FluxCanvasHandle, type SketchStyle } from './FluxCanvas';
+import { startCanvasRecording, saveRecording, videoFormatRatio, type CanvasRecording, type VideoFormat } from './videoExport';
+import { RecordingGuide } from './RecordingGuide';
 import { GraphModel } from '../core/GraphModel';
 import type { EdgeId, NodeId, NodeKind } from '../core/types';
 import { shapeCenter, flipPoints, type Point } from '../floor/bezier';
@@ -36,6 +39,9 @@ import {
   loadLegacySave,
   loadManifest,
   loadProjectFile,
+  exportProjectToFile,
+  importProjectFromFile,
+  parseFbdText,
   makeBlankProjectData,
   migrateSensorGateToCommand,
   newProjectId,
@@ -237,6 +243,28 @@ function defaultConfigFor(kind: NodeKind): Record<string, unknown> {
     // starting point, editable in the panel).
     case 'operation':
       return { operation: 'subtract', format: 'number', currencySymbol: '₱' };
+    // Salary (Economics, 2026-10-24): monthly, P1,000 per payday,
+    // first payday right away; 1 in-app day = 1 tick (30 ticks/month).
+    case 'salary':
+      return { periodPreset: 'monthly', amount: 1000, itemType: 'money', firstPaydayNow: true };
+    // Allocator (Economics, 2026-10-24): every output weighs 1 until set.
+    case 'allocator':
+      return { weights: {} };
+    // Account (Economics, 2026-10-24): no starting balance, no
+    // schedules until set per output port.
+    case 'account':
+      return { schedules: {}, itemType: 'money', payoutOrder: 'inOrder' };
+    // Deductive (Economics, 2026-10-24): no amounts yet -- every
+    // output is overflow until amounts are set.
+    case 'deductive':
+      return { amounts: {} };
+    // Price (Economics, 2026-10-24): no prices until set per item type.
+    case 'price':
+      return { inputType: 'goods', price: 0 };
+    // Yield (Economics, 2026-10-24): 6% per annum effective, interest
+    // compounds unless an output wire takes it.
+    case 'yield':
+      return { rateInput: 'annual', rate: 6, itemType: 'money', withdrawMode: 'amount', withdrawAmount: 1000, withdrawPercent: 50 };
     default:
       return {};
   }
@@ -650,7 +678,7 @@ export function App() {
   // Falcon, 2026-09-10 ("toggle off option for path direction"): VIEW
   // tab display preference, same on/off shape as snapToGrid above.
   // Defaults to true so existing behavior (arrows shown) is unchanged.
-  const [showPathDirection, setShowPathDirection] = useState(true);
+  const [showPathDirection, setShowPathDirection] = useState(false);
   const nextIdRef = useRef(1);
 
   // UI chrome: which ribbon tab is showing, the PATHS group's armed
@@ -730,6 +758,8 @@ export function App() {
   const [measureArmed, setMeasureArmed] = useState(false);
   const [gridSpacing, setGridSpacing] = useState(8);
   const [tickIntervalMs, setTickIntervalMs] = useState(400);
+  const [secondsPerDay, setSecondsPerDay] = useState(1);
+  const [showGrid, setShowGrid] = useState(false);
   // Falcon, 2026-09-04: "I WANT THE BOARD OR THE WORKSPACE BE SET TO
   // WHITE ALSO MAYBE WE NEED SETTINGS ON VIEW FOR WORKSPACE THEME OR
   // BACKGROUND COLOR" — per-project, persisted alongside gridSpacing/
@@ -762,6 +792,10 @@ export function App() {
   gridSpacingRef.current = gridSpacing;
   const tickIntervalMsRef = useRef(tickIntervalMs);
   tickIntervalMsRef.current = tickIntervalMs;
+  const secondsPerDayRef = useRef(secondsPerDay);
+  secondsPerDayRef.current = secondsPerDay;
+  const showGridRef = useRef(showGrid);
+  showGridRef.current = showGrid;
   const canvasBackgroundRef = useRef(canvasBackground);
   canvasBackgroundRef.current = canvasBackground;
   const cameraScenesRef = useRef(cameraScenes);
@@ -905,6 +939,8 @@ export function App() {
           gridSpacing: gridSpacingRef.current,
           tickIntervalMs: tickIntervalMsRef.current,
           canvasBackground: canvasBackgroundRef.current,
+          secondsPerDay: secondsPerDayRef.current,
+          showGrid: showGridRef.current,
         };
         const data =
           legacy ?? { ...serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings), cameraScenes: [] };
@@ -925,6 +961,9 @@ export function App() {
         setGridSpacing(settings.gridSpacing);
         setTickIntervalMs(settings.tickIntervalMs);
         setCanvasBackground(settings.canvasBackground ?? 'white');
+      setSecondsPerDay(settings.secondsPerDay ?? 1);
+      setShowGrid(settings.showGrid ?? true);
+        fluxCanvasRef.current?.setSimState(activeData.simState);
         setCameraScenes(normalizeCameraScenes(activeData.cameraScenes));
         setSelectedCameraSceneId(null);
         stopSceneAnimation();
@@ -992,13 +1031,15 @@ export function App() {
         gridSpacing: gridSpacingRef.current,
         tickIntervalMs: tickIntervalMsRef.current,
         canvasBackground: canvasBackgroundRef.current,
+          secondsPerDay: secondsPerDayRef.current,
+          showGrid: showGridRef.current,
       };
       const saved = serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings);
       // Camera Scenes (2026-09-15) — view state, same as `settings`
       // above, so it rides the autosave but (see captureContentSnapshot
       // below) deliberately stays OUT of the undo/redo content
       // fingerprint, same treatment `settings` itself already gets.
-      void saveProjectFile(activeProjectIdRef.current, { ...saved, cameraScenes: cameraScenesRef.current });
+      void saveProjectFile(activeProjectIdRef.current, { ...saved, cameraScenes: cameraScenesRef.current, simState: fluxCanvasRef.current?.getSimState() ?? undefined });
     }
 
     const intervalId = window.setInterval(doSave, 3000);
@@ -1030,6 +1071,8 @@ export function App() {
       gridSpacing: gridSpacingRef.current,
       tickIntervalMs: tickIntervalMsRef.current,
       canvasBackground: canvasBackgroundRef.current,
+          secondsPerDay: secondsPerDayRef.current,
+          showGrid: showGridRef.current,
     };
     return serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings);
   }
@@ -1188,15 +1231,33 @@ export function App() {
    * switching/creating a project so nothing typed in the last few
    * seconds is lost to the interval's own timing. No-op if no project
    * is active yet (mount effect above hasn't resolved). */
-  async function flushActiveProjectSave(): Promise<void> {
-    if (!activeProjectIdRef.current) return;
+  async function flushActiveProjectSave(): Promise<boolean> {
+    if (!activeProjectIdRef.current) return false;
     const settings: CanvasSettings = {
       gridSpacing: gridSpacingRef.current,
       tickIntervalMs: tickIntervalMsRef.current,
       canvasBackground: canvasBackgroundRef.current,
+          secondsPerDay: secondsPerDayRef.current,
+          showGrid: showGridRef.current,
     };
     const saved = serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings);
-    await saveProjectFile(activeProjectIdRef.current, { ...saved, cameraScenes: cameraScenesRef.current });
+    return saveProjectFile(activeProjectIdRef.current, { ...saved, cameraScenes: cameraScenesRef.current, simState: fluxCanvasRef.current?.getSimState() ?? undefined });
+  }
+
+  /** Save icon: writes now and tells the user whether it really worked. */
+  async function handleSaveNow(): Promise<void> {
+    const name = projects.find((p) => p.id === activeProjectIdRef.current)?.name ?? 'project';
+    const ok = await flushActiveProjectSave();
+    const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    showSaveToast(ok ? { ok: true, text: `Saved "${name}" at ${time}` } : { ok: false, text: 'Save failed — your changes were NOT saved (works only in the desktop app)' });
+  }
+
+  const [saveToast, setSaveToast] = useState<{ ok: boolean; text: string } | null>(null);
+  const saveToastTimerRef = useRef<number | null>(null);
+  function showSaveToast(t: { ok: boolean; text: string }): void {
+    setSaveToast(t);
+    if (saveToastTimerRef.current !== null) window.clearTimeout(saveToastTimerRef.current);
+    saveToastTimerRef.current = window.setTimeout(() => setSaveToast(null), t.ok ? 2500 : 6000);
   }
 
   /** Writes the manifest with a given active id + project list, and
@@ -1209,6 +1270,72 @@ export function App() {
     void saveManifest(manifest);
   }
 
+  // Export video (Falcon, 2026-10-24): records the canvas to MP4 (WebM
+  // if the webview can't); click Export once to start, again to stop.
+  const recordingRef = useRef<CanvasRecording | null>(null);
+  const [videoFormat, setVideoFormat] = useState<VideoFormat>('short');
+  const [showVideoGuide, setShowVideoGuide] = useState(true);
+  const [isRecordingVideo, setIsRecordingVideo] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  useEffect(() => {
+    if (!isRecordingVideo) return;
+    const t = window.setInterval(() => setRecordingSeconds((s) => s + 1), 1000);
+    return () => window.clearInterval(t);
+  }, [isRecordingVideo]);
+  async function handleToggleRecording(): Promise<void> {
+    const active = recordingRef.current;
+    if (active) {
+      recordingRef.current = null;
+      setIsRecordingVideo(false);
+      const blob = await active.stop();
+      const name = projects.find((p) => p.id === activeProjectIdRef.current)?.name ?? 'fluxboard';
+      const saved = await saveRecording(name, blob, active.ext);
+      flashMessage(saved ? `Saved ${saved}` : 'Recording discarded');
+      return;
+    }
+    const canvas = fluxCanvasRef.current?.getCanvas();
+    const rec = canvas ? startCanvasRecording(canvas, videoFormat) : undefined;
+    if (!rec) {
+      flashMessage('Video recording is not supported in this window');
+      return;
+    }
+    recordingRef.current = rec;
+    setRecordingSeconds(0);
+    setIsRecordingVideo(true);
+    flashMessage(`Recording ${rec.ext.toUpperCase()} — click Export again to stop and save`);
+  }
+
+  // Double-clicking a `.fbd` in Windows: the app is launched with the
+  // file (take_launch_fbd) or, if already running, the second launch
+  // forwards it ('open-fbd'). Both open it as a new project.
+  const openFbdTextRef = useRef<(text: string) => void>(() => {});
+  openFbdTextRef.current = (text) => void handleOpenFbdText(text);
+  const launchFbdCheckedRef = useRef(false);
+  useEffect(() => {
+    if (!('__TAURI_INTERNALS__' in window)) return;
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    (async () => {
+      const { listen } = await import('@tauri-apps/api/event');
+      const off = await listen<string>('open-fbd', (e) => openFbdTextRef.current(e.payload));
+      if (cancelled) off();
+      else unlisten = off;
+    })();
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+  useEffect(() => {
+    if (!activeProjectId || launchFbdCheckedRef.current || !('__TAURI_INTERNALS__' in window)) return;
+    launchFbdCheckedRef.current = true;
+    void (async () => {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const text = await invoke<string | null>('take_launch_fbd');
+      if (text) openFbdTextRef.current(text);
+    })();
+  }, [activeProjectId]);
+
   /** Left rail: switch to a different existing project. Flushes the
    * outgoing project's save first (so a switch never loses recent
    * work), then clears/repopulates the SAME live store instances from
@@ -1219,12 +1346,26 @@ export function App() {
     if (id === activeProjectIdRef.current) return;
     await flushActiveProjectSave();
     const data = await loadProjectFile(id);
+    applyLoadedProject(
+      id,
+      data,
+      projects.map((p) => (p.id === id ? { ...p, lastOpenedAt: Date.now() } : p)),
+    );
+  }
+
+  /** Clears the live stores and fills them from `data` (or leaves them
+   * blank when undefined), then makes `id` the active project and
+   * writes the manifest. Shared by switching and opening a `.fbd`. */
+  function applyLoadedProject(id: string, data: SavedFile | undefined, nextProjects: ProjectMeta[]): void {
     clearAllStores(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry);
     if (data) {
       const settings = populateState(data, graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry);
       setGridSpacing(settings.gridSpacing);
       setTickIntervalMs(settings.tickIntervalMs);
       setCanvasBackground(settings.canvasBackground ?? 'white');
+      setSecondsPerDay(settings.secondsPerDay ?? 1);
+      setShowGrid(settings.showGrid ?? true);
+      fluxCanvasRef.current?.setSimState(data.simState);
       setCameraScenes(normalizeCameraScenes(data.cameraScenes));
       setSelectedCameraSceneId(null);
       stopSceneAnimation();
@@ -1236,16 +1377,56 @@ export function App() {
         ...(data.annotations ?? []).map((a) => a.id),
       ]);
     } else {
+      fluxCanvasRef.current?.setSimState(undefined);
       nextIdRef.current = 1;
     }
     resetUndoHistory();
     updateSelection(null);
     activeProjectIdRef.current = id;
     setActiveProjectId(id);
-    persistManifest(
-      id,
-      projects.map((p) => (p.id === id ? { ...p, lastOpenedAt: Date.now() } : p)),
-    );
+    persistManifest(id, nextProjects);
+  }
+
+  /** File tab: "Save as .fbd" -- writes the CURRENT project to a
+   * standalone `<project name>.fbd` the user picks a place for. */
+  async function handleExportProject(): Promise<void> {
+    const id = activeProjectIdRef.current;
+    const meta = projects.find((p) => p.id === id);
+    if (!id || !meta) return;
+    const settings: CanvasSettings = {
+      gridSpacing: gridSpacingRef.current,
+      tickIntervalMs: tickIntervalMsRef.current,
+      canvasBackground: canvasBackgroundRef.current,
+      secondsPerDay: secondsPerDayRef.current,
+      showGrid: showGridRef.current,
+    };
+    const saved = serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings);
+    const path = await exportProjectToFile(meta.name, { ...saved, cameraScenes: cameraScenesRef.current, simState: fluxCanvasRef.current?.getSimState() ?? undefined });
+    flashMessage(path ? `Saved ${path}` : 'Save as .fbd cancelled');
+  }
+
+  /** File tab: "Open .fbd" -- the chosen file becomes a NEW project in
+   * the list (a copy; the file itself is never touched afterward) and
+   * is opened right away. */
+  async function handleOpenProjectFile(): Promise<void> {
+    await openParsedProject(await importProjectFromFile());
+  }
+
+  /** Text of a `.fbd` handed over by Windows (double-click). */
+  async function handleOpenFbdText(text: string): Promise<void> {
+    await openParsedProject(parseFbdText(text, 'Imported project'));
+  }
+
+  async function openParsedProject(picked: { name: string; saved: SavedFile } | undefined): Promise<void> {
+    if (!picked) {
+      flashMessage('No project opened');
+      return;
+    }
+    await flushActiveProjectSave();
+    const id = newProjectId();
+    await saveProjectFile(id, picked.saved);
+    applyLoadedProject(id, picked.saved, [...projects, { id, name: picked.name, lastOpenedAt: Date.now() }]);
+    flashMessage(`Opened "${picked.name}"`);
   }
 
   /** Left rail: "+ New project" — flushes the outgoing project, then
@@ -1256,13 +1437,16 @@ export function App() {
   async function handleCreateProject(name: string): Promise<void> {
     await flushActiveProjectSave();
     const id = newProjectId();
-    const settings: CanvasSettings = { gridSpacing: 8, tickIntervalMs: 400, canvasBackground: 'white' };
+    const settings: CanvasSettings = { gridSpacing: 8, tickIntervalMs: 400, canvasBackground: 'white', secondsPerDay: 1, showGrid: false };
     const data = makeBlankProjectData(settings);
     await saveProjectFile(id, data);
     clearAllStores(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry);
     setGridSpacing(settings.gridSpacing);
     setTickIntervalMs(settings.tickIntervalMs);
     setCanvasBackground(settings.canvasBackground ?? 'white');
+      setSecondsPerDay(settings.secondsPerDay ?? 1);
+      setShowGrid(settings.showGrid ?? false);
+    fluxCanvasRef.current?.setSimState(undefined);
     setCameraScenes([]);
     setSelectedCameraSceneId(null);
     overlayClock.reset();
@@ -2225,11 +2409,14 @@ export function App() {
     payload:
       | { kind: 'icon'; icon: AnnotationIconKind }
       | { kind: 'text' }
+      | { kind: 'calendar' }
       | { kind: 'custom'; customIconId: string },
     position: Point,
   ): void {
     const id = `annotation-${nextIdRef.current++}`;
-    if (payload.kind === 'text') {
+    if (payload.kind === 'calendar') {
+      annotationLayer.add({ id, position, kind: 'calendar' });
+    } else if (payload.kind === 'text') {
       annotationLayer.add({ id, position, kind: 'text' });
     } else if (payload.kind === 'custom') {
       annotationLayer.add({ id, position, kind: 'custom', customIconId: payload.customIconId });
@@ -2743,6 +2930,31 @@ export function App() {
     }
   }
 
+  const [confirmRequest, setConfirmRequest] = useState<{ title: string; message: string; confirmLabel: string; action: () => void } | null>(null);
+
+  function requestDeleteProject(id: string): void {
+    const name = projects.find((p) => p.id === id)?.name ?? 'this project';
+    setConfirmRequest({
+      title: 'Delete project?',
+      message: `"${name}" will be permanently deleted. This can't be undone.`,
+      confirmLabel: 'Delete',
+      action: () => void handleDeleteProject(id),
+    });
+  }
+
+  function requestResetSimulation(): void {
+    setConfirmRequest({
+      title: 'Reset to Day 1?',
+      message: 'This clears every token on the paths and sets all counters, balances and the calendar back to zero. Your nodes, paths and layout are kept.',
+      confirmLabel: 'Reset to Day 1',
+      action: () => {
+        fluxCanvasRef.current?.setSimState(undefined);
+        void flushActiveProjectSave();
+        flashMessage('Simulation reset to Day 1');
+      },
+    });
+  }
+
   function handlePlayPauseClick(): void {
     fluxCanvasRef.current?.toggleRunning();
   }
@@ -2796,7 +3008,14 @@ export function App() {
     >
       <Ribbon
         projectName={projects.find((p) => p.id === activeProjectId)?.name ?? null}
-        onSaveNow={() => void flushActiveProjectSave()}
+        onSaveNow={() => void handleSaveNow()}
+        videoFormat={videoFormat}
+        onVideoFormatChange={setVideoFormat}
+        showVideoGuide={showVideoGuide}
+        onShowVideoGuideChange={setShowVideoGuide}
+        isRecordingVideo={isRecordingVideo}
+        recordingSeconds={recordingSeconds}
+        onToggleRecording={() => void handleToggleRecording()}
         canUndo={canUndo}
         onUndo={handleUndo}
         canRedo={canRedo}
@@ -2855,6 +3074,10 @@ export function App() {
         gridSpacing={gridSpacing}
         onGridSpacingChange={setGridSpacing}
         tickIntervalMs={tickIntervalMs}
+        secondsPerDay={secondsPerDay}
+        showGrid={showGrid}
+        onShowGridChange={setShowGrid}
+        onSecondsPerDayChange={setSecondsPerDay}
         showPathDirection={showPathDirection}
         onToggleShowPathDirection={() => setShowPathDirection((v) => !v)}
         onTickIntervalMsChange={setTickIntervalMs}
@@ -2881,7 +3104,9 @@ export function App() {
           onSwitchProject={handleSwitchProject}
           onCreateProject={handleCreateProject}
           onRenameProject={handleRenameProject}
-          onDeleteProject={handleDeleteProject}
+          onDeleteProject={requestDeleteProject}
+          onExportProject={() => void handleExportProject()}
+          onOpenProjectFile={() => void handleOpenProjectFile()}
           view={leftPanelView}
           onBackToProjects={() => setLeftPanelView('projects')}
           cameraScenes={cameraScenes}
@@ -2920,6 +3145,11 @@ export function App() {
           onUngroupSelection={handleUngroupSelection}
         />
         <div style={{ flex: 1, position: 'relative', minHeight: 0 }}>
+          {showVideoGuide && videoFormatRatio(videoFormat) !== undefined && (
+            <div style={{ position: 'absolute', inset: 0, zIndex: 5, pointerEvents: 'none' }}>
+              <RecordingGuide format={videoFormat} />
+            </div>
+          )}
           <FluxCanvas
             ref={fluxCanvasRef}
             graph={graph}
@@ -2927,6 +3157,8 @@ export function App() {
             skinConfig={skinConfig}
             objectRegistry={objectRegistry}
             tickIntervalMs={tickIntervalMs}
+            secondsPerDay={secondsPerDay}
+            showGrid={showGrid}
             selection={selection}
             onSelect={handleSelect}
             placementKind={placementKind}
@@ -2998,9 +3230,46 @@ export function App() {
           onTogglePlay={handleToggleTimelinePlayback}
         />
       )}
+      {saveToast && (
+        <div
+          role="status"
+          style={{
+            position: 'fixed',
+            top: 56,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 10001,
+            padding: '9px 16px',
+            borderRadius: 8,
+            fontSize: 13,
+            fontWeight: 600,
+            fontFamily: 'system-ui, sans-serif',
+            color: '#fff',
+            background: saveToast.ok ? '#2f8f57' : '#c0392b',
+            boxShadow: '0 6px 24px rgba(0,0,0,0.35)',
+          }}
+        >
+          {saveToast.ok ? '✓ ' : '⚠ '}
+          {saveToast.text}
+        </div>
+      )}
+      {confirmRequest && (
+        <ConfirmDialog
+          title={confirmRequest.title}
+          message={confirmRequest.message}
+          confirmLabel={confirmRequest.confirmLabel}
+          onCancel={() => setConfirmRequest(null)}
+          onConfirm={() => {
+            const act = confirmRequest.action;
+            setConfirmRequest(null);
+            act();
+          }}
+        />
+      )}
       <StatusBar
         isRunning={isRunning}
         onPlayPauseClick={handlePlayPauseClick}
+        onResetClick={requestResetSimulation}
         instructionText={instructionText}
         isWarning={transientMessage !== null}
         cursorWorldPosition={cursorWorldPosition}

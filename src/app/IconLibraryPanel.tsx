@@ -1,5 +1,5 @@
-import { useEffect, useRef } from 'react';
-import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_ICON_LABEL, ANNOTATION_ICON_ORDER, type AnnotationIconKind } from '../skin/annotationIcons';
+import { useEffect, useRef, useState } from 'react';
+import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_ICON_LABEL, ANNOTATION_ICON_CATEGORIES, type AnnotationIconKind } from '../skin/annotationIcons';
 import { theme } from './theme';
 import { overflowRowStyle, overflowRowLabelStyle, overflowBackButtonStyle, overflowSectionLabelStyle } from './overflowRowStyle';
 
@@ -25,6 +25,8 @@ interface IconLibraryPanelProps {
  * manual escape hatch for staying on INSERT.
  */
 export function IconLibraryPanel({ onBack }: IconLibraryPanelProps) {
+  const [query, setQuery] = useState('');
+  const q = query.trim().toLowerCase();
   return (
     <div
       style={{
@@ -53,9 +55,25 @@ export function IconLibraryPanel({ onBack }: IconLibraryPanelProps) {
       <p style={{ fontSize: 10, color: theme.text3, lineHeight: 1.4, margin: '0 0 2px', padding: '0 2px' }}>
         Drag any icon onto the canvas to drop a free-floating annotation there (no simulation meaning).
       </p>
-      {ANNOTATION_ICON_ORDER.map((kind) => (
-        <IconRow key={kind} kind={kind} />
-      ))}
+      <input
+        type="text"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder="Search icons…"
+        style={{ fontSize: 12, padding: '4px 6px', borderRadius: 4, border: `1px solid ${theme.borderStrong}`, background: theme.bgPanel2, color: theme.text1 }}
+      />
+      {ANNOTATION_ICON_CATEGORIES.map((cat) => {
+        const kinds = cat.kinds.filter((k) => !q || ANNOTATION_ICON_LABEL[k].toLowerCase().includes(q) || cat.label.toLowerCase().includes(q));
+        if (kinds.length === 0) return null;
+        return (
+          <div key={cat.id} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ ...overflowSectionLabelStyle, marginTop: 6 }}>{cat.label}</div>
+            {kinds.map((kind) => (
+              <IconRow key={kind} kind={kind} />
+            ))}
+          </div>
+        );
+      })}
     </div>
   );
 }

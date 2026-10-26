@@ -38,18 +38,21 @@ export const theme = {
  * CanvasSettings.canvasBackground (persistence.ts); 'white' is the
  * default for both a brand-new project and any pre-existing save that
  * predates this field. */
-export type CanvasBackground = 'white' | 'dark' | 'blueprint';
+export type CanvasBackground = 'white' | 'dark' | 'blueprint' | 'blackboard';
 
 export const CANVAS_THEMES: Record<CanvasBackground, { background: string; grid: string }> = {
   white: { background: '#ffffff', grid: '#e9e9ee' },
   dark: { background: '#15181d', grid: '#262b34' },
   blueprint: { background: '#1a3a5c', grid: '#3d6a95' },
+  // Classroom blackboard: deep slate-green with a faint chalk grid.
+  blackboard: { background: '#1f2d28', grid: '#34463f' },
 };
 
 export const CANVAS_BACKGROUND_LABELS: Record<CanvasBackground, string> = {
   white: 'White',
   dark: 'Dark',
   blueprint: 'Blueprint',
+  blackboard: 'Blackboard',
 };
 
-export const CANVAS_BACKGROUND_ORDER: CanvasBackground[] = ['white', 'dark', 'blueprint'];
+export const CANVAS_BACKGROUND_ORDER: CanvasBackground[] = ['white', 'dark', 'blueprint', 'blackboard'];

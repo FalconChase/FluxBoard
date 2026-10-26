@@ -7,6 +7,7 @@ import { roundRectPath, darkenHex } from './canvasUtil';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_DEFAULT_FONT_FAMILY } from './annotationIcons';
 import type { NodeIconSkin } from './SkinConfig';
 import { NODE_RADIUS } from '../floor/floorLayout';
+import { formatPeso, currencySymbol } from '../core/money';
 
 /**
  * Per-node-kind visual defaults (design doc §4.5, §2 property table:
@@ -54,6 +55,16 @@ export const nodeSkinDefaults: Record<NodeKind, NodeSkinDefaults> = {
   // colliding with gate's amber, distributor's orange, or any other
   // hue already on the wheel.
   operation: { fill: '#b45309', stroke: '#7c2d12', icon: nodeIcons.operation },
+  // Salary (Economics, 2026-10-24) — money green-teal, distinct from
+  // counter's green and time's lime.
+  salary: { fill: '#0d9488', stroke: '#0f766e', icon: nodeIcons.salary },
+  // Allocator (Economics, 2026-10-24) — deeper teal sibling of Salary.
+  allocator: { fill: '#0891b2', stroke: '#0e7490', icon: nodeIcons.allocator },
+  // Account (Economics, 2026-10-24) — deep emerald vault.
+  account: { fill: '#047857', stroke: '#064e3b', icon: nodeIcons.account },
+  yield: { fill: '#b45309', stroke: '#78350f', icon: nodeIcons.yield },
+  price: { fill: '#7c3aed', stroke: '#4c1d95', icon: nodeIcons.price },
+  deductive: { fill: '#0369a1', stroke: '#0c4a6e', icon: nodeIcons.deductive },
 };
 
 /**
@@ -114,7 +125,15 @@ export function getBadgeCount(node: NodeDef, state: RuntimeState): number | stri
   }
   if (node.kind === 'buffer') {
     const queue = state.queue;
-    return Array.isArray(queue) ? queue.length : undefined;
+    if (!Array.isArray(queue)) return undefined;
+    // Valued items (Economics, 2026-10-24): when anything held carries
+    // a value, show the TOTAL held, labeled per this node's own
+    // currencyLabel (none = numbers only); otherwise the item count.
+    if (queue.some((q) => typeof (q as { value?: unknown })?.value === 'number')) {
+      const total = queue.reduce((sum: number, q) => sum + (typeof (q as { value?: unknown })?.value === 'number' ? ((q as { value: number }).value) : 0), 0);
+      return formatPeso(total, currencySymbol(node.config.currencyLabel));
+    }
+    return queue.length;
   }
   if (node.kind === 'counter') {
     const count = state.count;
@@ -143,6 +162,24 @@ export function getBadgeCount(node: NodeDef, state: RuntimeState): number | stri
   // reasoning Counter/Time already have. Format is purely cosmetic
   // (build prompt Acceptance Criteria 4: "changes only the rendered
   // format, not the underlying value") — see formatOperationValue.
+  // Salary (2026-10-24): countdown to the next payday, in in-app days
+  // ("0d" while a payday is waiting to be released).
+  if (node.kind === 'salary') {
+    if (node.config.showCountdown === false) return undefined;
+    const pending = typeof state.pending === 'number' ? state.pending : 0;
+    const day = typeof state.day === 'number' ? state.day : 0;
+    const nextDay = typeof state.nextDay === 'number' ? state.nextDay : 0;
+    return pending > 0 || nextDay <= 0 ? '0d' : `${Math.max(0, nextDay - day)}d`;
+  }
+  // Account (2026-10-24): current balance, labeled per this node's
+  // own currencyLabel (none = numbers only).
+  if (node.kind === 'account' || node.kind === 'yield') {
+    // Obligations revealed: the balance is drawn under the node instead
+    // (FluxCanvas), so the corner badge steps aside.
+    if (node.kind === 'account' && node.config.showObligations === true) return undefined;
+    const balance = typeof state.balance === 'number' ? state.balance : 0;
+    return formatPeso(balance, currencySymbol(node.config.currencyLabel));
+  }
   if (node.kind === 'operation') {
     const result = typeof state.result === 'number' ? state.result : 0;
     return formatOperationValue(result, node.config);
@@ -373,6 +410,24 @@ export function drawNode(
   const count = getBadgeCount(node, state);
   if (count !== undefined) {
     drawBadge(ctx, center, radius, count, zoom, skin.stroke);
+  }
+  // Two-way paths: items sent back by a refusing node and held here.
+  const heldReturned = Array.isArray(state.returned) ? state.returned.length : 0;
+  if (heldReturned > 0) {
+    const text = `\u21A9${heldReturned}`;
+    const fontSize = Math.max(8, 10 * zoom);
+    ctx.font = `700 ${fontSize}px system-ui, sans-serif`;
+    const w = Math.max(fontSize + 4 * zoom, ctx.measureText(text).width + 10 * zoom);
+    const h = fontSize + 5 * zoom;
+    const bx = center.x - radius * 0.68;
+    const by = center.y + radius * 0.68;
+    roundRectPath(ctx, bx - w / 2, by - h / 2, w, h, h / 2);
+    ctx.fillStyle = '#dc2626';
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, bx, by + 0.5 * zoom);
   }
 
   ctx.restore();

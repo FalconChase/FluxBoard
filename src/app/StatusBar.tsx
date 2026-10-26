@@ -4,6 +4,8 @@ import { theme } from './theme';
 interface StatusBarProps {
   isRunning: boolean;
   onPlayPauseClick: () => void;
+  /** Opens the "Reset to Day 1?" confirmation. */
+  onResetClick: () => void;
   instructionText: string;
   /** Live world-space cursor position (FluxCanvas's
    * onCursorWorldPositionChange), null when the pointer isn't over
@@ -27,7 +29,7 @@ interface StatusBarProps {
  * visibility now that the toggle itself moved into the ribbon's VIEW
  * tab.
  */
-export function StatusBar({ isRunning, onPlayPauseClick, instructionText, cursorWorldPosition, snapToGrid, gridSpacing, isWarning }: StatusBarProps) {
+export function StatusBar({ isRunning, onPlayPauseClick, onResetClick, instructionText, cursorWorldPosition, snapToGrid, gridSpacing, isWarning }: StatusBarProps) {
   return (
     <footer
       style={{
@@ -59,6 +61,25 @@ export function StatusBar({ isRunning, onPlayPauseClick, instructionText, cursor
         }}
       >
         {isRunning ? '⏸ Hold' : '▶ Run'}
+      </button>
+      <button
+        type="button"
+        onClick={onResetClick}
+        title="Reset the simulation to Day 1 (asks first)"
+        style={{
+          flexShrink: 0,
+          padding: '5px 12px',
+          fontSize: 13,
+          fontWeight: 600,
+          fontFamily: 'system-ui, sans-serif',
+          border: `1px solid ${theme.borderStrong}`,
+          borderRadius: 6,
+          background: theme.bgPanel2,
+          color: theme.text1,
+          cursor: 'pointer',
+        }}
+      >
+        ↺ Reset
       </button>
 
       <span

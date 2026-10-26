@@ -14,6 +14,12 @@ import { commandBehavior } from './command';
 import { transformBehavior } from './transform';
 import { timeBehavior } from './time';
 import { operationBehavior } from './operation';
+import { salaryBehavior } from './salary';
+import { allocatorBehavior } from './allocator';
+import { accountBehavior } from './account';
+import { yieldBehavior } from './yield';
+import { priceBehavior } from './price';
+import { deductiveBehavior } from './deductive';
 
 export * from './contract';
 export { hasSignalInput } from './gate';
@@ -41,4 +47,10 @@ export const nodeHandlers: Partial<Record<NodeDef['kind'], NodeBehavior>> = {
   transform: transformBehavior,
   time: timeBehavior,
   operation: operationBehavior,
+  salary: salaryBehavior,
+  allocator: allocatorBehavior,
+  account: accountBehavior,
+  yield: yieldBehavior,
+  price: priceBehavior,
+  deductive: deductiveBehavior,
 };

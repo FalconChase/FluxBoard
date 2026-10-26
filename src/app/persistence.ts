@@ -1,6 +1,7 @@
 import { GraphModel } from '../core/GraphModel';
 import { FloorLayout } from '../floor/floorLayout';
-import { SkinConfig } from '../skin/SkinConfig';
+import type { SimSnapshot } from '../core/SimEngine';
+import { SkinConfig, type NodeIconSkin } from '../skin/SkinConfig';
 import type { EdgeSkin } from '../skin/pathSkin';
 import { ObjectRegistry, type ObjectTypeDef } from '../skin/ObjectRegistry';
 import { GroupRegistry, type GroupDef } from '../skin/GroupRegistry';
@@ -66,6 +67,11 @@ export interface CanvasSettings {
    * background color" -- optional so old saves (pre-this-field) still
    * parse; App.tsx defaults a missing value to 'white' when loading. */
   canvasBackground?: CanvasBackground;
+  /** Economics, 2026-10-24: logic seconds per calendar day, shared by
+   * every Salary/Account. Optional so old saves load (default 1). */
+  secondsPerDay?: number;
+  /** Show the background grid (View tab); undefined = shown. */
+  showGrid?: boolean;
 }
 
 interface EdgeGeometry {
@@ -80,15 +86,27 @@ interface EdgeGeometry {
    * CanvasSettings.canvasBackground/ObjectRegistry.objectTypes. */
   interiorPoints?: Point[];
   segmentBows?: number[];
+  /** 2026-09-18 (routing/layers/elevator build prompt, Phase 4):
+   * present only when this edge is routed 'pcb' -- absent (the
+   * ordinary case, and every pre-existing save) means bezier, same
+   * "store only the non-default case" convention interiorPoints/
+   * segmentBows above already use. Floor-layer state (FloorLayout's
+   * own edgeRouteKind map), not an EdgeDef field -- same footing as
+   * `bow` on this exact record, not GraphModel's edges array. */
+  routeKind?: 'pcb';
 }
 
 interface NodeSkinEntry {
   zIndex: number;
   locked: boolean;
+  /** Node icon + badge (Properties panel); optional so old saves load. */
+  icon?: NodeIconSkin;
 }
 
 export interface SavedFile {
   version: number;
+  /** Where the simulation was (day, tokens, counters); optional. */
+  simState?: SimSnapshot;
   nodes: NodeDef[];
   edges: EdgeDef[];
   nodePositions: Record<NodeId, Point>;
@@ -151,7 +169,8 @@ export function serializeState(
   for (const node of nodes) {
     const pos = floorLayout.getNodePosition(node.id);
     if (pos) nodePositions[node.id] = pos;
-    nodeSkin[node.id] = { zIndex: skinConfig.getNodeZIndex(node.id), locked: skinConfig.getNodeLocked(node.id) };
+    const nodeIcon = skinConfig.getNodeIcon(node.id);
+    nodeSkin[node.id] = { zIndex: skinConfig.getNodeZIndex(node.id), locked: skinConfig.getNodeLocked(node.id), ...(nodeIcon ? { icon: { ...nodeIcon } } : {}) };
   }
 
   const edgeGeometry: Record<EdgeId, EdgeGeometry> = {};
@@ -166,6 +185,7 @@ export function serializeState(
         targetAnchor: anchors.targetAnchor,
         bow: floorLayout.getEdgeBow(edge.id),
         ...(interiorPoints && interiorPoints.length > 0 ? { interiorPoints, segmentBows } : {}),
+        ...(floorLayout.getEdgeRouteKind(edge.id) === 'pcb' ? { routeKind: 'pcb' as const } : {}),
       };
     }
     edgeSkin[edge.id] = skinConfig.getEdgeSkin(edge.id);
@@ -398,6 +418,7 @@ export function populateState(
     if (skin) {
       skinConfig.setNodeZIndex(node.id, skin.zIndex);
       skinConfig.setNodeLocked(node.id, skin.locked);
+      if (skin.icon) skinConfig.setNodeIcon(node.id, skin.icon);
     }
   }
 
@@ -420,6 +441,14 @@ export function populateState(
       if (geometry.interiorPoints && geometry.segmentBows) {
         floorLayout.setEdgeSegments(edge.id, geometry.interiorPoints, geometry.segmentBows);
       }
+      // 2026-09-18 (routing/layers/elevator build prompt, Phase 4):
+      // same layer-on-top pattern as interiorPoints/segmentBows above
+      // -- restoreEdgeCurve already built a bezier curve; this swaps
+      // it for the chamfered one when the save says to, a no-op for
+      // every edge (and every pre-existing save) that never set it.
+      if (geometry.routeKind === 'pcb') {
+        floorLayout.setEdgeRouteKind(edge.id, 'pcb');
+      }
     }
     const skin = saved.edgeSkin[edge.id];
     if (skin) skinConfig.setEdgeSkin(edge.id, skin);
@@ -440,6 +469,16 @@ export function populateState(
   // why this exists at all; idempotent, so this is safe to run on
   // every load regardless of whether the save actually needs it.
   migrateSensorGateToCommand(graph, floorLayout, skinConfig);
+
+  // 2026-09-19 (routing/layers/elevator build prompt, mutual
+  // route-separation follow-up): a file load is the other "settle"
+  // point Falcon approved (alongside a node-drag release in
+  // FluxCanvas.tsx) -- every pcb-routed edge just got its curve built
+  // from restoreEdgeCurve/setEdgeRouteKind above, unaware of any
+  // other edge, so this runs the same one-shot mutual-avoidance pass
+  // once, after every edge (and the two migrations above, which can
+  // themselves add/rewire edges) is in its final restored shape.
+  floorLayout.settlePcbRoutes();
 
   for (const sketch of saved.sketches) {
     sketchLayer.add(sketch);
@@ -622,14 +661,80 @@ export async function loadProjectFile(id: string): Promise<SavedFile | undefined
 
 /** Writes one project's graph — this is what autosave calls every
  * tick, targeting whichever project is currently active. */
-export async function saveProjectFile(id: string, saved: SavedFile): Promise<void> {
-  if (!isTauri()) return;
+/** Resolves true only when the file was really written. */
+export async function saveProjectFile(id: string, saved: SavedFile): Promise<boolean> {
+  if (!isTauri()) return false;
   try {
     const fs = await readyFs();
     await fs.mkdir(PROJECTS_DIR_NAME, { baseDir: fs.BaseDirectory.AppData, recursive: true });
     await fs.writeTextFile(projectFilePath(id), JSON.stringify(saved), { baseDir: fs.BaseDirectory.AppData });
+    return true;
   } catch (err) {
     console.error(`FluxBoard: saving project "${id}" failed`, err);
+    return false;
+  }
+}
+
+/** `.fbd` project file (Falcon, 2026-10-24: "projectname.fbd") — one
+ * project as a standalone, shareable file: a small JSON wrapper around
+ * the same SavedFile autosave writes. */
+const FBD_FORMAT = 'fluxboard-project';
+
+/** "Save as…": asks where to put `<name>.fbd` and writes it there.
+ * Returns the chosen path, or undefined if cancelled/unavailable. */
+export async function exportProjectToFile(name: string, saved: SavedFile): Promise<string | undefined> {
+  if (!isTauri()) return undefined;
+  try {
+    const dialog = await import('@tauri-apps/plugin-dialog');
+    const fs = await import('@tauri-apps/plugin-fs');
+    const safe = name.replace(/[\\/:*?"<>|]+/g, '_').trim() || 'project';
+    const path = await dialog.save({
+      defaultPath: `${safe}.fbd`,
+      filters: [{ name: 'FluxBoard project', extensions: ['fbd'] }],
+    });
+    if (!path) return undefined;
+    await fs.writeTextFile(path, JSON.stringify({ format: FBD_FORMAT, name, saved }));
+    return path;
+  } catch (err) {
+    console.error('FluxBoard: exporting .fbd failed', err);
+    return undefined;
+  }
+}
+
+/** Parses the text of a `.fbd` file (also used when Windows launches the
+ * app with a double-clicked file). Undefined if it isn't a compatible one. */
+export function parseFbdText(text: string, fallbackName: string): { name: string; saved: SavedFile } | undefined {
+  try {
+    const parsed = JSON.parse(text) as { format?: string; name?: string; saved?: SavedFile };
+    if (parsed.format !== FBD_FORMAT || !parsed.saved || parsed.saved.version !== SAVE_VERSION) {
+      console.warn('FluxBoard: not a compatible .fbd file');
+      return undefined;
+    }
+    return { name: (parsed.name && parsed.name.trim()) || fallbackName || 'Imported project', saved: parsed.saved };
+  } catch (err) {
+    console.error('FluxBoard: reading .fbd text failed', err);
+    return undefined;
+  }
+}
+
+/** "Open…": asks for a `.fbd` file and returns its project name + data,
+ * or undefined if cancelled/unreadable/the wrong format/version. */
+export async function importProjectFromFile(): Promise<{ name: string; saved: SavedFile } | undefined> {
+  if (!isTauri()) return undefined;
+  try {
+    const dialog = await import('@tauri-apps/plugin-dialog');
+    const fs = await import('@tauri-apps/plugin-fs');
+    const picked = await dialog.open({
+      multiple: false,
+      directory: false,
+      filters: [{ name: 'FluxBoard project', extensions: ['fbd'] }],
+    });
+    if (!picked || typeof picked !== 'string') return undefined;
+    const stem = picked.split(/[\\/]/).pop()?.replace(/\.fbd$/i, '') ?? '';
+    return parseFbdText(await fs.readTextFile(picked), stem);
+  } catch (err) {
+    console.error('FluxBoard: opening .fbd failed', err);
+    return undefined;
   }
 }
 

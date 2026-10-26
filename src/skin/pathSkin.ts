@@ -237,8 +237,30 @@ export function drawPathDirectionArrow(
   curve: EdgePath,
   camera: Camera,
   viewport: Viewport,
+  twoWay = false,
 ): void {
   if (curve.totalLength === 0) return;
+  if (twoWay) {
+    // Two-way path: an arrow each way, in amber so it reads at a glance.
+    for (const [p, flip] of [[0.6, false], [0.4, true]] as const) {
+      const wp = curve.getPointAtProgress(p);
+      const ang = curve.getTangentAngleAtProgress(p) + (flip ? Math.PI : 0);
+      const sc = camera.worldToScreen(wp, viewport);
+      const sz = Math.max(5, 7 * camera.zoom);
+      ctx.save();
+      ctx.translate(sc.x, sc.y);
+      ctx.rotate(ang);
+      ctx.beginPath();
+      ctx.moveTo(sz, 0);
+      ctx.lineTo(-sz * 0.6, sz * 0.62);
+      ctx.lineTo(-sz * 0.6, -sz * 0.62);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(217, 119, 6, 0.9)';
+      ctx.fill();
+      ctx.restore();
+    }
+    return;
+  }
   const progress = 0.5;
   const worldPoint = curve.getPointAtProgress(progress);
   const angle = curve.getTangentAngleAtProgress(progress);

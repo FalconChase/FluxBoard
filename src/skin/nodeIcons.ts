@@ -286,6 +286,138 @@ const operation: IconDrawFn = (ctx, cx, cy, size) => {
   ctx.stroke();
 };
 
+/** Salary (Economics, 2026-10-24) — a peso sign: a P-shaped stem and
+ * bowl with two horizontal bars through it. */
+const salary: IconDrawFn = (ctx, cx, cy, size) => {
+  const s = size * 0.5;
+  ctx.lineWidth = Math.max(1.5, size * 0.13);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx - s * 0.45, cy + s);
+  ctx.lineTo(cx - s * 0.45, cy - s);
+  ctx.lineTo(cx + s * 0.15, cy - s);
+  ctx.arc(cx + s * 0.15, cy - s * 0.4, s * 0.6, -Math.PI / 2, Math.PI / 2);
+  ctx.lineTo(cx - s * 0.45, cy + s * 0.2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(cx - s * 0.95, cy - s * 0.55);
+  ctx.lineTo(cx + s * 0.95, cy - s * 0.55);
+  ctx.moveTo(cx - s * 0.95, cy - s * 0.2);
+  ctx.lineTo(cx + s * 0.95, cy - s * 0.2);
+  ctx.stroke();
+};
+
+/** Allocator (Economics, 2026-10-24) — one line in splitting into
+ * three, the "share it out" read. */
+const allocator: IconDrawFn = (ctx, cx, cy, size) => {
+  const s = size * 0.5;
+  ctx.lineWidth = Math.max(1.5, size * 0.13);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx - s, cy);
+  ctx.lineTo(cx - s * 0.1, cy);
+  ctx.moveTo(cx - s * 0.1, cy);
+  ctx.lineTo(cx + s, cy - s * 0.75);
+  ctx.moveTo(cx - s * 0.1, cy);
+  ctx.lineTo(cx + s, cy);
+  ctx.moveTo(cx - s * 0.1, cy);
+  ctx.lineTo(cx + s, cy + s * 0.75);
+  ctx.stroke();
+};
+
+/** Account (Economics, 2026-10-24) — a vault/box with a coin slot
+ * line and a dial. */
+const account: IconDrawFn = (ctx, cx, cy, size) => {
+  const s = size * 0.5;
+  ctx.lineWidth = Math.max(1.5, size * 0.13);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.rect(cx - s, cy - s * 0.8, s * 2, s * 1.6);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(cx - s, cy - s * 0.3);
+  ctx.lineTo(cx + s, cy - s * 0.3);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(cx, cy + s * 0.3, s * 0.3, 0, Math.PI * 2);
+  ctx.stroke();
+};
+
+/** Price (Economics, 2026-10-24) — goods and services: a package box
+ * (goods) with a price tag hanging off its corner (the price). */
+const priceIcon: IconDrawFn = (ctx, cx, cy, size) => {
+  const s = size * 0.5;
+  ctx.lineWidth = Math.max(1.5, size * 0.12);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  // box
+  ctx.beginPath();
+  ctx.rect(cx - s, cy - s * 0.55, s * 1.5, s * 1.4);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(cx - s, cy - s * 0.1);
+  ctx.lineTo(cx + s * 0.5, cy - s * 0.1);
+  ctx.moveTo(cx - s * 0.25, cy - s * 0.55);
+  ctx.lineTo(cx - s * 0.25, cy - s * 0.1);
+  ctx.stroke();
+  // tag
+  ctx.beginPath();
+  ctx.moveTo(cx + s * 0.2, cy - s * 0.2);
+  ctx.lineTo(cx + s * 0.75, cy - s * 0.95);
+  ctx.lineTo(cx + s * 1.05, cy - s * 0.95);
+  ctx.lineTo(cx + s * 1.05, cy - s * 0.35);
+  ctx.closePath();
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(cx + s * 0.88, cy - s * 0.78, s * 0.07, 0, Math.PI * 2);
+  ctx.fill();
+};
+
+/** Deductive (Economics, 2026-10-24) — a source bar pouring into
+ * two steps, the last one "overflowing". */
+const deductiveIcon: IconDrawFn = (ctx, cx, cy, size) => {
+  const s = size * 0.5;
+  ctx.lineWidth = Math.max(1.5, size * 0.13);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx - s, cy - s * 0.8);
+  ctx.lineTo(cx - s * 0.1, cy - s * 0.8);
+  ctx.lineTo(cx - s * 0.1, cy - s * 0.1);
+  ctx.lineTo(cx + s * 0.55, cy - s * 0.1);
+  ctx.lineTo(cx + s * 0.55, cy + s * 0.6);
+  ctx.lineTo(cx + s, cy + s * 0.6);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(cx - s, cy + s * 0.9);
+  ctx.lineTo(cx + s, cy + s * 0.9);
+  ctx.stroke();
+};
+
+/** Yield (Economics, 2026-10-24) — a rising line with an arrowhead. */
+const yieldIcon: IconDrawFn = (ctx, cx, cy, size) => {
+  const s = size * 0.5;
+  ctx.lineWidth = Math.max(1.5, size * 0.13);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx - s, cy + s * 0.7);
+  ctx.lineTo(cx - s * 0.2, cy);
+  ctx.lineTo(cx + s * 0.2, cy + s * 0.35);
+  ctx.lineTo(cx + s, cy - s * 0.7);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(cx + s * 0.35, cy - s * 0.7);
+  ctx.lineTo(cx + s, cy - s * 0.7);
+  ctx.lineTo(cx + s, cy - s * 0.05);
+  ctx.stroke();
+};
+
 export const nodeIcons = {
   source,
   sink,
@@ -301,4 +433,10 @@ export const nodeIcons = {
   transform,
   time,
   operation,
+  salary,
+  allocator,
+  account,
+  yield: yieldIcon,
+  price: priceIcon,
+  deductive: deductiveIcon,
 } as const;

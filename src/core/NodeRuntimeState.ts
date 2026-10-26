@@ -22,6 +22,10 @@ export class NodeRuntimeStateStore {
     this.state.set(id, state);
   }
 
+  entries(): [NodeId, RuntimeState][] {
+    return [...this.state.entries()];
+  }
+
   reset(): void {
     this.state.clear();
   }

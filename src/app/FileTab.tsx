@@ -11,6 +11,8 @@ interface FileTabProps {
   onCreate: (name: string) => void;
   onRename: (id: string, name: string) => void;
   onDelete: (id: string) => void;
+  onExport: () => void;
+  onOpenFile: () => void;
 }
 
 /**
@@ -30,7 +32,7 @@ interface FileTabProps {
  * plain SVG glyphs so they render crisply at any zoom, same reasoning
  * as everywhere else emoji got replaced this pass.
  */
-export function FileTab({ projects, activeProjectId, onSwitch, onCreate, onRename, onDelete }: FileTabProps) {
+export function FileTab({ projects, activeProjectId, onSwitch, onCreate, onRename, onDelete, onExport, onOpenFile }: FileTabProps) {
   const [pending, setPending] = useState(false);
   const sorted = [...projects].sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
 
@@ -76,6 +78,18 @@ export function FileTab({ projects, activeProjectId, onSwitch, onCreate, onRenam
       >
         <PlusIcon /> New project
       </button>
+      <button type="button" onClick={onOpenFile} style={newButtonStyle} title="Open a .fbd project file as a new project in this list">
+        Open .fbd…
+      </button>
+      <button
+        type="button"
+        onClick={onExport}
+        disabled={!activeProjectId}
+        style={newButtonStyle}
+        title="Save the current project as a standalone <project name>.fbd file"
+      >
+        Save as .fbd…
+      </button>
 
       {projects.length === 0 && <p style={{ fontSize: 11, color: theme.text3, padding: '4px' }}>Loading…</p>}
 
@@ -107,7 +121,7 @@ export function FileTab({ projects, activeProjectId, onSwitch, onCreate, onRenam
                 type="button"
                 disabled={active}
                 onClick={() => {
-                  if (window.confirm(`Delete "${p.name}"? This can't be undone.`)) onDelete(p.id);
+                  onDelete(p.id);
                 }}
                 style={{ ...iconButtonStyle, opacity: active ? 0.3 : 1, cursor: active ? 'not-allowed' : 'pointer' }}
                 title={active ? 'Switch away from this project first to delete it' : 'Delete'}

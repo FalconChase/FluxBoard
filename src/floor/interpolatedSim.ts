@@ -1,5 +1,5 @@
 import type { SimEngine } from '../core/SimEngine';
-import type { EdgeId, ItemType } from '../core/types';
+import type { EdgeId, ItemType, Item } from '../core/types';
 
 export interface RenderItem {
   id: string;
@@ -7,12 +7,20 @@ export interface RenderItem {
   edgeId: EdgeId;
   /** Interpolated for smooth rendering — not a logic-layer value. */
   progress: number;
+  /** Valued-item display data (Economics, 2026-10-24) — passed through
+   * unchanged from the item, never interpolated. */
+  value?: number;
+  currency?: Item['currency'];
+  hideValue?: boolean;
 }
 
 interface ItemSnapshot {
   edgeId: EdgeId;
   type: ItemType;
   progress: number;
+  value?: number;
+  currency?: Item['currency'];
+  hideValue?: boolean;
 }
 
 /**
@@ -45,6 +53,13 @@ export class InterpolatedSimDriver {
     this.captureInto(this.prevSnapshot);
   }
 
+  /** Re-reads the engine after its state was replaced (load/reset). */
+  resync(): void {
+    this.accumulatorMs = 0;
+    this.captureInto(this.currSnapshot);
+    this.captureInto(this.prevSnapshot);
+  }
+
   private captureInto(target: Map<string, ItemSnapshot>): void {
     target.clear();
     for (const inFlight of this.engine.getItemsInFlight()) {
@@ -52,6 +67,9 @@ export class InterpolatedSimDriver {
         edgeId: inFlight.edgeId,
         type: inFlight.item.type,
         progress: inFlight.progress,
+        value: inFlight.item.value,
+        currency: inFlight.item.currency,
+        hideValue: inFlight.item.hideValue,
       });
     }
   }
@@ -127,7 +145,15 @@ export class InterpolatedSimDriver {
       // once prev/curr agree on the edge again next tick.
       const progress =
         prev && prev.edgeId === curr.edgeId ? prev.progress + (curr.progress - prev.progress) * alpha : curr.progress;
-      result.push({ id, type: curr.type, edgeId: curr.edgeId, progress });
+      result.push({
+        id,
+        type: curr.type,
+        edgeId: curr.edgeId,
+        progress,
+        value: curr.value,
+        currency: curr.currency,
+        hideValue: curr.hideValue,
+      });
     }
 
     return result;

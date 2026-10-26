@@ -106,6 +106,13 @@ export class GraphModel {
     if (lockedSpeed !== undefined) edge.lockedSpeed = lockedSpeed;
   }
 
+  /** Two-way path toggle -- see EdgeDef.twoWay. */
+  setEdgeTwoWay(edgeId: EdgeId, twoWay: boolean): void {
+    const edge = this.edges.get(edgeId);
+    if (!edge) throw new Error(`Edge "${edgeId}" does not exist`);
+    edge.twoWay = twoWay;
+  }
+
   /** Falcon, 2026-09-09 ("respects the size of the object along a
    * path"; "by default to respect item sizes"): the no-overlap
    * toggle — on by default per edge (see EdgeDef.respectItemSize's own

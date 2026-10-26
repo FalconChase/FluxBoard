@@ -35,7 +35,7 @@ export interface Annotation {
    * customIconLibrary.ts) instead of a built-in glyph — looked up by
    * `customIconId` at render time so deleting/renaming a library
    * entry never requires touching every annotation that uses it. */
-  kind?: 'icon' | 'text' | 'custom';
+  kind?: 'icon' | 'text' | 'custom' | 'calendar';
   /** Only meaningful when kind is 'icon' (or absent) — ignored for a
    * plain text box or a custom icon. */
   icon?: AnnotationIconKind;

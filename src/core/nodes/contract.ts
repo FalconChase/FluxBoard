@@ -177,6 +177,10 @@ export interface NodeTickContext {
    * other ctx method here is; its absence is treated as "no outgoing
    * edges" (conservative — refuses rather than guessing). */
   getOutputEdges?: (id: NodeId) => EdgeDef[];
+  /** Shared calendar day (2026-10-24, Economics): day 1 at start,
+   * advancing by the project-wide "seconds per day" setting. 30-day
+   * months. Optional like every other ctx member. */
+  getDay?: () => number;
 }
 
 export interface PerTickResult {

@@ -17,10 +17,13 @@ import type { EdgeDef, EdgeId, Item, NodeDef } from './types';
  * per item per edge, no geometry, no curves.
  */
 
-interface InFlightItem {
+export interface InFlightItem {
   item: Item;
   edgeId: EdgeId;
   progress: number;
+  /** Two-way edges: a refused item is travelling BACK toward the
+   * source node (progress falls from 1 to 0). */
+  returning?: boolean;
 }
 
 export interface SimEvent {
@@ -38,9 +41,24 @@ export interface SimEvent {
   value?: boolean;
 }
 
+/** JSON-safe picture of a running simulation (day, tokens on paths,
+ * per-node counters) so a project can resume where it left off. */
+export interface SimSnapshot {
+  tick: number;
+  dayProgress: number;
+  itemIdSeq: number;
+  items: InFlightItem[];
+  nodeStates: Record<string, Record<string, unknown>>;
+}
+
 export class SimEngine {
   private items = new Map<string, InFlightItem>();
   private tickCount = 0;
+  /** Shared calendar (Economics, 2026-10-24): fractional days since
+   * start. One day = `secondsPerDayProvider()` logic seconds, a
+   * project-wide setting so every node agrees what day it is. */
+  private dayProgress = 0;
+  secondsPerDayProvider: () => number = () => 1;
   private itemIdSeq = 0;
   private events: SimEvent[] = [];
 
@@ -48,6 +66,46 @@ export class SimEngine {
     private graph: GraphModel,
     private runtime: NodeRuntimeStateStore = new NodeRuntimeStateStore(),
   ) {}
+
+  exportState(): SimSnapshot {
+    const nodeStates: Record<string, Record<string, unknown>> = {};
+    for (const [id, st] of this.runtime.entries()) nodeStates[id] = st;
+    return JSON.parse(
+      JSON.stringify({
+        tick: this.tickCount,
+        dayProgress: this.dayProgress,
+        itemIdSeq: this.itemIdSeq,
+        items: [...this.items.values()],
+        nodeStates,
+      }),
+    ) as SimSnapshot;
+  }
+
+  /** Restores a snapshot, silently dropping anything that points at a
+   * node/path that no longer exists. */
+  importState(snap: SimSnapshot): void {
+    this.resetState();
+    this.tickCount = snap.tick ?? 0;
+    this.dayProgress = snap.dayProgress ?? 0;
+    this.itemIdSeq = snap.itemIdSeq ?? 0;
+    for (const inFlight of snap.items ?? []) {
+      if (!this.graph.getEdge(inFlight.edgeId)) continue;
+      this.items.set(inFlight.item.id, inFlight);
+    }
+    for (const [id, st] of Object.entries(snap.nodeStates ?? {})) {
+      if (this.graph.getNode(id)) this.runtime.set(id, st);
+    }
+  }
+
+  /** Back to day 1: no tokens on paths, every node counter cleared. */
+  resetState(): void {
+    this.items.clear();
+    this.tickCount = 0;
+    this.dayProgress = 0;
+    this.itemIdSeq = 0;
+    this.events = [];
+    this.runtime.reset();
+  }
 
   getTick(): number {
     return this.tickCount;
@@ -104,7 +162,14 @@ export class SimEngine {
    * tick regardless of whether it got there by advancing, arriving,
    * or freshly spawning.
    */
+  /** Current day of the shared calendar (1-based) -- display only (Calendar asset). */
+  getDay(): number {
+    return Math.max(1, Math.floor(this.dayProgress - 1e-9) + 1);
+  }
+
   tick(dt: number, itemSizeOf?: (itemType: string) => number): void {
+    const spd = this.secondsPerDayProvider();
+    this.dayProgress += dt / (spd > 0 ? spd : 1);
     this.advanceItems(dt);
     this.deliverArrivals(itemSizeOf);
     this.runPerTickHooks(dt, itemSizeOf);
@@ -116,7 +181,8 @@ export class SimEngine {
     for (const inFlight of this.items.values()) {
       const edge = this.graph.getEdge(inFlight.edgeId);
       if (!edge || !edge.active) continue; // gated off: holds position, doesn't lose progress
-      inFlight.progress = Math.min(1, inFlight.progress + edge.flowRate * dt);
+      if (inFlight.returning) inFlight.progress = Math.max(0, inFlight.progress - edge.flowRate * dt);
+      else inFlight.progress = Math.min(1, inFlight.progress + edge.flowRate * dt);
     }
   }
 
@@ -151,7 +217,7 @@ export class SimEngine {
     const byEdge = new Map<EdgeId, InFlightItem[]>();
     for (const inFlight of this.items.values()) {
       const edge = this.graph.getEdge(inFlight.edgeId);
-      if (!edge || !this.spacingEnabled(edge)) continue;
+      if (!edge || !this.spacingEnabled(edge) || inFlight.returning) continue;
       let list = byEdge.get(inFlight.edgeId);
       if (!list) {
         list = [];
@@ -247,7 +313,34 @@ export class SimEngine {
   }
 
   private deliverArrivals(itemSizeOf?: (itemType: string) => number): void {
-    const arrived = [...this.items.entries()].filter(([, inFlight]) => inFlight.progress >= 1);
+    // Two-way edges: items that finished travelling back are absorbed by
+    // their source node (default) or held (config.onReturn === 'hold').
+    for (const [itemId, inFlight] of [...this.items.entries()]) {
+      if (!inFlight.returning || inFlight.progress > 0) continue;
+      const edge = this.graph.getEdge(inFlight.edgeId);
+      const parent = edge ? this.graph.getNode(edge.source) : undefined;
+      if (!edge || !parent) {
+        inFlight.returning = false;
+        inFlight.progress = 1;
+        continue;
+      }
+      const st = this.runtime.get(parent.id) ?? {};
+      if (parent.kind !== 'source' && parent.config.onReturn === 'hold') {
+        const held = Array.isArray(st.returned) ? (st.returned as Item[]) : [];
+        this.runtime.set(parent.id, { ...st, returned: [...held, inFlight.item] });
+        this.items.delete(itemId);
+        this.events.push({ kind: 'delivered', itemId, nodeId: parent.id, edgeId: edge.id });
+      } else {
+        // Default -- and always for a Source -- the parent just absorbs
+        // a returned token (nothing piles up).
+        const absorbed = typeof st.absorbedCount === 'number' ? st.absorbedCount : 0;
+        this.runtime.set(parent.id, { ...st, absorbedCount: absorbed + 1 });
+        this.items.delete(itemId);
+        this.events.push({ kind: 'consumed', itemId, nodeId: parent.id, edgeId: edge.id });
+      }
+    }
+
+    const arrived = [...this.items.entries()].filter(([, inFlight]) => !inFlight.returning && inFlight.progress >= 1);
     const ctx = this.makeTickContext(itemSizeOf);
 
     for (const [itemId, inFlight] of arrived) {
@@ -270,6 +363,8 @@ export class SimEngine {
       if (result.accepted === false) {
         // Node refused the item this tick (backpressure) — it stays
         // parked at progress 1 on its current edge, retried next tick.
+        // On a two-way edge it instead turns around and goes back.
+        if (edge.twoWay && this.graph.getNode(edge.source)) inFlight.returning = true;
         continue;
       }
 
@@ -291,6 +386,7 @@ export class SimEngine {
       getNodeState: (id) => this.runtime.get(id),
       getInputEdges: (id) => this.graph.inputEdges(id),
       getOutputEdges: (id) => this.graph.outputEdges(id),
+      getDay: () => Math.floor(this.dayProgress - 1e-9) + 1,
       edgeHasRoom: (edgeId, itemType) => (itemSizeOf ? this.edgeHasRoomForItem(edgeId, itemType, itemSizeOf) : true),
     };
   }

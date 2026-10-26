@@ -3,7 +3,7 @@ import { Camera, type Viewport } from '../floor/camera';
 import { NODE_RADIUS, bodyGap, type AnchorHit, type FloorLayout } from '../floor/floorLayout';
 import { InterpolatedSimDriver } from '../floor/interpolatedSim';
 import { GraphModel } from '../core/GraphModel';
-import { SimEngine } from '../core/SimEngine';
+import { SimEngine, type SimSnapshot } from '../core/SimEngine';
 import type { EdgeDef, EdgeId, ItemType, NodeDef, NodeId, NodeKind } from '../core/types';
 import { curveBetween, BezierPath, shapeCenter, translatePoints, rotatePoints, type Point } from '../floor/bezier';
 import type { SkinConfig } from '../skin/SkinConfig';
@@ -20,8 +20,9 @@ import {
   drawDockSeam,
   type EdgeStyle,
 } from '../skin/pathSkin';
-import { octagonVertices, isPointInOctagon } from '../skin/octagon';
+import { octagonVertices, isPointInOctagon, octagonPortAnchor, octagonPortDirection } from '../skin/octagon';
 import { isDockCompatible } from '../core/nodes/portCapacity';
+import { scheduleMonthDays, scheduleAmounts, accountOverdraftLimit } from '../core/nodes/account';
 import { normalizeMultiParts, collapseSelection, type Selection } from './selection';
 import { SketchLayer, getSketchReshapePoints, applySketchReshapePoints, type SketchAttachment, type SketchSegment } from './sketchLayer';
 import { AnnotationLayer, type Annotation, type AnnotationIconKind, isWithinAnnotationTimeframe } from './annotationLayer';
@@ -29,6 +30,7 @@ import { OverlayClock } from './overlayClock';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_DEFAULT_FONT_FAMILY } from '../skin/annotationIcons';
 import { CANVAS_THEMES, type CanvasBackground } from './theme';
+import { formatPeso, currencySymbol, pesoToCentavos } from '../core/money';
 import { CAMERA_SCENE_TRANSITION_DURATIONS_MS, type CameraSceneTransitionKind, type CameraSceneTransitionSpeed } from './cameraScenes';
 
 /** Falcon, 2026-09-05 ("no way to end the continuous lines... so im
@@ -71,6 +73,8 @@ interface FluxCanvasProps {
   /** Fixed logic-tick interval — decoupled from render frame rate
    * (design doc §5.1). */
   tickIntervalMs?: number;
+  /** Calendar speed for Economics nodes (logic seconds per day). */
+  secondsPerDay?: number;
 
   /** Milestone 5: click-to-select. null = nothing selected. */
   selection: Selection | null;
@@ -183,6 +187,7 @@ interface FluxCanvasProps {
     payload:
       | { kind: 'icon'; icon: AnnotationIconKind }
       | { kind: 'text' }
+      | { kind: 'calendar' }
       | { kind: 'custom'; customIconId: string },
     worldPoint: Point,
   ) => void;
@@ -251,6 +256,8 @@ interface FluxCanvasProps {
    * grid lines. App.tsx owns the state (persisted per-project via
    * CanvasSettings.canvasBackground); defaults to 'white' if unset. */
   canvasBackground?: CanvasBackground;
+  /** Draw the background grid (View tab); default true. */
+  showGrid?: boolean;
   /** Live world-space cursor position for StatusBar's coordinate
    * readout -- reported on every hover move, null when the pointer
    * leaves the canvas. Purely a display feed; doesn't affect any
@@ -292,7 +299,13 @@ interface FluxCanvasProps {
  * computed. */
 export interface FluxCanvasHandle {
   toggleRunning: () => void;
+  /** Current simulation (day, tokens, counters) for saving. */
+  getSimState: () => SimSnapshot | null;
+  /** Restore a saved simulation; undefined = reset to day 1. */
+  setSimState: (state: SimSnapshot | undefined) => void;
   getCameraSnapshot: () => { x: number; y: number; zoom: number } | null;
+  /** The drawing canvas itself (for video export). */
+  getCanvas: () => HTMLCanvasElement | null;
   jumpToCamera: (
     x: number,
     y: number,
@@ -356,6 +369,13 @@ const ANNOTATION_HIT_RADIUS_PX = 16;
 /** World-space size an annotation's icon glyph renders at, before
  * camera.zoom scaling -- roughly matches a node's own icon size. */
 const ANNOTATION_ICON_SIZE = 18;
+/** Calendar asset (display-only month grid): default WORLD width, and
+ * its height derived from the width (header + 5 rows of 7 columns). */
+const CALENDAR_DEFAULT_WIDTH = 160;
+function calendarSize(a: { iconSize?: number }): { w: number; h: number } {
+  const w = a.iconSize ?? CALENDAR_DEFAULT_WIDTH;
+  return { w, h: w * 0.9086 };
+}
 /** Falcon, 2026-09-09 ("adding font size (to lock the sizing)"):
  * default WORLD-space point size for an annotation's text (its own
  * label, or a text box's whole content) when it hasn't set its own
@@ -440,6 +460,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     skinConfig,
     objectRegistry,
     tickIntervalMs = 400,
+    secondsPerDay = 1,
     selection,
     onSelect,
     placementKind,
@@ -466,6 +487,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     rotateArmed,
     measureArmed,
     canvasBackground = 'white',
+    showGrid = true,
     onCursorWorldPositionChange,
     showPathDirection = true,
   },
@@ -541,8 +563,12 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
   rotateArmedRef.current = rotateArmed;
   const measureArmedRef = useRef(measureArmed);
   measureArmedRef.current = measureArmed;
+  const secondsPerDayRef = useRef(secondsPerDay);
+  secondsPerDayRef.current = secondsPerDay;
   const canvasBackgroundRef = useRef(canvasBackground);
   canvasBackgroundRef.current = canvasBackground;
+  const showGridRef = useRef(showGrid);
+  showGridRef.current = showGrid;
   const onCursorWorldPositionChangeRef = useRef(onCursorWorldPositionChange);
   onCursorWorldPositionChangeRef.current = onCursorWorldPositionChange;
   const showPathDirectionRef = useRef(showPathDirection);
@@ -603,7 +629,22 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
   // recreated every render (no deps array) rather than memoized, so it
   // always calls the current closures; this handle is called rarely (one
   // click at a time), so there's no cost to skipping memoization here.
-  useImperativeHandle(ref, () => ({ toggleRunning, getCameraSnapshot, jumpToCamera }));
+  const engineRef = useRef<SimEngine | null>(null);
+  // Survives engine re-creation (e.g. tick-interval change on load).
+  const pendingSimRef = useRef<SimSnapshot | undefined>(undefined);
+  function getSimState(): SimSnapshot | null {
+    return engineRef.current ? engineRef.current.exportState() : (pendingSimRef.current ?? null);
+  }
+  function setSimState(state: SimSnapshot | undefined): void {
+    pendingSimRef.current = state;
+    const engine = engineRef.current;
+    if (engine) {
+      if (state) engine.importState(state);
+      else engine.resetState();
+      driverRef.current?.resync();
+    }
+  }
+  useImperativeHandle(ref, () => ({ getSimState, setSimState, toggleRunning, getCameraSnapshot, jumpToCamera, getCanvas: () => canvasRef.current }));
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -612,6 +653,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     if (!ctx) return;
 
     const engine = new SimEngine(graph);
+    engine.secondsPerDayProvider = () => secondsPerDayRef.current;
+    if (pendingSimRef.current) engine.importState(pendingSimRef.current);
+    engineRef.current = engine;
     const driver = new InterpolatedSimDriver(engine, tickIntervalMs);
     driverRef.current = driver;
 
@@ -828,7 +872,17 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // pixels instead of worldPoint/camera.zoom.
         if (a.anchorMode === 'screen') {
           const screenPx = { x: a.position.x * hitViewport.width, y: a.position.y * hitViewport.height };
+          if (a.kind === 'calendar') {
+            const { w, h } = calendarSize(a);
+            if (Math.abs(screenPx.x - screenLocalPoint.x) <= w / 2 && Math.abs(screenPx.y - screenLocalPoint.y) <= h / 2) return a.id;
+            continue;
+          }
           if (Math.hypot(screenPx.x - screenLocalPoint.x, screenPx.y - screenLocalPoint.y) <= radiusPx) return a.id;
+          continue;
+        }
+        if (a.kind === 'calendar') {
+          const { w, h } = calendarSize(a);
+          if (Math.abs(a.position.x - worldPoint.x) <= w / 2 && Math.abs(a.position.y - worldPoint.y) <= h / 2) return a.id;
           continue;
         }
         const toleranceWorld = radiusPx / camera.zoom;
@@ -1079,7 +1133,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       ctx!.fillStyle = canvasTheme.background;
       ctx!.fillRect(0, 0, viewport.width, viewport.height);
 
-      drawGrid(ctx!, camera, viewport, gridSpacingRef.current, canvasTheme.grid);
+      if (showGridRef.current) drawGrid(ctx!, camera, viewport, gridSpacingRef.current, canvasTheme.grid);
 
       // Culling: only draw entities whose position intersects the
       // visible world rect (design doc §3 — virtualization).
@@ -1334,6 +1388,24 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           objectType.shape,
           objectType.icon,
         );
+        // Valued items show their amount beside the token (Economics,
+        // 2026-10-24); label per item.currency, none = numbers only.
+        if (typeof renderItem.value === 'number' && !renderItem.hideValue && camera.zoom >= 0.4) {
+          const text = formatPeso(renderItem.value, currencySymbol(renderItem.currency));
+          const fontPx = Math.max(9, Math.min(16, 11 * camera.zoom));
+          ctx!.save();
+          ctx!.font = `600 ${fontPx}px system-ui, sans-serif`;
+          ctx!.textAlign = 'center';
+          ctx!.textBaseline = 'bottom';
+          ctx!.lineJoin = 'round';
+          ctx!.lineWidth = 3;
+          ctx!.strokeStyle = 'rgba(255,255,255,0.9)';
+          const labelY = screen.y - (objectType.size * camera.zoom) / 2 - 2;
+          ctx!.strokeText(text, screen.x, labelY);
+          ctx!.fillStyle = '#0f172a';
+          ctx!.fillText(text, screen.x, labelY);
+          ctx!.restore();
+        }
       }
 
       for (const edge of edges) {
@@ -1347,7 +1419,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         if (!curve) continue;
         const skin = skinConfig.getEdgeSkin(edge.id);
         drawPathOver(ctx!, curve, camera, viewport, skin);
-        if (showPathDirectionRef.current) drawPathDirectionArrow(ctx!, curve, camera, viewport);
+        if (edge.twoWay) drawPathDirectionArrow(ctx!, curve, camera, viewport, true);
+        else if (showPathDirectionRef.current) drawPathDirectionArrow(ctx!, curve, camera, viewport);
         if (
           (sel?.type === 'edge' && sel.id === edge.id) ||
           (sel?.type === 'multi' && sel.edgeIds.includes(edge.id))
@@ -1456,6 +1529,103 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         if (skinConfig.getNodeLocked(node.id)) {
           drawNodeLockBadge(ctx!, screen, r, camera.zoom);
         }
+        // Account (2026-10-24): "reveal obligations" -- a pill beside
+        // each wired output port with what that port must pay, red
+        // when the balance can't cover it right now, plus the
+        // approximate monthly total below the node.
+        if (node.kind === 'account' && node.config.showObligations === true && camera.zoom >= 0.4) {
+          const schedules = (node.config.schedules ?? {}) as Record<
+            string,
+            { kind?: string; days?: number; day?: number; monthDays?: number[]; amount?: number; amounts?: number[] } | undefined
+          >;
+          const sym = currencySymbol(node.config.currencyLabel);
+          const dueCounts = (state.dueCounts ?? {}) as Record<string, number>;
+          const overdraftCent = accountOverdraftLimit(node.config);
+          const balance = typeof state.balance === 'number' ? state.balance : 0;
+          const seen = new Set<number>();
+          let monthly = 0;
+          ctx!.save();
+          ctx!.font = `600 ${Math.max(9, 11 * camera.zoom)}px system-ui, sans-serif`;
+          ctx!.textBaseline = 'middle';
+          for (const e of graph.outputEdges(node.id)) {
+            if (!e.active || e.edgeKind === 'signal' || seen.has(e.sourcePort)) continue;
+            seen.add(e.sourcePort);
+            const sch = schedules[String(e.sourcePort)];
+            const amts = sch ? scheduleAmounts(sch).map(pesoToCentavos) : [];
+            // The amount the NEXT payout on this port will use (rotating list).
+            const cent = amts.length > 0 ? (amts[(dueCounts[String(e.sourcePort)] ?? 0) % amts.length] ?? 0) : 0;
+            const avgCent = amts.length > 0 ? amts.reduce((a, b) => a + b, 0) / amts.length : 0;
+            let text = 'no schedule';
+            if (sch && avgCent > 0) {
+              const money = amts.length > 1 ? amts.map((c) => formatPeso(c, sym)).join('\u2192') : formatPeso(cent, sym);
+              if (sch.kind === 'monthday') {
+                const days = scheduleMonthDays(sch);
+                text = `${money} \u00b7 day${days.length === 1 ? '' : 's'} ${days.join(',')}`;
+                monthly += avgCent * days.length;
+              } else {
+                const n = Math.max(1, Math.round(sch.days ?? 1));
+                text = `${money} / ${n}d`;
+                monthly += avgCent * Math.floor(30 / n);
+              }
+            }
+            const dir = octagonPortDirection(e.sourcePort);
+            const anchor = camera.worldToScreen(octagonPortAnchor(pos, NODE_RADIUS, e.sourcePort), viewport);
+            const gap = 6 * camera.zoom;
+            const w = ctx!.measureText(text).width + 10;
+            const h = Math.max(14, 16 * camera.zoom);
+            const cx = anchor.x + dir.x * (gap + w / 2);
+            const cy = anchor.y + dir.y * (gap + h / 2);
+            const short = cent > 0 && balance + overdraftCent < cent;
+            ctx!.fillStyle = 'rgba(255, 255, 255, 0.95)';
+            ctx!.strokeStyle = short ? '#dc2626' : '#047857';
+            ctx!.lineWidth = 1.5;
+            ctx!.beginPath();
+            ctx!.roundRect(cx - w / 2, cy - h / 2, w, h, h / 2);
+            ctx!.fill();
+            ctx!.stroke();
+            ctx!.fillStyle = short ? '#b91c1c' : '#064e3b';
+            ctx!.textAlign = 'center';
+            ctx!.fillText(text, cx, cy);
+          }
+          const pillH = Math.max(14, 16 * camera.zoom);
+          let nextY = screen.y + r + 14 * camera.zoom;
+          if (monthly > 0) {
+            const text = `Needs ~${formatPeso(monthly, sym)} / month`;
+            const w = ctx!.measureText(text).width + 12;
+            const cy = nextY + pillH / 2;
+            ctx!.fillStyle = '#047857';
+            ctx!.beginPath();
+            ctx!.roundRect(screen.x - w / 2, cy - pillH / 2, w, pillH, pillH / 2);
+            ctx!.fill();
+            ctx!.fillStyle = '#ffffff';
+            ctx!.textAlign = 'center';
+            ctx!.fillText(text, screen.x, cy);
+            nextY += pillH + 3 * camera.zoom;
+          }
+          // The accumulated balance sits right below (moved here from
+          // the node's corner badge while obligations are revealed).
+          {
+            const overdrawn = balance < 0;
+            const text = overdrawn
+              ? `Overdrawn ${formatPeso(balance, sym)} (limit ${formatPeso(overdraftCent, sym)})`
+              : overdraftCent > 0
+                ? `Balance ${formatPeso(balance, sym)} (overdraft ${formatPeso(overdraftCent, sym)})`
+                : `Balance ${formatPeso(balance, sym)}`;
+            const w = ctx!.measureText(text).width + 12;
+            const cy = nextY + pillH / 2;
+            ctx!.fillStyle = overdrawn ? '#fef2f2' : '#ffffff';
+            ctx!.strokeStyle = overdrawn ? '#dc2626' : '#047857';
+            ctx!.lineWidth = 1.5;
+            ctx!.beginPath();
+            ctx!.roundRect(screen.x - w / 2, cy - pillH / 2, w, pillH, pillH / 2);
+            ctx!.fill();
+            ctx!.stroke();
+            ctx!.fillStyle = overdrawn ? '#b91c1c' : '#064e3b';
+            ctx!.textAlign = 'center';
+            ctx!.fillText(text, screen.x, cy);
+          }
+          ctx!.restore();
+        }
         const inMarquee =
           !!marqueeBounds &&
           pos.x >= marqueeBounds.minX &&
@@ -1490,6 +1660,61 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const timeframeVisible = isWithinAnnotationTimeframe(annotation, overlayClockSec);
         ctx!.save();
         if (!timeframeVisible) ctx!.globalAlpha = ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA;
+
+        if (annotation.kind === 'calendar') {
+          const { w: cw, h: ch } = calendarSize(annotation);
+          // Screen-anchored: fixed on-screen size, immune to zoom.
+          const calScale = annotation.anchorMode === 'screen' ? 1 : camera.zoom;
+          const w = cw * calScale;
+          const h = ch * calScale;
+          const x0 = screen.x - w / 2;
+          const y0 = screen.y - h / 2;
+          const day = engine.getDay();
+          const month = Math.floor((day - 1) / 30) + 1;
+          const dom = ((day - 1) % 30) + 1;
+          const pad = w * 0.06;
+          const headerH = w * 0.16;
+          const cell = (w - pad * 2) / 7;
+          ctx!.save();
+          ctx!.fillStyle = 'rgba(255, 255, 255, 0.96)';
+          ctx!.strokeStyle = isSelected ? 'rgba(37, 99, 235, 0.85)' : 'rgba(31, 36, 48, 0.25)';
+          ctx!.lineWidth = isSelected ? 2 : 1;
+          ctx!.beginPath();
+          ctx!.roundRect(x0, y0, w, h, w * 0.05);
+          ctx!.fill();
+          ctx!.stroke();
+          ctx!.fillStyle = '#047857';
+          ctx!.beginPath();
+          ctx!.roundRect(x0, y0, w, pad + headerH, [w * 0.05, w * 0.05, 0, 0]);
+          ctx!.fill();
+          ctx!.fillStyle = '#ffffff';
+          ctx!.font = `700 ${Math.max(6, w * 0.075)}px system-ui, sans-serif`;
+          ctx!.textAlign = 'center';
+          ctx!.textBaseline = 'middle';
+          ctx!.fillText(`Month ${month} · Day ${dom}`, screen.x, y0 + (pad + headerH) / 2);
+          ctx!.font = `${Math.max(5, cell * 0.42)}px system-ui, sans-serif`;
+          for (let d = 1; d <= 30; d++) {
+            const col = (d - 1) % 7;
+            const row = Math.floor((d - 1) / 7);
+            const cx = x0 + pad + col * cell + cell / 2;
+            const cy = y0 + pad + headerH + pad * 0.5 + row * cell + cell / 2;
+            if (d === dom) {
+              ctx!.fillStyle = '#047857';
+              ctx!.beginPath();
+              ctx!.arc(cx, cy, cell * 0.42, 0, Math.PI * 2);
+              ctx!.fill();
+              ctx!.fillStyle = '#ffffff';
+              ctx!.font = `700 ${Math.max(5, cell * 0.42)}px system-ui, sans-serif`;
+            } else {
+              ctx!.fillStyle = d < dom ? 'rgba(31, 36, 48, 0.3)' : 'rgba(31, 36, 48, 0.85)';
+              ctx!.font = `${Math.max(5, cell * 0.42)}px system-ui, sans-serif`;
+            }
+            ctx!.fillText(String(d), cx, cy);
+          }
+          ctx!.restore();
+          ctx!.restore(); // outer per-annotation timeframe-alpha wrapper
+          continue;
+        }
 
         if (annotation.kind === 'text') {
           // Falcon, 2026-09-09 ("insert textbox"): plain text, no
@@ -2462,6 +2687,17 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // sketch-move above.
         onSelectRef.current({ type: 'annotation', id: pendingAnnotationHitId });
       } else if (pointerMode === 'move' && pendingNodeHitId) {
+        // 2026-09-19 (routing/layers/elevator build prompt, mutual
+        // route-separation follow-up): a node-drag release is one of
+        // Falcon's approved "settle" points -- every pcb-routed edge
+        // gets its mutual-avoidance pass here, once, after the node's
+        // final (snapped/blocked) position is already committed above
+        // and before the dock check, which can itself move a node
+        // again and trigger its own recompute path. Cheap even to
+        // call on every release (settlePcbRoutes no-ops under 2 pcb
+        // edges on record).
+        floorLayout.settlePcbRoutes();
+
         // FBP014 (2026-09-05): a group move already applied every
         // member's new position on each pointermove above -- leave
         // the multi selection exactly as it was rather than
@@ -2750,6 +2986,10 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     function onDrop(e: DragEvent): void {
       e.preventDefault();
       const worldPoint = toWorld(e.clientX, e.clientY);
+      if (e.dataTransfer?.getData('application/x-fluxboard-annotation-calendar')) {
+        onDropAnnotationRef.current({ kind: 'calendar' }, worldPoint);
+        return;
+      }
       const isText = e.dataTransfer?.getData('application/x-fluxboard-annotation-text');
       if (isText) {
         onDropAnnotationRef.current({ kind: 'text' }, worldPoint);
@@ -2769,6 +3009,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
 
     return () => {
       cancelAnimationFrame(raf);
+      pendingSimRef.current = engine.exportState();
+      engineRef.current = null;
       driverRef.current = null;
       cameraRef.current = null;
       window.removeEventListener('resize', resize);

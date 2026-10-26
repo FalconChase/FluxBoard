@@ -196,6 +196,86 @@ const moneyLine: AnnotationIconDrawFn = (ctx, cx, cy, size) => {
   ctx.restore();
 };
 
+/** Envelope — a mail/letter outline with the flap fold (own drawing,
+ * stroke only, same line-art convention as moneyLine). */
+const envelope: AnnotationIconDrawFn = (ctx, cx, cy, size) => {
+  const w = size * 0.9;
+  const h = size * 0.64;
+  const x = cx - w / 2;
+  const y = cy - h / 2;
+  const r = size * 0.08;
+  ctx.save();
+  ctx.lineWidth = Math.max(1.5, size * 0.09);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(x + w * 0.05, y + h * 0.1);
+  ctx.lineTo(cx, y + h * 0.58);
+  ctx.lineTo(x + w * 0.95, y + h * 0.1);
+  ctx.stroke();
+  ctx.restore();
+};
+
+/** Piggy bank — savings (own drawing, stroke only): round body, snout,
+ * ear, two legs, coin slot, tail and an eye. */
+const piggyBank: AnnotationIconDrawFn = (ctx, cx, cy, size) => {
+  const u = size / 24;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(u, u);
+  ctx.lineWidth = 1.8;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  // body
+  ctx.beginPath();
+  ctx.ellipse(-1, 1, 9, 7, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  // snout
+  ctx.beginPath();
+  ctx.rect(8, 0, 4, 5);
+  ctx.stroke();
+  // ear
+  ctx.beginPath();
+  ctx.moveTo(3, -5.6);
+  ctx.lineTo(5, -9);
+  ctx.lineTo(7, -4);
+  ctx.stroke();
+  // legs
+  ctx.beginPath();
+  ctx.moveTo(-6, 7.6);
+  ctx.lineTo(-6, 11);
+  ctx.moveTo(3, 7.6);
+  ctx.lineTo(3, 11);
+  ctx.stroke();
+  // coin slot
+  ctx.beginPath();
+  ctx.moveTo(-5, -4.6);
+  ctx.lineTo(1, -4.6);
+  ctx.stroke();
+  // tail
+  ctx.beginPath();
+  ctx.moveTo(-10, 0);
+  ctx.quadraticCurveTo(-13, -1, -12, -4);
+  ctx.stroke();
+  // eye
+  ctx.beginPath();
+  ctx.arc(5, -1, 0.9, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+};
+
 /** Services — a pasted-in gear/sparkle-cluster glyph (Falcon,
  * 2026-09-09), stroke-only "currentColor" (fill="none",
  * stroke-width="2", viewBox 0 0 24 24) -- same baked-in-verbatim
@@ -550,7 +630,66 @@ const fruitsOutline: AnnotationIconDrawFn = (ctx, cx, cy, size) => {
   ctx.restore();
 };
 
+/** SVG-path icons (24x24 grid, stroke style). Add new ones by pasting
+ * the <path d="..."> strings of any free SVG (Lucide/Tabler) here. */
+const SVG_ICON_DEFS = {
+  check: { label: 'Check', color: '#16a34a', paths: ["M20 6 9 17l-5-5"] },
+  cross: { label: 'X mark', color: '#dc2626', paths: ["M18 6 6 18", "M6 6l12 12"] },
+  lightbulb: { label: 'Idea', color: '#f59e0b', paths: ["M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5", "M9 18h6", "M10 22h4"] },
+  banknote: { label: 'Banknote', color: '#15803d', paths: ["M4 6h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z", "M14 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0z", "M6 12h.01", "M18 12h.01"] },
+  coins: { label: 'Coins', color: '#ca8a04', paths: ["M18.09 10.37A6 6 0 1 1 10.34 18", "M7 6h1v4", "M16.71 13.88l.7.71-2.82 2.82", "M14 6a6 6 0 1 1-12 0 6 6 0 0 1 12 0z"] },
+  wallet: { label: 'Wallet', color: '#92400e', paths: ["M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1", "M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"] },
+  creditCard: { label: 'Credit card', color: '#4f46e5', paths: ["M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z", "M2 10h20"] },
+  lock: { label: 'Lock / secure', color: '#475569', paths: ["M5 11h14a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z", "M7 11V7a5 5 0 0 1 10 0v4"] },
+  calculator: { label: 'Calculator', color: '#0891b2', paths: ["M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z", "M8 6h8", "M8 11h.01", "M12 11h.01", "M16 11h.01", "M8 15h.01", "M12 15h.01", "M16 15h.01", "M8 19h.01", "M12 19h.01", "M16 19h.01"] },
+  target: { label: 'Goal / target', color: '#dc2626', paths: ["M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0z", "M18 12a6 6 0 1 1-12 0 6 6 0 0 1 12 0z", "M14 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0z"] },
+  trendUp: { label: 'Chart up', color: '#16a34a', paths: ["M22 7l-8.5 8.5-5-5L2 17", "M16 7h6v6"] },
+  trendDown: { label: 'Chart down', color: '#dc2626', paths: ["M22 17l-8.5-8.5-5 5L2 7", "M16 17h6v-6"] },
+  electricity: { label: 'Electricity', color: '#eab308', paths: ["M13 2 3 14h9l-1 8 10-12h-9l1-8z"] },
+  water: { label: 'Water', color: '#0ea5e9', paths: ["M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z"] },
+  internet: { label: 'Internet', color: '#6366f1', paths: ["M5 12.55a11 11 0 0 1 14.08 0", "M1.42 9a16 16 0 0 1 21.16 0", "M8.53 16.11a6 6 0 0 1 6.95 0", "M12 20h.01"] },
+  rent: { label: 'Rent / home', color: '#b45309', paths: ["M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z", "M9 22V12h6v10"] },
+  receipt: { label: 'Receipt / bill', color: '#64748b', paths: ["M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1z", "M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8", "M12 17.5v-11"] },
+  grocery: { label: 'Groceries', color: '#16a34a', paths: ["M9 21a1 1 0 1 0 0-2 1 1 0 0 0 0 2z", "M20 21a1 1 0 1 0 0-2 1 1 0 0 0 0 2z", "M2 2h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57L22 7H5.12"] },
+  transport: { label: 'Transport', color: '#ea580c', paths: ["M8 6v6", "M15 6v6", "M2 12h19.6", "M18 18h3s.5-1.7.8-2.8c.1-.4.2-.8.2-1.2 0-.4-.1-.8-.2-1.2l-1.4-5C20.1 6.8 19.1 6 18 6H4a2 2 0 0 0-2 2v10h3", "M9 18h5", "M9 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0z", "M18 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0z"] },
+  education: { label: 'Education', color: '#7c3aed', paths: ["M22 10 12 5 2 10l10 5 10-5z", "M6 12v5c3 3 9 3 12 0v-5", "M22 10v6"] },
+  medicine: { label: 'Medicine / health', color: '#e11d48', paths: ["M11 2a2 2 0 0 0-2 2v5H4a2 2 0 0 0-2 2v2c0 1.1.9 2 2 2h5v5c0 1.1.9 2 2 2h2a2 2 0 0 0 2-2v-5h5a2 2 0 0 0 2-2v-2a2 2 0 0 0-2-2h-5V4a2 2 0 0 0-2-2h-2z"] },
+  hourglass: { label: 'Hourglass / time', color: '#78716c', paths: ["M5 22h14", "M5 2h14", "M17 22v-4.17a2 2 0 0 0-.59-1.42L12 12l-4.41 4.41A2 2 0 0 0 7 17.83V22", "M7 2v4.17a2 2 0 0 0 .59 1.42L12 12l4.41-4.41A2 2 0 0 0 17 6.17V2"] },
+  alarm: { label: 'Alarm / deadline', color: '#ef4444', paths: ["M12 21a8 8 0 1 0 0-16 8 8 0 0 0 0 16z", "M12 9v4l2 2", "M5 3 2 6", "M22 6l-3-3", "M6 19l-2 2", "M18 19l2 2"] },
+  calendarIcon: { label: 'Calendar / payday', color: '#2563eb', paths: ["M8 2v4", "M16 2v4", "M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z", "M3 10h18"] },
+  briefcase: { label: 'Job / briefcase', color: '#57534e', paths: ["M4 7h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z", "M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"] },
+  family: { label: 'Family', color: '#0d9488', paths: ["M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2", "M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0z", "M22 21v-2a4 4 0 0 0-3-3.87", "M16 3.13a4 4 0 0 1 0 7.75"] },
+  heart: { label: 'Heart / love', color: '#e11d48', paths: ["M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"] },
+} as const;
+type SvgIconKey = keyof typeof SVG_ICON_DEFS;
+
+function makeSvgIcon(paths: readonly string[]): AnnotationIconDrawFn {
+  const compiled = paths.map((d) => new Path2D(d));
+  return (ctx, cx, cy, size) => {
+    const s = (size * 0.92) / 24;
+    ctx.save();
+    ctx.translate(cx - 12 * s, cy - 12 * s);
+    ctx.scale(s, s);
+    ctx.lineWidth = 2;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    for (const p of compiled) ctx.stroke(p);
+    ctx.restore();
+  };
+}
+
+const svgDrawFns = Object.fromEntries(
+  (Object.keys(SVG_ICON_DEFS) as SvgIconKey[]).map((k) => [k, makeSvgIcon(SVG_ICON_DEFS[k].paths)]),
+) as Record<SvgIconKey, AnnotationIconDrawFn>;
+const svgColors = Object.fromEntries(
+  (Object.keys(SVG_ICON_DEFS) as SvgIconKey[]).map((k) => [k, SVG_ICON_DEFS[k].color]),
+) as Record<SvgIconKey, string>;
+const svgLabels = Object.fromEntries(
+  (Object.keys(SVG_ICON_DEFS) as SvgIconKey[]).map((k) => [k, SVG_ICON_DEFS[k].label]),
+) as Record<SvgIconKey, string>;
+
 export const annotationIcons: Record<
+  | SvgIconKey
   | 'marker'
   | 'warning'
   | 'info'
@@ -562,6 +701,8 @@ export const annotationIcons: Record<
   | 'moneyStack'
   | 'moneyLine'
   | 'services'
+  | 'envelope'
+  | 'piggyBank'
   | 'goods'
   | 'worker'
   | 'cityWorker'
@@ -591,6 +732,8 @@ export const annotationIcons: Record<
   moneyStack,
   moneyLine,
   services,
+  envelope,
+  piggyBank,
   goods,
   worker,
   cityWorker,
@@ -607,6 +750,7 @@ export const annotationIcons: Record<
   healthOutline,
   paperLine,
   fruitsOutline,
+  ...svgDrawFns,
 };
 
 /** Falcon, 2026-09-09 ("also want to have it or those icons to
@@ -633,6 +777,8 @@ export const ANNOTATION_ICON_COLOR: Record<keyof typeof annotationIcons, string>
   moneyStack: '#ca8a04',
   moneyLine: '#334155',
   services: '#6366f1',
+  envelope: '#2563eb',
+  piggyBank: '#ec4899',
   goods: '#a16207',
   worker: '#92400e',
   cityWorker: '#0369a1',
@@ -649,6 +795,7 @@ export const ANNOTATION_ICON_COLOR: Record<keyof typeof annotationIcons, string>
   healthOutline: '#dc2626',
   paperLine: '#71717a',
   fruitsOutline: '#9333ea',
+  ...svgColors,
 };
 
 export const ANNOTATION_ICON_LABEL: Record<keyof typeof annotationIcons, string> = {
@@ -663,6 +810,8 @@ export const ANNOTATION_ICON_LABEL: Record<keyof typeof annotationIcons, string>
   moneyStack: 'Money (stack)',
   moneyLine: 'Money (line)',
   services: 'Services',
+  envelope: 'Envelope',
+  piggyBank: 'Piggy bank',
   goods: 'Goods',
   worker: 'Worker',
   cityWorker: 'City worker',
@@ -679,9 +828,29 @@ export const ANNOTATION_ICON_LABEL: Record<keyof typeof annotationIcons, string>
   healthOutline: 'Health (outline)',
   paperLine: 'Paper (line)',
   fruitsOutline: 'Fruits (outline)',
+  ...svgLabels,
 };
 
-export const ANNOTATION_ICON_ORDER: (keyof typeof annotationIcons)[] = ['marker', 'warning', 'info', 'arrow', 'star', 'flag', 'money', 'moneyAlt', 'moneyStack', 'moneyLine', 'services', 'goods', 'worker', 'cityWorker', 'bank', 'buildings', 'factory', 'house', 'farm', 'person', 'personOutline', 'people', 'food', 'travel', 'healthOutline', 'paperLine', 'fruitsOutline'];
+export interface AnnotationIconCategory {
+  id: string;
+  label: string;
+  kinds: AnnotationIconKind[];
+}
+
+/** Icon library categories (browse/sort). Every icon should appear in exactly one. */
+export const ANNOTATION_ICON_CATEGORIES: AnnotationIconCategory[] = [
+  { id: 'money', label: 'Money & Savings', kinds: ['money', 'moneyAlt', 'moneyStack', 'moneyLine', 'banknote', 'coins', 'piggyBank', 'wallet', 'creditCard', 'lock', 'calculator', 'target', 'trendUp', 'trendDown'] },
+  { id: 'bills', label: 'Bills & Expenses', kinds: ['electricity', 'water', 'internet', 'rent', 'receipt', 'grocery', 'transport', 'education', 'medicine'] },
+  { id: 'work', label: 'Work & Economy', kinds: ['services', 'goods', 'worker', 'cityWorker', 'briefcase', 'envelope'] },
+  { id: 'people', label: 'People & Family', kinds: ['person', 'personOutline', 'people', 'family', 'heart'] },
+  { id: 'places', label: 'Places & Buildings', kinds: ['bank', 'buildings', 'factory', 'house', 'farm'] },
+  { id: 'life', label: 'Food, Health & Travel', kinds: ['food', 'travel', 'healthOutline', 'paperLine', 'fruitsOutline'] },
+  { id: 'time', label: 'Time & Dates', kinds: ['hourglass', 'alarm', 'calendarIcon'] },
+  { id: 'markers', label: 'Markers & Video helpers', kinds: ['marker', 'warning', 'info', 'arrow', 'star', 'flag', 'check', 'cross', 'lightbulb'] },
+];
+
+/** Flat list derived from the categories (kept for existing consumers). */
+export const ANNOTATION_ICON_ORDER: (keyof typeof annotationIcons)[] = ANNOTATION_ICON_CATEGORIES.flatMap((c) => c.kinds);
 
 /** Falcon, 2026-09-09 ("font style" — separate from the bold/italic
  * "type" controls): a small fixed picker of CSS font-family stacks

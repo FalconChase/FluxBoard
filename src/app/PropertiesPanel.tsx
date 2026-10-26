@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { GraphModel } from '../core/GraphModel';
 import type { EdgeDef, NodeDef } from '../core/types';
+import { annualFromMonthlyPct, monthlyFromAnnualPct } from '../core/nodes/yield';
+import { salaryNextPayday, salaryFirstPayday, salaryPayDayInPeriod, salaryPeriodDays } from '../core/nodes/salary';
 import { getPortCapacity } from '../core/nodes/portCapacity';
+import { scheduleMonthDays, scheduleAmounts } from '../core/nodes/account';
 import { hasSignalInput, watchedNodeIds, defaultVerbForTargetKind, resolveOperandEdges } from '../core/nodes/index';
 import { compassLabel } from '../skin/octagon';
 import type { FloorLayout } from '../floor/floorLayout';
@@ -16,7 +19,7 @@ import type { CameraScene } from './cameraScenes';
 import type { OverlayClock } from './overlayClock';
 import {
   ANNOTATION_ICON_LABEL,
-  ANNOTATION_ICON_ORDER,
+  ANNOTATION_ICON_CATEGORIES,
   ANNOTATION_FONT_FAMILIES,
   ANNOTATION_DEFAULT_FONT_FAMILY,
   type AnnotationIconKind,
@@ -263,6 +266,8 @@ export function PropertiesPanel({
             sketchIds={selection.sketchIds}
             groupId={selection.groupId}
             graph={graph}
+            skinConfig={skinConfig}
+            floorLayout={floorLayout}
             onDelete={onDelete}
             onDuplicate={onDuplicate}
             onBatchConvertSketches={onBatchConvertSketches}
@@ -497,6 +502,19 @@ function NodeProperties({
       <div style={{ fontSize: 11, color: theme.text3, marginBottom: 4 }}>{node.id}</div>
 
       {node.kind === 'source' && <SourceFields node={node} graph={graph} onChange={patch} objectRegistry={objectRegistry} />}
+      {node.kind !== 'source' && graph.outputEdges(node.id).some((e) => e.twoWay) && (
+        <div style={rowStyle}>
+          <label style={labelStyle}>Token sent back to this node</label>
+          <select
+            value={node.config.onReturn === 'hold' ? 'hold' : 'absorb'}
+            style={inputStyle}
+            onChange={(e) => patch({ onReturn: e.target.value })}
+          >
+            <option value="absorb">Absorb it (default)</option>
+            <option value="hold">Hold it (red badge)</option>
+          </select>
+        </div>
+      )}
       {node.kind === 'distributor' && <DistributorFields node={node} onChange={patch} graph={graph} />}
       {node.kind === 'merger' && (
         <p style={{ fontSize: 12, color: theme.text3 }}>
@@ -516,6 +534,12 @@ function NodeProperties({
       {node.kind === 'time' && <TimeFields node={node} graph={graph} onChange={patch} />}
       {node.kind === 'transform' && <TransformFields node={node} onChange={patch} objectRegistry={objectRegistry} />}
       {node.kind === 'operation' && <OperationFields node={node} graph={graph} onChange={patch} />}
+      {node.kind === 'salary' && <SalaryFields node={node} onChange={patch} objectRegistry={objectRegistry} />}
+      {node.kind === 'allocator' && <AllocatorFields node={node} onChange={patch} graph={graph} />}
+      {node.kind === 'deductive' && <DeductiveFields node={node} onChange={patch} graph={graph} />}
+      {node.kind === 'price' && <PriceFields node={node} onChange={patch} objectRegistry={objectRegistry} />}
+      {node.kind === 'yield' && <YieldFields node={node} onChange={patch} graph={graph} objectRegistry={objectRegistry} />}
+      {node.kind === 'account' && <AccountFields node={node} onChange={patch} graph={graph} objectRegistry={objectRegistry} />}
 
       <SingleOutputSidePicker nodeId={nodeId} kind={node.kind} graph={graph} floorLayout={floorLayout} />
 
@@ -557,7 +581,7 @@ function NodeProperties({
 function NodeIconFields({ nodeId, skinConfig }: { nodeId: string; skinConfig: SkinConfig }) {
   const current = skinConfig.getNodeIcon(nodeId);
   const [icon, setIcon] = useState<AnnotationIconKind | ''>(current?.icon ?? '');
-  const [iconSize, setIconSize] = useState(current?.iconSize ?? 22);
+  const [iconSize, setIconSize] = useState(current?.iconSize ?? 50);
   const [badge, setBadge] = useState(current?.badge ?? false);
   const [badgeColor, setBadgeColor] = useState(current?.badgeColor ?? '#ffffff');
   const [label, setLabel] = useState(current?.label ?? '');
@@ -581,10 +605,14 @@ function NodeIconFields({ nodeId, skinConfig }: { nodeId: string; skinConfig: Sk
         }}
       >
         <option value="">None (kind default)</option>
-        {ANNOTATION_ICON_ORDER.map((kind) => (
-          <option key={kind} value={kind}>
-            {ANNOTATION_ICON_LABEL[kind]}
-          </option>
+        {ANNOTATION_ICON_CATEGORIES.map((cat) => (
+          <optgroup key={cat.id} label={cat.label}>
+            {cat.kinds.map((kind) => (
+              <option key={kind} value={kind}>
+                {ANNOTATION_ICON_LABEL[kind]}
+              </option>
+            ))}
+          </optgroup>
         ))}
       </select>
 
@@ -754,6 +782,8 @@ function MultiProperties({
   sketchIds,
   groupId,
   graph,
+  skinConfig,
+  floorLayout,
   onDelete,
   onDuplicate,
   onBatchConvertSketches,
@@ -769,12 +799,34 @@ function MultiProperties({
    * selection this is. */
   groupId?: string;
   graph: GraphModel;
+  skinConfig: SkinConfig;
+  floorLayout: FloorLayout;
   onDelete: () => void;
   onDuplicate: () => void;
   onBatchConvertSketches: (sketchIds: string[], style: EdgeStyle) => void;
   onBatchRestyleEdges: (edgeIds: string[], style: EdgeStyle) => void;
 }) {
   const [batchStyle, setBatchStyle] = useState<EdgeStyle>('trace');
+  const [, forceRender] = useState(0);
+  // Bulk path editing (Falcon, 2026-10-26: "pag nagmultiselect ako ng
+  // paths gusto ko may route style at path style sa properties para
+  // bulk yung changes"): Route style and Path style apply to every
+  // selected path the moment they change, same commit-immediately
+  // pattern the single-path panel uses. Dock edges are skipped -- they
+  // are a few world-units long seams, not paths a person routes/styles.
+  const bulkEdgeIds = edgeIds.filter((id) => graph.getEdge(id)?.edgeKind !== 'dock');
+  const routeKinds = new Set(bulkEdgeIds.map((id) => floorLayout.getEdgeRouteKind(id)));
+  const pathStyles = new Set(bulkEdgeIds.map((id) => skinConfig.getEdgeSkin(id).style));
+  const sharedRoute = routeKinds.size === 1 ? [...routeKinds][0]! : '';
+  const sharedStyle = pathStyles.size === 1 ? [...pathStyles][0]! : '';
+  function applyRouteStyle(next: 'bezier' | 'pcb'): void {
+    for (const id of bulkEdgeIds) floorLayout.setEdgeRouteKind(id, next);
+    forceRender((n) => n + 1);
+  }
+  function applyPathStyle(next: EdgeStyle): void {
+    onBatchRestyleEdges(bulkEdgeIds, next);
+    forceRender((n) => n + 1);
+  }
   const counts = new Map<string, number>();
   for (const id of nodeIds) {
     const node = graph.getNode(id);
@@ -797,7 +849,6 @@ function MultiProperties({
   // a mixed group (nodes present, or paths+sketches together) falls
   // through to just Duplicate/Delete below.
   const sketchesOnly = nodeIds.length === 0 && edgeIds.length === 0 && sketchIds.length > 0;
-  const pathsOnly = nodeIds.length === 0 && sketchIds.length === 0 && edgeIds.length > 0;
 
   return (
     <div>
@@ -817,9 +868,47 @@ function MultiProperties({
         </p>
       )}
 
-      {(sketchesOnly || pathsOnly) && (
+      {edgeIds.length > 0 && bulkEdgeIds.length > 0 && (
         <>
-          <div style={sectionTitleStyle}>{sketchesOnly ? 'Convert to path' : 'Convert all'}</div>
+          <div style={sectionTitleStyle}>
+            Paths ({bulkEdgeIds.length})
+          </div>
+          <div style={rowStyle}>
+            <label style={labelStyle}>Route style</label>
+            <select
+              value={sharedRoute}
+              style={inputStyle}
+              onChange={(e) => applyRouteStyle(e.target.value as 'bezier' | 'pcb')}
+            >
+              {sharedRoute === '' && <option value="" disabled>— mixed —</option>}
+              <option value="bezier">Bezier curve</option>
+              <option value="pcb">PCB (chamfered)</option>
+            </select>
+          </div>
+          <div style={rowStyle}>
+            <label style={labelStyle}>Path style</label>
+            <select
+              value={sharedStyle}
+              style={inputStyle}
+              onChange={(e) => applyPathStyle(e.target.value as EdgeStyle)}
+            >
+              {sharedStyle === '' && <option value="" disabled>— mixed —</option>}
+              <option value="transparent">Transparent</option>
+              <option value="conveyor">Conveyor</option>
+              <option value="glassTube">Glass tube</option>
+              <option value="trace">Trace</option>
+              {sharedStyle === 'copper' && <option value="copper">Copper (auto — Sensor signal path)</option>}
+            </select>
+          </div>
+          <p style={{ fontSize: 10, color: theme.text3, lineHeight: 1.4, marginBottom: 10 }}>
+            Changes apply to every selected path at once.
+          </p>
+        </>
+      )}
+
+      {sketchesOnly && (
+        <>
+          <div style={sectionTitleStyle}>Convert to path</div>
           <div style={rowStyle}>
             <label style={labelStyle}>Path style</label>
             <select value={batchStyle} style={inputStyle} onChange={(e) => setBatchStyle(e.target.value as EdgeStyle)}>
@@ -831,9 +920,7 @@ function MultiProperties({
           </div>
           <button
             type="button"
-            onClick={() =>
-              sketchesOnly ? onBatchConvertSketches(sketchIds, batchStyle) : onBatchRestyleEdges(edgeIds, batchStyle)
-            }
+            onClick={() => onBatchConvertSketches(sketchIds, batchStyle)}
             style={{
               ...smallButtonStyle,
               width: '100%',
@@ -842,15 +929,11 @@ function MultiProperties({
               marginBottom: 10,
             }}
           >
-            {sketchesOnly
-              ? `Convert ${sketchIds.length} sketch${sketchIds.length === 1 ? '' : 'es'} to path`
-              : `Restyle ${edgeIds.length} path${edgeIds.length === 1 ? '' : 's'}`}
+            {`Convert ${sketchIds.length} sketch${sketchIds.length === 1 ? '' : 'es'} to path`}
           </button>
-          {sketchesOnly && (
-            <p style={{ fontSize: 10, color: theme.text3, lineHeight: 1.4, marginTop: -6, marginBottom: 10 }}>
-              Only sketches with both ends pinned to a port convert — the rest are skipped and reported.
-            </p>
-          )}
+          <p style={{ fontSize: 10, color: theme.text3, lineHeight: 1.4, marginTop: -6, marginBottom: 10 }}>
+            Only sketches with both ends pinned to a port convert — the rest are skipped and reported.
+          </p>
         </>
       )}
 
@@ -1140,7 +1223,7 @@ function ItemTypeSelect({
   onChange: (v: string) => void;
   allowEmpty?: boolean;
 }) {
-  const types = objectRegistry.list();
+  const types = objectRegistry.listWithEconomics();
   const valueIsRegistered = value === '' || types.some((t) => t.id === value);
   return (
     <select value={value} style={inputStyle} onChange={(e) => onChange(e.target.value)}>
@@ -1916,6 +1999,18 @@ function BufferFields({ node, onChange, graph }: { node: NodeDef; onChange: (fie
         />
         Hide digit display
       </label>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Money label</label>
+        <select
+          value={typeof node.config.currencyLabel === 'string' ? node.config.currencyLabel : 'none'}
+          style={inputStyle}
+          onChange={(e) => onChange({ currencyLabel: e.target.value })}
+        >
+          <option value="none">None (numbers only)</option>
+          <option value="peso">₱ Peso</option>
+          <option value="dollar">$ Dollar</option>
+        </select>
+      </div>
     </>
   );
 }
@@ -2436,6 +2531,838 @@ function CounterFields({
  * "no UI control here, it's wiring" treatment CounterFields already
  * gives its Command-driven reset — the status line just reports
  * whether one is actually wired in. */
+/** Account (Economics, 2026-10-24): per-output-port schedules. */
+function AccountScheduleRow({
+  port,
+  schedule,
+  onChange,
+  collapsed,
+  onToggleCollapsed,
+}: {
+  port: number;
+  schedule: { kind?: string; days?: number; day?: number; monthDays?: number[]; amount?: number; amounts?: number[] } | undefined;
+  onChange: (next: Record<string, unknown> | null) => void;
+  /** Collapse (Falcon, 2026-10-26: "a collapse feature per port, it's
+   * confusing"): the row shrinks to one summary line. */
+  collapsed: boolean;
+  onToggleCollapsed: () => void;
+}) {
+  const kind = schedule?.kind === 'monthday' ? 'monthday' : schedule?.kind === 'every' ? 'every' : 'none';
+  // Amount(s) (2026-10-26, "1300,400,500 rotated"): one number or a list
+  // paid in rotation; raw text buffer, committed only when every entry
+  // is a valid non-negative number.
+  const hasAmountList = Array.isArray(schedule?.amounts) && schedule.amounts.length > 1;
+  const [amountText, setAmountText] = useState(
+    hasAmountList ? scheduleAmounts(schedule ?? {}).join(', ') : typeof schedule?.amount === 'number' ? String(schedule.amount) : '',
+  );
+  const amount = typeof schedule?.amount === 'number' ? schedule.amount : 0;
+  const keepAmounts = Array.isArray(schedule?.amounts) ? { amounts: schedule.amounts } : {};
+  // Days-of-month list (2026-10-26, "1,4,7,9 etc"): raw text buffer so a
+  // half-typed "1," or an emptied box can sit on screen without being
+  // written into the schedule; only a fully valid list is committed.
+  const [daysText, setDaysText] = useState(schedule?.kind === 'monthday' ? scheduleMonthDays(schedule).join(', ') : '15');
+  const money = (n: number) => `\u20b1${n.toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
+  const amountsForSummary = schedule ? scheduleAmounts(schedule) : [];
+  const amountSummary = amountsForSummary.map(money).join('\u2192');
+  const summary =
+    kind === 'none'
+      ? 'no schedule'
+      : kind === 'every'
+        ? `${amountSummary} every ${Math.max(1, Math.round(schedule?.days ?? 1))}d`
+        : `${amountSummary} \u00b7 day${scheduleMonthDays(schedule ?? {}).length === 1 ? '' : 's'} ${scheduleMonthDays(schedule ?? {}).join(',')}`;
+  return (
+    <div style={{ borderTop: `1px solid ${theme.border}`, paddingTop: 6, marginTop: 6 }}>
+      <button
+        type="button"
+        onClick={onToggleCollapsed}
+        title={collapsed ? 'Expand this port' : 'Collapse this port'}
+        style={{
+          display: 'flex',
+          alignItems: 'baseline',
+          gap: 6,
+          width: '100%',
+          textAlign: 'left',
+          background: 'none',
+          border: 'none',
+          padding: '2px 0',
+          marginBottom: collapsed ? 0 : 6,
+          cursor: 'pointer',
+          color: theme.text1,
+          font: 'inherit',
+        }}
+      >
+        <span style={{ fontSize: 10, color: theme.text3, width: 10 }}>{collapsed ? '\u25b8' : '\u25be'}</span>
+        <span style={{ fontSize: 12, fontWeight: 700 }}>{compassLabel(port)}</span>
+        <span style={{ fontSize: 11, color: theme.text3, overflowWrap: 'anywhere' }}>{summary}</span>
+      </button>
+      {!collapsed && (
+      <>
+      <div style={rowStyle}>
+        <label style={labelStyle}>{compassLabel(port)} pays</label>
+        <select
+          value={kind}
+          style={inputStyle}
+          onChange={(e) => {
+            const v = e.target.value;
+            if (v === 'none') onChange(null);
+            else if (v === 'every') onChange({ kind: 'every', days: schedule?.days ?? 3, amount, ...keepAmounts });
+            else {
+              const days = schedule ? scheduleMonthDays(schedule) : [15];
+              setDaysText(days.join(', '));
+              onChange({ kind: 'monthday', day: days[0], monthDays: days, amount, ...keepAmounts });
+            }
+          }}
+        >
+          <option value="none">Nothing (no schedule)</option>
+          <option value="every">Every N days</option>
+          <option value="monthday">On day of month</option>
+        </select>
+      </div>
+      {kind === 'every' && (
+        <div style={rowStyle}>
+          <label style={labelStyle}>Every (days)</label>
+          <input
+            type="number"
+            min={1}
+            step={1}
+            value={schedule?.days ?? 3}
+            style={inputStyle}
+            onChange={(e) => {
+              const v = Math.round(Number(e.target.value));
+              if (Number.isFinite(v) && v >= 1) onChange({ ...schedule, kind: 'every', days: v, amount });
+            }}
+          />
+        </div>
+      )}
+      {kind === 'monthday' && (
+        <div style={rowStyle}>
+          <label style={labelStyle}>Day(s) of month (1-30)</label>
+          <input
+            type="text"
+            value={daysText}
+            placeholder="e.g. 1, 4, 7, 9"
+            style={inputStyle}
+            onChange={(e) => {
+              setDaysText(e.target.value);
+              const tokens = e.target.value.split(/[\s,;]+/).filter((t) => t !== '');
+              const nums = tokens.map(Number);
+              if (tokens.length > 0 && nums.every((n) => Number.isInteger(n) && n >= 1 && n <= 30)) {
+                const days = scheduleMonthDays({ monthDays: nums });
+                onChange({ ...schedule, kind: 'monthday', day: days[0], monthDays: days, amount });
+              }
+            }}
+            onBlur={() => setDaysText(scheduleMonthDays(schedule ?? {}).join(', '))}
+          />
+          <p style={{ fontSize: 10, color: theme.text3, lineHeight: 1.4, marginTop: 2 }}>
+            Separate days with commas. The amount below is paid on each day.
+          </p>
+        </div>
+      )}
+      {kind !== 'none' && (
+        <div style={rowStyle}>
+          <label style={labelStyle}>Amount(s) (₱)</label>
+          <input
+            type="text"
+            value={amountText}
+            placeholder="e.g. 500   or   1300, 400, 500"
+            style={inputStyle}
+            onChange={(e) => {
+              setAmountText(e.target.value);
+              const tokens = e.target.value.split(/[\s,;]+/).filter((t) => t !== '');
+              const nums = tokens.map(Number);
+              if (tokens.length > 0 && nums.every((n) => Number.isFinite(n) && n >= 0)) {
+                const rounded = nums.map((n) => Math.round(n * 100) / 100);
+                const { amounts: _old, ...rest } = schedule ?? {};
+                if (rounded.length === 1) onChange({ ...rest, kind, amount: rounded[0] });
+                else onChange({ ...rest, kind, amount: rounded[0], amounts: rounded });
+              }
+            }}
+            onBlur={() => setAmountText(hasAmountList ? scheduleAmounts(schedule ?? {}).join(', ') : String(amount))}
+          />
+          <p style={{ fontSize: 10, color: theme.text3, lineHeight: 1.4, marginTop: 2 }}>
+            One amount, or several separated by commas. Several are paid in rotation, one per payout (1300, 400, 500,
+            then 1300 again...), whatever the days are.
+          </p>
+        </div>
+      )}
+      </>
+      )}
+    </div>
+  );
+}
+
+function PriceFields({
+  node,
+  onChange,
+  objectRegistry,
+}: {
+  node: NodeDef;
+  onChange: (fields: Record<string, unknown>) => void;
+  objectRegistry: ObjectRegistry;
+}) {
+  const inputType = typeof node.config.inputType === 'string' ? node.config.inputType : 'goods';
+  return (
+    <>
+      <p style={{ fontSize: 10, color: theme.text3, marginBottom: 6 }}>
+        Like Transform, but the result is Money: every object arriving here leaves as a money item worth the price below.
+        It is the only node that turns Goods or Services into Money, and it converts everything that passes through.
+      </p>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Converts from</label>
+        <ItemTypeSelect value={inputType} objectRegistry={objectRegistry} onChange={(v) => onChange({ inputType: v })} />
+      </div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Price ₱ (each)</label>
+        <input
+          type="number"
+          min={0}
+          step="0.01"
+          defaultValue={typeof node.config.price === 'number' ? node.config.price : 0}
+          style={inputStyle}
+          onChange={(e) => {
+            const n = Number(e.target.value);
+            if (Number.isFinite(n) && n >= 0) onChange({ price: n });
+          }}
+        />
+      </div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Converts to</label>
+        <input type="text" value="Money" disabled style={inputStyle} />
+      </div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Money label</label>
+        <select
+          value={typeof node.config.currencyLabel === 'string' ? node.config.currencyLabel : 'none'}
+          style={inputStyle}
+          onChange={(e) => onChange({ currencyLabel: e.target.value })}
+        >
+          <option value="none">None (numbers only)</option>
+          <option value="peso">₱ Peso</option>
+          <option value="dollar">$ Dollar</option>
+        </select>
+      </div>
+      <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginBottom: 8 }}>
+        <input
+          type="checkbox"
+          checked={node.config.showTokenValue !== false}
+          onChange={(e) => onChange({ showTokenValue: e.target.checked })}
+        />
+        Show amount on the item
+      </label>
+    </>
+  );
+}
+
+function DeductiveFields({
+  node,
+  onChange,
+  graph,
+}: {
+  node: NodeDef;
+  onChange: (fields: Record<string, unknown>) => void;
+  graph: GraphModel;
+}) {
+  const [amounts, setAmounts] = useState<Record<string, number | undefined>>(
+    (node.config.amounts as Record<string, number | undefined> | undefined) ?? {},
+  );
+  const outputPorts = [
+    ...new Set(
+      graph
+        .outputEdges(node.id)
+        .filter((e) => e.edgeKind !== 'signal')
+        .map((e) => e.sourcePort),
+    ),
+  ].sort((a, b) => a - b);
+  function setAmount(port: number, text: string): void {
+    const next = { ...amounts };
+    const n = Number(text);
+    if (text.trim() === '' || !Number.isFinite(n) || n < 0) delete next[String(port)];
+    else next[String(port)] = n;
+    setAmounts(next);
+    onChange({ amounts: next });
+  }
+  const overflowPorts = outputPorts.filter((p) => typeof amounts[String(p)] !== 'number');
+  return (
+    <>
+      <p style={{ fontSize: 10, color: theme.text3, marginBottom: 8 }}>
+        Each output with an amount gets exactly that (in port order, until the money runs out). Outputs left BLANK are the
+        overflow and share whatever remains. Leftover with no overflow output stays here for the next arrival.
+      </p>
+      {outputPorts.length === 0 && <p style={{ fontSize: 11, color: theme.text3 }}>No output wires yet — wire this up first.</p>}
+      {outputPorts.length > 0 && overflowPorts.length === 0 && (
+        <p style={{ fontSize: 11, color: theme.danger }}>⚠ Every output has an amount — leave one blank for the overflow.</p>
+      )}
+      {outputPorts.map((port) => (
+        <div key={port} style={rowStyle}>
+          <label style={labelStyle}>
+            {compassLabel(port)} amount ₱{typeof amounts[String(port)] !== 'number' ? ' — OVERFLOW' : ''}
+          </label>
+          <input
+            type="number"
+            min={0}
+            step="0.01"
+            placeholder="(blank = overflow)"
+            defaultValue={typeof amounts[String(port)] === 'number' ? amounts[String(port)] : ''}
+            style={inputStyle}
+            onChange={(e) => setAmount(port, e.target.value)}
+          />
+        </div>
+      ))}
+    </>
+  );
+}
+
+function YieldFields({
+  node,
+  onChange,
+  graph,
+  objectRegistry,
+}: {
+  node: NodeDef;
+  onChange: (fields: Record<string, unknown>) => void;
+  graph: GraphModel;
+  objectRegistry: ObjectRegistry;
+}) {
+  const fmt = (n: number): string => String(Math.round(n * 10000) / 10000);
+  const baseRate = typeof node.config.rate === 'number' ? node.config.rate : 0;
+  const baseAnnual = node.config.rateInput === 'monthly' ? annualFromMonthlyPct(baseRate) : baseRate;
+  const [annual, setAnnual] = useState(fmt(baseAnnual));
+  const [monthly, setMonthly] = useState(fmt(monthlyFromAnnualPct(baseAnnual)));
+  const itemType = typeof node.config.itemType === 'string' ? node.config.itemType : 'money';
+  const inflows = graph.inputEdges(node.id).filter((e) => e.edgeKind !== 'signal').length;
+  const hasOutput = graph.outputEdges(node.id).some((e) => e.edgeKind !== 'signal');
+  const withdrawMode =
+    node.config.withdrawMode === 'percent' || node.config.withdrawMode === 'all' ? (node.config.withdrawMode as string) : 'amount';
+
+  return (
+    <>
+      {inflows === 0 ? (
+        <p style={{ fontSize: 11, color: theme.danger }}>⚠ Needs at least one inflow to build capital.</p>
+      ) : (
+        <p style={{ fontSize: 11, color: theme.success }}>✓ {inflows} inflow{inflows > 1 ? 's' : ''} connected.</p>
+      )}
+      <p style={{ fontSize: 11, color: hasOutput ? theme.text2 : theme.accentStrong }}>
+        {hasOutput ? 'Interest is paid out through the output wire.' : 'No output wire — interest compounds into capital.'}
+      </p>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Rate per annum (%)</label>
+        <input
+          type="number"
+          step="any"
+          min={0}
+          value={annual}
+          style={inputStyle}
+          onChange={(e) => {
+            setAnnual(e.target.value);
+            const n = Number(e.target.value);
+            if (e.target.value !== '' && Number.isFinite(n) && n >= 0) {
+              setMonthly(fmt(monthlyFromAnnualPct(n)));
+              onChange({ rateInput: 'annual', rate: n });
+            }
+          }}
+        />
+      </div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Rate per month (%)</label>
+        <input
+          type="number"
+          step="any"
+          min={0}
+          value={monthly}
+          style={inputStyle}
+          onChange={(e) => {
+            setMonthly(e.target.value);
+            const n = Number(e.target.value);
+            if (e.target.value !== '' && Number.isFinite(n) && n >= 0) {
+              setAnnual(fmt(annualFromMonthlyPct(n)));
+              onChange({ rateInput: 'monthly', rate: n });
+            }
+          }}
+        />
+      </div>
+      <div style={sectionTitleStyle}>Withdraw (manual)</div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Mode</label>
+        <select
+          value={withdrawMode}
+          style={inputStyle}
+          onChange={(e) => onChange({ withdrawMode: e.target.value })}
+        >
+          <option value="amount">Amount (₱)</option>
+          <option value="percent">Percentage of capital</option>
+          <option value="all">All</option>
+        </select>
+      </div>
+      {withdrawMode === 'amount' && (
+        <div style={rowStyle}>
+          <label style={labelStyle}>Amount ₱</label>
+          <input
+            type="number"
+            min={0}
+            step="0.01"
+            defaultValue={typeof node.config.withdrawAmount === 'number' ? node.config.withdrawAmount : 1000}
+            style={inputStyle}
+            onChange={(e) => {
+              const n = Number(e.target.value);
+              if (Number.isFinite(n) && n >= 0) onChange({ withdrawAmount: n });
+            }}
+          />
+        </div>
+      )}
+      {withdrawMode === 'percent' && (
+        <div style={rowStyle}>
+          <label style={labelStyle}>Percent of capital (%)</label>
+          <input
+            type="number"
+            min={0}
+            max={100}
+            step="any"
+            defaultValue={typeof node.config.withdrawPercent === 'number' ? node.config.withdrawPercent : 50}
+            style={inputStyle}
+            onChange={(e) => {
+              const n = Number(e.target.value);
+              if (Number.isFinite(n) && n >= 0 && n <= 100) onChange({ withdrawPercent: n });
+            }}
+          />
+        </div>
+      )}
+      <button
+        type="button"
+        disabled={!hasOutput}
+        title={hasOutput ? 'Withdraw once, now' : 'Wire an output first'}
+        onClick={() => onChange({ withdrawSeq: (typeof node.config.withdrawSeq === 'number' ? node.config.withdrawSeq : 0) + 1 })}
+        style={{ ...smallButtonStyle, width: '100%', fontWeight: 700, marginBottom: 8, opacity: hasOutput ? 1 : 0.5 }}
+      >
+        Withdraw now
+      </button>
+      {!hasOutput && <p style={{ fontSize: 10, color: theme.text3 }}>Needs an output wire — withdrawals leave through it.</p>}
+      <div style={rowStyle}>
+        <label style={labelStyle}>Item type</label>
+        <ItemTypeSelect value={itemType} objectRegistry={objectRegistry} onChange={(v) => onChange({ itemType: v })} />
+      </div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Money label</label>
+        <select
+          value={typeof node.config.currencyLabel === 'string' ? node.config.currencyLabel : 'none'}
+          style={inputStyle}
+          onChange={(e) => onChange({ currencyLabel: e.target.value })}
+        >
+          <option value="none">None (numbers only)</option>
+          <option value="peso">₱ Peso</option>
+          <option value="dollar">$ Dollar</option>
+        </select>
+      </div>
+      <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginBottom: 8 }}>
+        <input
+          type="checkbox"
+          checked={node.config.showTokenValue !== false}
+          onChange={(e) => onChange({ showTokenValue: e.target.checked })}
+        />
+        Show amount on the item
+      </label>
+      <p style={{ fontSize: 10, color: theme.text3 }}>
+        Effective rates: the annual and monthly boxes convert both ways (monthly = (1 + annual)^(1/12) − 1). Interest
+        is credited every 30-day month on the capital at that moment, rounded to the centavo.
+      </p>
+    </>
+  );
+}
+
+function AccountFields({
+  node,
+  onChange,
+  graph,
+  objectRegistry,
+}: {
+  node: NodeDef;
+  onChange: (fields: Record<string, unknown>) => void;
+  graph: GraphModel;
+  objectRegistry: ObjectRegistry;
+}) {
+  const [schedules, setSchedules] = useState<Record<string, Record<string, unknown> | undefined>>(
+    (node.config.schedules as Record<string, Record<string, unknown> | undefined> | undefined) ?? {},
+  );
+  const itemType = typeof node.config.itemType === 'string' ? node.config.itemType : 'money';
+  // Overdraft (2026-10-26): raw text buffer for the limit so a half-typed
+  // number can sit on screen; committed only when it's a valid amount.
+  const allowOverdraft = node.config.allowOverdraft === true;
+  // Which output ports are folded down to their summary line (UI only,
+  // not saved).
+  const [collapsedPorts, setCollapsedPorts] = useState<Record<string, boolean>>({});
+
+  const [limitText, setLimitText] = useState(
+    typeof node.config.overdraftLimit === 'number' ? String(node.config.overdraftLimit) : '',
+  );
+  const inflows = graph.inputEdges(node.id).filter((e) => e.edgeKind !== 'signal').length;
+  const outputPorts = [
+    ...new Set(
+      graph
+        .outputEdges(node.id)
+        .filter((e) => e.edgeKind !== 'signal')
+        .map((e) => e.sourcePort),
+    ),
+  ].sort((a, b) => a - b);
+
+  function setSchedule(port: number, next: Record<string, unknown> | null): void {
+    const copy = { ...schedules };
+    if (next === null) delete copy[String(port)];
+    else copy[String(port)] = next;
+    setSchedules(copy);
+    onChange({ schedules: copy });
+  }
+
+  return (
+    <>
+      {inflows === 0 ? (
+        <p style={{ fontSize: 11, color: theme.danger }}>⚠ Needs at least one inflow — wire a Salary or Allocator into it.</p>
+      ) : (
+        <p style={{ fontSize: 11, color: theme.success }}>✓ {inflows} inflow{inflows > 1 ? 's' : ''} connected (starts at ₱0).</p>
+      )}
+      <div style={rowStyle}>
+        <label style={labelStyle}>Item type</label>
+        <ItemTypeSelect value={itemType} objectRegistry={objectRegistry} onChange={(v) => onChange({ itemType: v })} />
+      </div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>When balance is short</label>
+        <select
+          value={node.config.payoutOrder === 'independent' ? 'independent' : 'inOrder'}
+          style={inputStyle}
+          onChange={(e) => onChange({ payoutOrder: e.target.value })}
+        >
+          <option value="inOrder">Pay in order (the first due is paid first)</option>
+          <option value="independent">Pay whichever is affordable</option>
+        </select>
+      </div>
+      <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginBottom: 8 }}>
+        <input
+          type="checkbox"
+          checked={allowOverdraft}
+          onChange={(e) => {
+            if (e.target.checked && typeof node.config.overdraftLimit !== 'number') {
+              setLimitText('1000');
+              onChange({ allowOverdraft: true, overdraftLimit: 1000 });
+            } else {
+              onChange({ allowOverdraft: e.target.checked });
+            }
+          }}
+        />
+        Allow overdraft
+      </label>
+      {allowOverdraft && (
+        <div style={rowStyle}>
+          <label style={labelStyle}>Overdraft limit (₱)</label>
+          <input
+            type="text"
+            inputMode="decimal"
+            value={limitText}
+            style={inputStyle}
+            onChange={(e) => {
+              setLimitText(e.target.value);
+              const v = Number(e.target.value);
+              if (e.target.value.trim() !== '' && Number.isFinite(v) && v >= 0) {
+                onChange({ overdraftLimit: Math.round(v * 100) / 100 });
+              }
+            }}
+            onBlur={() =>
+              setLimitText(typeof node.config.overdraftLimit === 'number' ? String(node.config.overdraftLimit) : '0')
+            }
+          />
+          <p style={{ fontSize: 10, color: theme.text3, lineHeight: 1.4, marginTop: 2 }}>
+            Payouts keep going even when the balance can't cover them, until it sinks to minus this amount. After
+            that they wait. Money coming in pays the overdraft back first.
+          </p>
+        </div>
+      )}
+      <div style={rowStyle}>
+        <label style={labelStyle}>Money label</label>
+        <select
+          value={typeof node.config.currencyLabel === 'string' ? node.config.currencyLabel : 'none'}
+          style={inputStyle}
+          onChange={(e) => onChange({ currencyLabel: e.target.value })}
+        >
+          <option value="none">None (numbers only)</option>
+          <option value="peso">₱ Peso</option>
+          <option value="dollar">$ Dollar</option>
+        </select>
+      </div>
+      <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginBottom: 8 }}>
+        <input
+          type="checkbox"
+          checked={node.config.showTokenValue !== false}
+          onChange={(e) => onChange({ showTokenValue: e.target.checked })}
+        />
+        Show amount on the item
+      </label>
+      <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginBottom: 8 }}>
+        <input
+          type="checkbox"
+          checked={node.config.showObligations === true}
+          onChange={(e) => onChange({ showObligations: e.target.checked })}
+        />
+        Reveal obligations on the canvas
+      </label>
+      <p style={{ fontSize: 10, color: theme.text3, marginBottom: 4 }}>
+        Stores everything that flows in. Each output wire pays out on its own schedule; if the balance is short, the
+        payout waits until it's covered. Months are 30 days, and a day's length is the project-wide "Seconds per day" (View tab → Simulation).
+      </p>
+      {outputPorts.length === 0 && (
+        <p style={{ fontSize: 11, color: theme.text3 }}>No output wires yet — wire one per payout.</p>
+      )}
+      {outputPorts.length > 1 && (
+        <div style={{ display: 'flex', gap: 6, marginBottom: 2 }}>
+          <button
+            type="button"
+            style={smallButtonStyle}
+            onClick={() => setCollapsedPorts(Object.fromEntries(outputPorts.map((p) => [String(p), true])))}
+          >
+            Collapse all
+          </button>
+          <button type="button" style={smallButtonStyle} onClick={() => setCollapsedPorts({})}>
+            Expand all
+          </button>
+        </div>
+      )}
+      {outputPorts.map((port) => (
+        <AccountScheduleRow
+          key={port}
+          port={port}
+          schedule={schedules[String(port)]}
+          onChange={(next) => setSchedule(port, next)}
+          collapsed={collapsedPorts[String(port)] === true}
+          onToggleCollapsed={() => setCollapsedPorts((prev) => ({ ...prev, [String(port)]: !prev[String(port)] }))}
+        />
+      ))}
+    </>
+  );
+}
+
+/** Allocator (Economics, 2026-10-24) — one weight per wired output
+ * port (compass-labeled, same as Distributor's weighted mode). */
+function AllocatorFields({
+  node,
+  onChange,
+  graph,
+}: {
+  node: NodeDef;
+  onChange: (fields: Record<string, unknown>) => void;
+  graph: GraphModel;
+}) {
+  const [weights, setWeights] = useState<Record<string, number>>(
+    (node.config.weights as Record<string, number> | undefined) ?? {},
+  );
+  const outputPorts = [
+    ...new Set(
+      graph
+        .outputEdges(node.id)
+        .filter((e) => e.edgeKind !== 'signal')
+        .map((e) => e.sourcePort),
+    ),
+  ].sort((a, b) => a - b);
+
+  function setWeight(port: number, value: number): void {
+    const next = { ...weights, [String(port)]: value };
+    setWeights(next);
+    onChange({ weights: next });
+  }
+
+  const sum = outputPorts.reduce((a, p) => a + (weights[String(p)] ?? 1), 0);
+
+  return (
+    <>
+      <p style={{ fontSize: 10, color: theme.text3, marginTop: -6, marginBottom: 8 }}>
+        Splits each arriving item's value across the outputs by weight — e.g. 1 / 1 / 1 turns ₱1.00 into 33 / 33 / 33
+        centavos. Leftover centavos are kept here and added to the next value, so nothing is lost. Unset = 1; 0 skips
+        that output.
+      </p>
+      {outputPorts.length === 0 && (
+        <p style={{ fontSize: 11, color: theme.text3 }}>No output wires yet — wire this up first.</p>
+      )}
+      {outputPorts.map((port) => {
+        const w = weights[String(port)] ?? 1;
+        return (
+          <div key={port} style={rowStyle}>
+            <label style={labelStyle}>
+              {compassLabel(port)} weight{sum > 0 ? ` (${Math.round((w / sum) * 1000) / 10}%)` : ''}
+            </label>
+            <input
+              type="number"
+              min={0}
+              step={1}
+              value={w}
+              style={inputStyle}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v)) setWeight(port, Math.max(0, v));
+              }}
+            />
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+/** Salary (Economics, 2026-10-24) — periodic valued-item source. The
+ * amount is typed in pesos and rounded to 2 decimals; the item
+ * itself carries it as integer centavos (core/money.ts). */
+function SalaryFields({
+  node,
+  onChange,
+  objectRegistry,
+}: {
+  node: NodeDef;
+  onChange: (fields: Record<string, unknown>) => void;
+  objectRegistry: ObjectRegistry;
+}) {
+  const preset = typeof node.config.periodPreset === 'string' ? node.config.periodPreset : 'monthly';
+  const customDays = typeof node.config.customDays === 'number' && node.config.customDays > 0 ? node.config.customDays : 30;
+  const amount = typeof node.config.amount === 'number' ? node.config.amount : 1000;
+  const itemType = typeof node.config.itemType === 'string' ? node.config.itemType : 'money';
+  const firstMode = salaryFirstPayday(node.config);
+  const periodLen = salaryPeriodDays(node.config);
+  const payDayInPeriod = salaryPayDayInPeriod(node.config);
+  const [amountText, setAmountText] = useState(String(amount));
+  // Typing buffer so the field can be cleared/retyped without snapping
+  // back to the old value on every keystroke.
+  const effectiveDays = preset === 'custom' ? customDays : periodLen;
+  const [daysText, setDaysText] = useState(String(effectiveDays));
+  useEffect(() => {
+    setDaysText((t) => (t.trim() !== '' && Number(t) === effectiveDays ? t : t.trim() === '' ? t : String(effectiveDays)));
+  }, [node.id, effectiveDays]);
+
+  return (
+    <div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Repeats</label>
+        <select value={preset} style={inputStyle} onChange={(e) => onChange({ periodPreset: e.target.value })}>
+          <option value="weekly">Every week (7 days)</option>
+          <option value="semimonthly">Twice a month (every 15 days)</option>
+          <option value="monthly">Every month (30 days)</option>
+          <option value="custom">Every … days (you choose)</option>
+        </select>
+      </div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Repeat every how many days?{preset !== 'custom' ? ' (type a number to make it custom)' : ''}</label>
+        <input
+          type="text"
+          inputMode="numeric"
+          value={daysText}
+          style={inputStyle}
+          onChange={(e) => {
+            const raw = e.target.value.replace(/[^0-9]/g, '');
+            setDaysText(raw);
+            const v = Number(raw);
+            if (raw !== '' && Number.isFinite(v) && v > 0 && v !== effectiveDays) onChange({ periodPreset: 'custom', customDays: v });
+          }}
+          onBlur={() => setDaysText(String(effectiveDays))}
+        />
+      </div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Amount per payday (₱)</label>
+        <input
+          type="text"
+          inputMode="decimal"
+          value={amountText}
+          style={inputStyle}
+          onChange={(e) => {
+            setAmountText(e.target.value);
+            const v = Number(e.target.value);
+            if (e.target.value.trim() !== '' && Number.isFinite(v) && v >= 0) {
+              onChange({ amount: Math.round(v * 100) / 100 });
+            }
+          }}
+          onBlur={() => setAmountText(String(amount))}
+        />
+      </div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Item type</label>
+        <ItemTypeSelect value={itemType} objectRegistry={objectRegistry} onChange={(v) => onChange({ itemType: v })} />
+      </div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Money label</label>
+        <select
+          value={typeof node.config.currencyLabel === 'string' ? node.config.currencyLabel : 'none'}
+          style={inputStyle}
+          onChange={(e) => onChange({ currencyLabel: e.target.value })}
+        >
+          <option value="none">None (numbers only)</option>
+          <option value="peso">₱ Peso</option>
+          <option value="dollar">$ Dollar</option>
+        </select>
+      </div>
+      <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginBottom: 8 }}>
+        <input
+          type="checkbox"
+          checked={node.config.showTokenValue !== false}
+          onChange={(e) => onChange({ showTokenValue: e.target.checked })}
+        />
+        Show amount on the item
+      </label>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Start on day (calendar day, 1 = first day)</label>
+        <input
+          type="number"
+          min={1}
+          step={1}
+          defaultValue={typeof node.config.startDay === 'number' ? node.config.startDay : 1}
+          style={inputStyle}
+          onChange={(e) => {
+            const n = Math.round(Number(e.target.value));
+            if (Number.isFinite(n) && n >= 1) onChange({ startDay: n });
+          }}
+        />
+      </div>
+      <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginBottom: 8 }}>
+        <input
+          type="checkbox"
+          checked={node.config.showCountdown !== false}
+          onChange={(e) => onChange({ showCountdown: e.target.checked })}
+        />
+        Show countdown badge
+      </label>
+      <div style={rowStyle}>
+        <label style={labelStyle}>First payday</label>
+        <select
+          value={firstMode}
+          style={inputStyle}
+          onChange={(e) => onChange({ firstPayday: e.target.value, firstPaydayNow: e.target.value !== 'later' })}
+        >
+          <option value="now">On the start day</option>
+          <option value="period">In this period (on a set day)</option>
+          <option value="later">After one period</option>
+        </select>
+      </div>
+      {firstMode === 'period' && (
+        <div style={rowStyle}>
+          <label style={labelStyle}>Pay on day … of each period (1–{periodLen})</label>
+          <input
+            type="number"
+            min={1}
+            max={periodLen}
+            step={1}
+            defaultValue={payDayInPeriod}
+            style={inputStyle}
+            onChange={(e) => {
+              const n = Math.round(Number(e.target.value));
+              if (Number.isFinite(n) && n >= 1) onChange({ payDay: n });
+            }}
+          />
+        </div>
+      )}
+      <p style={{ fontSize: 12, color: theme.text1, lineHeight: 1.5, margin: '0 0 6px', fontWeight: 600 }}>
+        {(() => {
+          const days = [1, 2, 3].map((k) => salaryNextPayday(node.config, k === 1 ? 0 : 0) + (k - 1) * periodLen);
+          return `Pays on Day ${days.join(', ')}…  (every ${periodLen} days)`;
+        })()}
+      </p>
+      <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4 }}>
+        Paydays follow the shared calendar (View tab → Simulation → Seconds per day). The label rides on the item, so Allocator shares keep it. Releases one item worth ₱{amount.toFixed(2)} each payday (kept as whole centavos, max 2 decimals). The badge
+        counts days to the next payday. If the path is full, the payday waits instead of being lost.
+      </p>
+    </div>
+  );
+}
+
 function TimeFields({
   node,
   graph,
@@ -2913,15 +3840,18 @@ function AnnotationProperties({
 
   const isText = annotation.kind === 'text';
   const isCustom = annotation.kind === 'custom';
+  const isCalendar = annotation.kind === 'calendar';
   const customEntry = isCustom && annotation.customIconId ? customIconLibrary.get(annotation.customIconId) : undefined;
 
   return (
     <div>
       <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 2 }}>
-        {isText ? 'Text box' : isCustom ? 'Custom icon' : 'Annotation'}
+        {isCalendar ? 'Calendar' : isText ? 'Text box' : isCustom ? 'Custom icon' : 'Annotation'}
       </div>
       <p style={{ fontSize: 12, color: theme.text3, lineHeight: 1.5 }}>
-        {isText
+        {isCalendar
+          ? 'Display-only month calendar (30 days) following the shared simulation day — no ports, no simulation effect.'
+          : isText
           ? 'A free-floating text box — purely explanatory, no simulation meaning.'
           : isCustom
             ? customEntry
@@ -2936,7 +3866,24 @@ function AnnotationProperties({
         </div>
       )}
 
-      {!isText && (
+      {isCalendar && (
+        <div style={{ marginBottom: 10 }}>
+          <label style={labelStyle}>Width</label>
+          <input
+            type="number"
+            min={60}
+            max={600}
+            defaultValue={annotation.iconSize ?? 160}
+            style={inputStyle}
+            onChange={(e) => {
+              const n = Number(e.target.value);
+              if (Number.isFinite(n) && n >= 40) annotationLayer.update(annotationId, { iconSize: n });
+            }}
+          />
+        </div>
+      )}
+
+      {!isText && !isCalendar && (
         <>
           {/* Falcon, 2026-09-09 ("remove the icon property remove the
               other options or icons on the property"): the built-in
@@ -2998,6 +3945,8 @@ function AnnotationProperties({
         </>
       )}
 
+      {!isCalendar && (
+        <>
       <div style={rowStyle}>
         <label style={labelStyle}>{isText ? 'Text' : 'Label'}</label>
         <input
@@ -3098,6 +4047,9 @@ function AnnotationProperties({
           I
         </button>
       </div>
+
+        </>
+      )}
 
       <div style={sectionTitleStyle}>Anchor</div>
       <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4, marginBottom: 6 }}>
@@ -3332,6 +4284,14 @@ function PathShapeField({ edgeId, floorLayout }: { edgeId: string; floorLayout: 
   const [bow, setBow] = useState(initialBow);
   const [bowText, setBowText] = useState(String(initialBow));
   const [pathType, setPathType] = useState<'linear' | 'curve'>(initialBow === 0 ? 'linear' : 'curve');
+  // 2026-09-18 (routing/layers/elevator build prompt, Phase 4): the
+  // manual way to try PCB routing on a real edge ahead of Phase 6's
+  // connect-gesture, which will set this automatically instead of
+  // requiring a properties-panel visit. Same commit-immediately
+  // pattern as bow -- floorLayout.setEdgeRouteKind rebuilds the curve
+  // right away, FluxCanvas picks it up on its next paint same as any
+  // other FloorLayout mutation.
+  const [routeStyle, setRouteStyle] = useState<'bezier' | 'pcb'>(floorLayout.getEdgeRouteKind(edgeId));
 
   function commitBow(nextBow: number): void {
     setBow(nextBow);
@@ -3364,31 +4324,56 @@ function PathShapeField({ edgeId, floorLayout }: { edgeId: string; floorLayout: 
     }
   }
 
+  function handleRouteStyleChange(next: 'bezier' | 'pcb'): void {
+    setRouteStyle(next);
+    floorLayout.setEdgeRouteKind(edgeId, next);
+  }
+
   return (
     <>
       <div style={rowStyle}>
-        <label style={labelStyle}>Path type</label>
+        <label style={labelStyle}>Route style</label>
         <select
-          value={pathType}
+          value={routeStyle}
           style={inputStyle}
-          onChange={(e) => handleTypeChange(e.target.value as 'linear' | 'curve')}
+          onChange={(e) => handleRouteStyleChange(e.target.value as 'bezier' | 'pcb')}
         >
-          <option value="linear">Linear (straight)</option>
-          <option value="curve">Curve</option>
+          <option value="bezier">Bezier curve</option>
+          <option value="pcb">PCB (chamfered)</option>
         </select>
       </div>
-      {pathType === 'curve' && (
-        <div style={rowStyle}>
-          <label style={labelStyle}>Curvature</label>
-          <input
-            type="number"
-            step={0.05}
-            value={bowText}
-            style={inputStyle}
-            onChange={(e) => handleBowTextChange(e.target.value)}
-            onBlur={handleBowBlur}
-          />
-        </div>
+      {routeStyle === 'pcb' ? (
+        <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5 }}>
+          PCB routing uses its own straight, chamfered geometry with breakout stubs and lane separation -- path
+          type and curvature below don't apply while this is selected.
+        </p>
+      ) : (
+        <>
+          <div style={rowStyle}>
+            <label style={labelStyle}>Path type</label>
+            <select
+              value={pathType}
+              style={inputStyle}
+              onChange={(e) => handleTypeChange(e.target.value as 'linear' | 'curve')}
+            >
+              <option value="linear">Linear (straight)</option>
+              <option value="curve">Curve</option>
+            </select>
+          </div>
+          {pathType === 'curve' && (
+            <div style={rowStyle}>
+              <label style={labelStyle}>Curvature</label>
+              <input
+                type="number"
+                step={0.05}
+                value={bowText}
+                style={inputStyle}
+                onChange={(e) => handleBowTextChange(e.target.value)}
+                onBlur={handleBowBlur}
+              />
+            </div>
+          )}
+        </>
       )}
     </>
   );
@@ -3479,6 +4464,7 @@ function EdgeLogicFields({
   const [active, setActive] = useState(edge.active);
   const [speedLocked, setSpeedLocked] = useState(edge.speedLocked ?? false);
   const [respectItemSize, setRespectItemSize] = useState(edge.respectItemSize !== false);
+  const [twoWay, setTwoWay] = useState(edge.twoWay === true);
   const [edgeKind, setEdgeKind] = useState<'item' | 'signal'>(edge.edgeKind === 'signal' ? 'signal' : 'item');
 
   const pathLength = floorLayout.getEdgeCurve(edge.id)?.totalLength ?? 0;
@@ -3613,6 +4599,22 @@ function EdgeLogicFields({
           </div>
           {edge.edgeKind !== 'dock' && (
             <>
+              <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginTop: -4 }}>
+                <input
+                  type="checkbox"
+                  checked={twoWay}
+                  onChange={(e) => {
+                    setTwoWay(e.target.checked);
+                    graph.setEdgeTwoWay(edge.id, e.target.checked);
+                  }}
+                />
+                Two-way path (rejected items return)
+              </label>
+              <div style={{ fontSize: 10, color: theme.text3, marginTop: -6, marginBottom: 10 }}>
+                {twoWay
+                  ? 'If the node at the end refuses an item, it travels back along this path to the parent node, which absorbs it (a Source always does; other nodes can hold it instead, set on the parent node).'
+                  : 'Off: a refused item just waits at the end of the path and is retried.'}
+              </div>
               <label
                 style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginTop: -4 }}
               >

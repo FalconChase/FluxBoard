@@ -435,3 +435,60 @@ describe('SimEngine: source spawn limit', () => {
     expect(engine.getNodeState('src')?.spawnedCount).toBe(23); // 3 + 20 more, unlimited again
   });
 });
+
+describe('two-way path', () => {
+  function build(twoWay: boolean) {
+    const graph = new GraphModel();
+    graph.addNode({ id: 'src', kind: 'source', config: { cooldown: 1, itemType: 'goods', active: true, spawnLimitEnabled: true, spawnLimit: 1 } });
+    graph.addNode({ id: 'acc', kind: 'account', config: {} });
+    graph.addEdge({ id: 'e1', source: 'src', target: 'acc', sourcePort: 0, targetPort: 0, flowRate: 0.5, active: true, twoWay });
+    return graph;
+  }
+  it('a Source always absorbs a returned item, even with onReturn hold', () => {
+    const graph = build(true);
+    graph.getNode('src')!.config.onReturn = 'hold';
+    const engine = new SimEngine(graph);
+    for (let i = 0; i < 30; i++) engine.tick(1);
+    expect(engine.getItemsInFlight()).toHaveLength(0);
+    expect(engine.getNodeState('src')?.returned).toBeUndefined();
+    expect(engine.getNodeState('src')?.absorbedCount).toBe(1);
+  });
+  it('absorbs a returned item by default', () => {
+    const graph = build(true);
+    const engine = new SimEngine(graph);
+    for (let i = 0; i < 30; i++) engine.tick(1);
+    expect(engine.getItemsInFlight()).toHaveLength(0);
+    expect(engine.getNodeState('src')?.returned).toBeUndefined();
+    expect(engine.getNodeState('src')?.absorbedCount).toBe(1);
+  });
+  it('without two-way, the refused item stays parked at the end', () => {
+    const graph = build(false);
+    const engine = new SimEngine(graph);
+    for (let i = 0; i < 30; i++) engine.tick(1);
+    expect(engine.getItemsInFlight()).toHaveLength(1);
+    expect(engine.getItemsInFlight()[0]!.progress).toBe(1);
+  });
+});
+
+import { SimEngine as SimEngineForSnapshot } from '../SimEngine';
+import { GraphModel as GraphForSnapshot } from '../GraphModel';
+
+describe('SimEngine snapshot / reset', () => {
+  it('exports, resets to day 1, and restores state', () => {
+    const g = new GraphForSnapshot();
+    g.addNode({ id: 's', kind: 'source', config: { itemType: 'x', spawnInterval: 1 } } as never);
+    g.addNode({ id: 'a', kind: 'account', config: {} } as never);
+    g.addEdge({ id: 'e', source: 's', target: 'a', sourcePort: 0, flowRate: 0.2, active: true } as never);
+    const e = new SimEngineForSnapshot(g);
+    for (let i = 0; i < 40; i++) e.tick(1);
+    const day = e.getDay();
+    const snap = e.exportState();
+    expect(day).toBeGreaterThan(1);
+    e.resetState();
+    expect(e.getDay()).toBe(1);
+    expect(e.getItemsInFlight().length).toBe(0);
+    e.importState(JSON.parse(JSON.stringify(snap)));
+    expect(e.getDay()).toBe(day);
+    expect(e.getTick()).toBe(snap.tick);
+  });
+});

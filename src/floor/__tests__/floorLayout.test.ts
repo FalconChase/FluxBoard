@@ -359,4 +359,46 @@ describe('FloorLayout', () => {
       expect(slot?.dir).not.toBe(0);
     });
   });
+  // Phase 3 audit (2026-09-18 routing/layers/elevator build prompt):
+  // does nearestFreeAnchor's plain nearest-euclidean-distance pick
+  // actually match approach angle, or could it be fooled into a
+  // free-but-wrong-facing anchor? Proof, not just a spot check: for
+  // any point T outside a circle of radius r centered at the node,
+  // |T - anchorPoint(i)|^2 = |T|^2 - 2r(T . anchorDirection(i)) + r^2
+  // -- minimizing that over i is EXACTLY equivalent to maximizing
+  // T . anchorDirection(i), i.e. picking the anchor whose outward
+  // direction most closely matches the bearing toward T. Nearest-by-
+  // distance and nearest-by-direction are the same computation here,
+  // not two things that happen to usually agree -- so this describe
+  // block exists to pin that down with real cases, not to introduce
+  // new anchor-picking logic (none was needed).
+  describe('nearestFreeAnchor (approach-angle audit)', () => {
+    it('picks the anchor whose direction best matches an off-axis bearing, not just a cardinal one', () => {
+      const layout = new FloorLayout();
+      layout.setNodePosition('a', { x: 0, y: 0 });
+      // Bearing ~60 degrees (screen space, +y down) -- between anchor
+      // 1 (SE, 45 degrees) and anchor 2 (S, 90 degrees), closer to 1.
+      layout.setNodePosition('b', { x: 500, y: 500 * Math.tan(Math.PI / 3) });
+      layout.setEdgeCurve('e1', 'a', 'b', 0);
+      expect(layout.getEdgeAnchors('e1')!.sourceAnchor).toBe(1);
+    });
+
+    it('falls through to the next-closest DIRECTION when the ideal anchor is taken, not an arbitrary free one', () => {
+      const layout = new FloorLayout();
+      layout.setNodePosition('a', { x: 0, y: 0 });
+
+      // Due east neighbor books a's anchor 0 (east) first.
+      layout.setNodePosition('occupier', { x: 1000, y: 0 });
+      layout.setEdgeCurve('e-occupy', 'a', 'occupier', 0);
+      expect(layout.getEdgeAnchors('e-occupy')!.sourceAnchor).toBe(0);
+
+      // A second node just south of due east: anchor 0 is now taken,
+      // so the ideal free pick is anchor 1 (SE, 45 degrees away) over
+      // anchor 7 (NE, on the other side, also 45-ish degrees away but
+      // strictly farther once the bearing tilts south at all).
+      layout.setNodePosition('b', { x: 1000, y: 50 });
+      layout.setEdgeCurve('e1', 'a', 'b', 0);
+      expect(layout.getEdgeAnchors('e1')!.sourceAnchor).toBe(1);
+    });
+  });
 });

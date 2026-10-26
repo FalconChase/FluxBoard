@@ -5,6 +5,7 @@ import { nodeSkinDefaults } from '../skin/nodeSkin';
 import { octagonVertices, traceClosedPath } from '../skin/octagon';
 import { COPPER_IDLE_COLOR, type EdgeStyle } from '../skin/pathSkin';
 import type { SketchStyle } from './FluxCanvas';
+import { VIDEO_FORMATS, type VideoFormat } from './videoExport';
 import { hexWithAlpha } from '../skin/canvasUtil';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_ICON_LABEL, ANNOTATION_ICON_ORDER } from '../skin/annotationIcons';
 import type { AnnotationIconKind } from './annotationLayer';
@@ -69,11 +70,14 @@ export const BASIC_NODE_KINDS: NodeKind[] = [
   'operation',
 ];
 export const COMPOUND_NODE_KINDS: NodeKind[] = ['transform', 'mixer'];
+/** Economics category (Falcon, 2026-10-24): nodes that model money.
+ * Salary first; Allocator/Expense/Savings are planned. */
+export const ECONOMICS_NODE_KINDS: NodeKind[] = ['salary', 'allocator', 'deductive', 'account', 'yield', 'price'];
 /** Full flat list, both categories concatenated -- kept for any future
  * caller that just needs "every node kind" without caring which
  * category it's in (nothing in this file needs that today; the two
  * lists above are what NodesOverflowPanel actually renders). */
-export const NODE_KINDS: NodeKind[] = [...BASIC_NODE_KINDS, ...COMPOUND_NODE_KINDS];
+export const NODE_KINDS: NodeKind[] = [...BASIC_NODE_KINDS, ...COMPOUND_NODE_KINDS, ...ECONOMICS_NODE_KINDS];
 /** Falcon, 2026-09-09 ("only show 4 icons... more or all will be
  * shown on the side panel", extended to Nodes/Paths/Modify "for
  * uniformity"): the 4 most-used node kinds shown in the ribbon row
@@ -124,6 +128,15 @@ interface RibbonProps {
    * function the project-switch/create flow already calls before
    * swapping projects. */
   onSaveNow: () => void;
+  /** Export video (2026-10-24): click to start recording the canvas,
+   * click again to stop and save (MP4, WebM fallback). */
+  videoFormat: VideoFormat;
+  onVideoFormatChange: (f: VideoFormat) => void;
+  showVideoGuide: boolean;
+  onShowVideoGuideChange: (v: boolean) => void;
+  isRecordingVideo: boolean;
+  recordingSeconds: number;
+  onToggleRecording: () => void;
   /** Undo/redo (Falcon, 2026-09-05: "i want to activate the undo and
    * redo features also") — full-project-snapshot history, App.tsx
    * owns the stack; these QAT icons are its only UI (Ctrl+Z/Ctrl+Y
@@ -205,6 +218,10 @@ interface RibbonProps {
   onGridSpacingChange: (spacing: number) => void;
   tickIntervalMs: number;
   onTickIntervalMsChange: (ms: number) => void;
+  secondsPerDay: number;
+  showGrid: boolean;
+  onShowGridChange: (v: boolean) => void;
+  onSecondsPerDayChange: (s: number) => void;
 
   /** Falcon, 2026-09-10 ("toggle off option for path direction"): shows
    * or hides every path's direction arrowhead across the whole canvas.
@@ -283,6 +300,13 @@ interface RibbonProps {
 export function Ribbon({
   projectName,
   onSaveNow,
+  videoFormat,
+  onVideoFormatChange,
+  showVideoGuide,
+  onShowVideoGuideChange,
+  isRecordingVideo,
+  recordingSeconds,
+  onToggleRecording,
   canUndo,
   onUndo,
   canRedo,
@@ -323,6 +347,10 @@ export function Ribbon({
   onGridSpacingChange,
   tickIntervalMs,
   onTickIntervalMsChange,
+  secondsPerDay,
+  showGrid,
+  onShowGridChange,
+  onSecondsPerDayChange,
   showPathDirection,
   onToggleShowPathDirection,
   canvasBackground,
@@ -361,7 +389,22 @@ export function Ribbon({
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 1 }}>
           <QatIconButton title="Save now" onClick={onSaveNow} icon={<SaveIcon />} />
-          <QatIconButton title="Export — coming soon" disabled icon={<ExportIcon />} />
+          <QatIconButton
+            title={isRecordingVideo ? 'Stop recording and save the video' : 'Export video — records the canvas (MP4)'}
+            onClick={onToggleRecording}
+            icon={
+              isRecordingVideo ? (
+                <span style={{ width: 10, height: 10, borderRadius: 2, background: '#dc2626', display: 'block' }} />
+              ) : (
+                <ExportIcon />
+              )
+            }
+          />
+          {isRecordingVideo && (
+            <span style={{ fontSize: 11, fontWeight: 700, color: '#dc2626', marginLeft: 2 }}>
+              ● REC {String(Math.floor(recordingSeconds / 60)).padStart(2, '0')}:{String(recordingSeconds % 60).padStart(2, '0')}
+            </span>
+          )}
           <span style={{ width: 1, height: 16, background: theme.borderSoft, margin: '0 4px' }} />
           <QatIconButton
             title={canUndo ? 'Undo (Ctrl+Z)' : 'Nothing to undo'}
@@ -487,6 +530,35 @@ export function Ribbon({
                 ))}
               </div>
             </RibbonGroup>
+            <RibbonGroup title="Export video">
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                  <span style={{ fontSize: 10, fontWeight: 600, color: theme.text2 }}>Format</span>
+                  <select
+                    value={videoFormat}
+                    disabled={isRecordingVideo}
+                    onChange={(e) => onVideoFormatChange(e.target.value as VideoFormat)}
+                    style={{
+                      fontSize: 12,
+                      padding: '5px 7px',
+                      borderRadius: 5,
+                      border: `1px solid ${theme.borderStrong}`,
+                      color: theme.text1,
+                    }}
+                  >
+                    {(Object.keys(VIDEO_FORMATS) as VideoFormat[]).map((f) => (
+                      <option key={f} value={f}>
+                        {VIDEO_FORMATS[f].label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: theme.text2, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={showVideoGuide} onChange={(e) => onShowVideoGuideChange(e.target.checked)} />
+                  Show frame guide
+                </label>
+              </div>
+            </RibbonGroup>
             <RibbonGroup title="Grid & snap">
               <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end' }}>
                 <RibbonNumberField
@@ -496,6 +568,7 @@ export function Ribbon({
                   step={4}
                   onChange={onGridSpacingChange}
                 />
+                <RibbonToggleButton label="Show grid" active={showGrid} onClick={() => onShowGridChange(!showGrid)} />
                 <RibbonToggleButton label="Snap to grid" hint="F8" active={snapToGrid} onClick={onToggleSnapToGrid} />
               </div>
             </RibbonGroup>
@@ -514,6 +587,13 @@ export function Ribbon({
                 step={10}
                 onChange={onTickIntervalMsChange}
               />
+              <RibbonNumberField
+                label="Seconds per day"
+                value={secondsPerDay}
+                min={0.1}
+                step={0.1}
+                onChange={onSecondsPerDayChange}
+              />
             </RibbonGroup>
           </>
         )}
@@ -525,7 +605,7 @@ export function Ribbon({
               info='Drag an icon onto the canvas to drop a free-floating annotation there (no simulation meaning) — select it afterward to type a label or move it. Click "More" for the full set.'
             >
               <div style={{ display: 'flex', gap: 4 }}>
-                {ANNOTATION_ICON_ORDER.slice(0, 4).map((kind) => (
+                {(['marker', 'warning', 'info', 'arrow'] as const).map((kind) => (
                   <AnnotationSwatchButton key={kind} kind={kind} />
                 ))}
                 <MoreTileButton label="More" title="Show every built-in icon in the left panel" onClick={onShowMoreIcons} />
@@ -891,6 +971,39 @@ export function NodesOverflowPanel({
           onClick={() => onArmKind(armedKind === kind ? null : kind)}
         />
       ))}
+      <div style={overflowSectionLabelStyle}>Economics</div>
+      {ECONOMICS_NODE_KINDS.map((kind) => (
+        <OverflowRowButton
+          key={kind}
+          preview={<NodeIconPreview kind={kind} size={24} />}
+          label={kind}
+          title={`Place a ${kind}`}
+          active={armedKind === kind}
+          onClick={() => onArmKind(armedKind === kind ? null : kind)}
+        />
+      ))}
+      <CalendarAssetRow />
+    </div>
+  );
+}
+
+/** Calendar ASSET (not a node): drag onto the canvas to place a
+ * display-only month grid showing the shared simulation calendar. */
+function CalendarAssetRow() {
+  return (
+    <div
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData('application/x-fluxboard-annotation-calendar', '1');
+        e.dataTransfer.effectAllowed = 'copy';
+      }}
+      title="Drag onto the canvas to place a Calendar (display only)"
+      style={{ ...overflowRowStyle({ active: false, disabled: false, dangerous: false }), cursor: 'grab' }}
+    >
+      <div style={{ width: 24, height: 24, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 16 }}>
+        📅
+      </div>
+      <span style={overflowRowLabelStyle}>calendar</span>
     </div>
   );
 }

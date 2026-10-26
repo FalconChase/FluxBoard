@@ -23,6 +23,8 @@ interface LeftPanelProps {
   onCreateProject: (name: string) => void;
   onRenameProject: (id: string, name: string) => void;
   onDeleteProject: (id: string) => void;
+  onExportProject: () => void;
+  onOpenProjectFile: () => void;
   /** Falcon, 2026-09-09 ("i want the icons to be in the left side
    * pannel never to collapse the ribbon in order to not scroll
    * sideward"): this rail now swaps between the Projects list and the
@@ -103,6 +105,8 @@ export function LeftPanel({
   projects,
   activeProjectId,
   onSwitchProject,
+  onExportProject,
+  onOpenProjectFile,
   onCreateProject,
   onRenameProject,
   onDeleteProject,
@@ -211,6 +215,8 @@ export function LeftPanel({
           onCreate={onCreateProject}
           onRename={onRenameProject}
           onDelete={onDeleteProject}
+          onExport={onExportProject}
+          onOpenFile={onOpenProjectFile}
         />
       )}
     </div>

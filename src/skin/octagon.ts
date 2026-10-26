@@ -56,12 +56,23 @@ export function traceClosedPath(ctx: CanvasRenderingContext2D, verts: Point[]): 
  * Not interactive yet — drag-to-connect wiring lands in Milestone 5.
  * Drawn here only as a subtle visual hint that the socket exists.
  */
-export function octagonPortAnchor(center: Point, radius: number, portIndex: number): Point {
+/** The unit vector pointing OUTWARD from a node's own center at
+ * `portIndex` -- the same angle octagonPortAnchor below places its
+ * point at, just not yet scaled out to the octagon's apothem. Added
+ * 2026-09-18 (routing/layers/elevator build prompt, Phase 4) for the
+ * PCB router's breakout stubs, which need a direction to walk along,
+ * not just the point they start from. */
+export function octagonPortDirection(portIndex: number): Point {
   const angle = (portIndex * Math.PI) / 4;
+  return { x: Math.cos(angle), y: Math.sin(angle) };
+}
+
+export function octagonPortAnchor(center: Point, radius: number, portIndex: number): Point {
   const apothem = radius * Math.cos(VERTEX_ANGLE_OFFSET); // edge-midpoint radius
+  const direction = octagonPortDirection(portIndex);
   return {
-    x: center.x + apothem * Math.cos(angle),
-    y: center.y + apothem * Math.sin(angle),
+    x: center.x + apothem * direction.x,
+    y: center.y + apothem * direction.y,
   };
 }
 
