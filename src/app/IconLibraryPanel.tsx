@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_ICON_LABEL, ANNOTATION_ICON_CATEGORIES, type AnnotationIconKind } from '../skin/annotationIcons';
+import { isAnimatedIcon, setIconAnimContext, resetIconAnimContext } from '../skin/animatedIcons';
 import { theme } from './theme';
 import { overflowRowStyle, overflowRowLabelStyle, overflowBackButtonStyle, overflowSectionLabelStyle } from './overflowRowStyle';
 
@@ -81,23 +82,45 @@ export function IconLibraryPanel({ onBack }: IconLibraryPanelProps) {
 function IconRow({ kind }: { kind: AnnotationIconKind }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
+  const animated = isAnimatedIcon(kind);
+  // Animated icons get a slightly larger thumbnail so the motion reads.
+  const size = animated ? 32 : 24;
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     const dpr = window.devicePixelRatio || 1;
-    const size = 24;
     canvas.width = size * dpr;
     canvas.height = size * dpr;
     canvas.style.width = `${size}px`;
     canvas.style.height = `${size}px`;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, size, size);
-    ctx.fillStyle = ANNOTATION_ICON_COLOR[kind];
-    ctx.strokeStyle = ANNOTATION_ICON_COLOR[kind];
-    annotationIcons[kind](ctx, size / 2, size / 2, size * 0.7);
-  }, [kind]);
+    const paint = (): void => {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, size, size);
+      ctx.fillStyle = ANNOTATION_ICON_COLOR[kind];
+      ctx.strokeStyle = ANNOTATION_ICON_COLOR[kind];
+      annotationIcons[kind](ctx, size / 2, size / 2, size * 0.7);
+    };
+    if (!animated) {
+      paint();
+      return;
+    }
+    // Library thumbnails of animated icons just play (wall clock): this
+    // is a preview of the motion, not tied to any node or simulation.
+    let raf = 0;
+    const start = performance.now();
+    const frame = (now: number): void => {
+      const t = now - start;
+      setIconAnimContext({ timeMs: t, phaseMs: t, clip: 'working' });
+      paint();
+      resetIconAnimContext();
+      raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+    return () => cancelAnimationFrame(raf);
+  }, [kind, animated, size]);
 
   return (
     <button

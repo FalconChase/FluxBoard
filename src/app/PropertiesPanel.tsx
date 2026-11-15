@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { isAnimatedIcon } from '../skin/animatedIcons';
 import { GraphModel } from '../core/GraphModel';
 import type { EdgeDef, NodeDef } from '../core/types';
 import { annualFromMonthlyPct, monthlyFromAnnualPct } from '../core/nodes/yield';
@@ -7,8 +8,9 @@ import { getPortCapacity } from '../core/nodes/portCapacity';
 import { scheduleMonthDays, scheduleAmounts } from '../core/nodes/account';
 import { hasSignalInput, watchedNodeIds, defaultVerbForTargetKind, resolveOperandEdges } from '../core/nodes/index';
 import { compassLabel } from '../skin/octagon';
+import { returnHandling } from '../core/returnHandling';
 import type { FloorLayout } from '../floor/floorLayout';
-import type { SkinConfig } from '../skin/SkinConfig';
+import { NODE_ICON_DEFAULT_SIZE, type SkinConfig } from '../skin/SkinConfig';
 import type { EdgeStyle, ItemOrientationMode } from '../skin/pathSkin';
 import type { ObjectRegistry } from '../skin/ObjectRegistry';
 import type { Selection } from './selection';
@@ -503,17 +505,34 @@ function NodeProperties({
 
       {node.kind === 'source' && <SourceFields node={node} graph={graph} onChange={patch} objectRegistry={objectRegistry} />}
       {node.kind !== 'source' && graph.outputEdges(node.id).some((e) => e.twoWay) && (
-        <div style={rowStyle}>
-          <label style={labelStyle}>Token sent back to this node</label>
-          <select
-            value={node.config.onReturn === 'hold' ? 'hold' : 'absorb'}
-            style={inputStyle}
-            onChange={(e) => patch({ onReturn: e.target.value })}
-          >
-            <option value="absorb">Absorb it (default)</option>
-            <option value="hold">Hold it (red badge)</option>
-          </select>
-        </div>
+        <>
+          <div style={rowStyle}>
+            <label style={labelStyle}>Returned tokens</label>
+            <select
+              value={returnHandling(node)}
+              style={inputStyle}
+              onChange={(e) => patch({ onReturn: e.target.value })}
+            >
+              <option value="absorb">Absorb it</option>
+              <option value="hold">Hold it (red badge)</option>
+              <option value="deposit">Deposit it (treat as a normal arrival)</option>
+            </select>
+          </div>
+          <div style={rowStyle}>
+            <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6 }}>
+              <input
+                type="checkbox"
+                checked={node.config.showWarning !== false}
+                onChange={(e) => patch({ showWarning: e.target.checked })}
+              />
+              Show warning when tokens get stuck
+            </label>
+            <div style={{ fontSize: 11, color: theme.text3 }}>
+              If this node can't take a returned token in, the token is held (never lost), retried every tick, and the node
+              turns red until it clears. The View tab's Node warnings switch hides every warning at once.
+            </div>
+          </div>
+        </>
       )}
       {node.kind === 'distributor' && <DistributorFields node={node} onChange={patch} graph={graph} />}
       {node.kind === 'merger' && (
@@ -539,6 +558,7 @@ function NodeProperties({
       {node.kind === 'deductive' && <DeductiveFields node={node} onChange={patch} graph={graph} />}
       {node.kind === 'price' && <PriceFields node={node} onChange={patch} objectRegistry={objectRegistry} />}
       {node.kind === 'yield' && <YieldFields node={node} onChange={patch} graph={graph} objectRegistry={objectRegistry} />}
+      {node.kind === 'debt' && <DebtFields node={node} onChange={patch} graph={graph} objectRegistry={objectRegistry} />}
       {node.kind === 'account' && <AccountFields node={node} onChange={patch} graph={graph} objectRegistry={objectRegistry} />}
 
       <SingleOutputSidePicker nodeId={nodeId} kind={node.kind} graph={graph} floorLayout={floorLayout} />
@@ -581,8 +601,10 @@ function NodeProperties({
 function NodeIconFields({ nodeId, skinConfig }: { nodeId: string; skinConfig: SkinConfig }) {
   const current = skinConfig.getNodeIcon(nodeId);
   const [icon, setIcon] = useState<AnnotationIconKind | ''>(current?.icon ?? '');
-  const [iconSize, setIconSize] = useState(current?.iconSize ?? 50);
-  const [badge, setBadge] = useState(current?.badge ?? false);
+  const [iconSize, setIconSize] = useState(current?.iconSize ?? NODE_ICON_DEFAULT_SIZE);
+  // Falcon, 2026-11-15: a newly added glyph starts with its badge ON.
+  // An icon that already exists keeps whatever it was saved with.
+  const [badge, setBadge] = useState(current ? (current.badge ?? false) : true);
   const [badgeColor, setBadgeColor] = useState(current?.badgeColor ?? '#ffffff');
   const [label, setLabel] = useState(current?.label ?? '');
   const [fontSize, setFontSize] = useState(current?.fontSize ?? 14);
@@ -590,6 +612,7 @@ function NodeIconFields({ nodeId, skinConfig }: { nodeId: string; skinConfig: Sk
   const [color, setColor] = useState(current?.color ?? '#1f2430');
   const [bold, setBold] = useState(current?.bold ?? false);
   const [italic, setItalic] = useState(current?.italic ?? false);
+  const [animMode, setAnimMode] = useState<'triggered' | 'continuous'>(current?.animMode ?? 'triggered');
 
   return (
     <div style={{ marginBottom: 10 }}>
@@ -618,6 +641,24 @@ function NodeIconFields({ nodeId, skinConfig }: { nodeId: string; skinConfig: Sk
 
       {icon !== '' && (
         <>
+          {isAnimatedIcon(icon) && (
+            <div style={{ marginTop: 8 }}>
+              <label style={labelStyle}>Animation</label>
+              <select
+                value={animMode}
+                style={inputStyle}
+                title="Triggered: moves while the node is working, holds still when idle, shudders when blocked. Always playing: loops regardless of logic."
+                onChange={(e) => {
+                  const next = e.target.value as 'triggered' | 'continuous';
+                  setAnimMode(next);
+                  skinConfig.setNodeIcon(nodeId, { icon, animMode: next });
+                }}
+              >
+                <option value="triggered">Triggered by node activity</option>
+                <option value="continuous">Always playing</option>
+              </select>
+            </div>
+          )}
           <div style={{ marginTop: 8 }}>
             <label style={labelStyle}>Size</label>
             <input
@@ -2963,6 +3004,150 @@ function YieldFields({
       <p style={{ fontSize: 10, color: theme.text3 }}>
         Effective rates: the annual and monthly boxes convert both ways (monthly = (1 + annual)^(1/12) − 1). Interest
         is credited every 30-day month on the capital at that moment, rounded to the centavo.
+      </p>
+    </>
+  );
+}
+
+function DebtFields({
+  node,
+  onChange,
+  graph,
+  objectRegistry,
+}: {
+  node: NodeDef;
+  onChange: (fields: Record<string, unknown>) => void;
+  graph: GraphModel;
+  objectRegistry: ObjectRegistry;
+}) {
+  const fmt = (n: number): string => String(Math.round(n * 10000) / 10000);
+  const baseRate = typeof node.config.rate === 'number' ? node.config.rate : 0;
+  const baseAnnual = node.config.rateInput === 'monthly' ? annualFromMonthlyPct(baseRate) : baseRate;
+  const [annual, setAnnual] = useState(fmt(baseAnnual));
+  const [monthly, setMonthly] = useState(fmt(monthlyFromAnnualPct(baseAnnual)));
+  const itemType = typeof node.config.itemType === 'string' ? node.config.itemType : 'money';
+  const inEdge = graph.inputEdges(node.id).find((e) => e.edgeKind !== 'signal' && e.edgeKind !== 'dock');
+  const hasOutput = graph.outputEdges(node.id).some((e) => e.edgeKind !== 'signal' && e.edgeKind !== 'dock');
+  const hasLane = !!inEdge || hasOutput;
+
+  return (
+    <>
+      {inEdge ? (
+        <p style={{ fontSize: 11, color: theme.success }}>
+          ✓ Wired to the borrower: repayments come in, the loan goes back out along the same path.
+        </p>
+      ) : hasOutput ? (
+        <p style={{ fontSize: 11, color: theme.text2 }}>The loan goes out through the output wire (no repayment wire yet).</p>
+      ) : (
+        <p style={{ fontSize: 11, color: theme.danger }}>⚠ Draw a path from the borrower's account to this node.</p>
+      )}
+      {inEdge && !inEdge.twoWay && (
+        <p style={{ fontSize: 10, color: theme.accentStrong }}>
+          Tip: switch that path to two-way so it draws arrows both ways.
+        </p>
+      )}
+      <div style={sectionTitleStyle}>Loan</div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Amount ₱</label>
+        <input
+          type="number"
+          min={0}
+          step="0.01"
+          defaultValue={typeof node.config.loanAmount === 'number' ? node.config.loanAmount : 10000}
+          style={inputStyle}
+          onChange={(e) => {
+            const n = Number(e.target.value);
+            if (Number.isFinite(n) && n >= 0) onChange({ loanAmount: n });
+          }}
+        />
+      </div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Term (months)</label>
+        <input
+          type="number"
+          min={1}
+          step={1}
+          defaultValue={typeof node.config.termMonths === 'number' ? node.config.termMonths : 12}
+          style={inputStyle}
+          onChange={(e) => {
+            const n = Number(e.target.value);
+            if (Number.isFinite(n) && n >= 1) onChange({ termMonths: Math.round(n) });
+          }}
+        />
+      </div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Rate per annum (%)</label>
+        <input
+          type="number"
+          step="any"
+          min={0}
+          value={annual}
+          style={inputStyle}
+          onChange={(e) => {
+            setAnnual(e.target.value);
+            const n = Number(e.target.value);
+            if (e.target.value !== '' && Number.isFinite(n) && n >= 0) {
+              setMonthly(fmt(monthlyFromAnnualPct(n)));
+              onChange({ rateInput: 'annual', rate: n });
+            }
+          }}
+        />
+      </div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Rate per month (%)</label>
+        <input
+          type="number"
+          step="any"
+          min={0}
+          value={monthly}
+          style={inputStyle}
+          onChange={(e) => {
+            setMonthly(e.target.value);
+            const n = Number(e.target.value);
+            if (e.target.value !== '' && Number.isFinite(n) && n >= 0) {
+              setAnnual(fmt(annualFromMonthlyPct(n)));
+              onChange({ rateInput: 'monthly', rate: n });
+            }
+          }}
+        />
+      </div>
+      <button
+        type="button"
+        disabled={!hasLane}
+        title={hasLane ? 'Lend the amount once, now (only while nothing is owed)' : 'Draw a path first'}
+        onClick={() => onChange({ loanSeq: (typeof node.config.loanSeq === 'number' ? node.config.loanSeq : 0) + 1 })}
+        style={{ ...smallButtonStyle, width: '100%', fontWeight: 700, marginBottom: 8, opacity: hasLane ? 1 : 0.5 }}
+      >
+        Send loan
+      </button>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Item type</label>
+        <ItemTypeSelect value={itemType} objectRegistry={objectRegistry} onChange={(v) => onChange({ itemType: v })} />
+      </div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Money label</label>
+        <select
+          value={typeof node.config.currencyLabel === 'string' ? node.config.currencyLabel : 'none'}
+          style={inputStyle}
+          onChange={(e) => onChange({ currencyLabel: e.target.value })}
+        >
+          <option value="none">None (numbers only)</option>
+          <option value="peso">₱ Peso</option>
+          <option value="dollar">$ Dollar</option>
+        </select>
+      </div>
+      <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginBottom: 8 }}>
+        <input
+          type="checkbox"
+          checked={node.config.showTokenValue !== false}
+          onChange={(e) => onChange({ showTokenValue: e.target.checked })}
+        />
+        Show amount on the item
+      </label>
+      <p style={{ fontSize: 10, color: theme.text3 }}>
+        The badge shows what is still owed (⚠ while behind schedule). Interest is added every 30 days from the loan day
+        and compounds on unpaid interest. Payments go to interest first, then principal; an overpayment clears the debt
+        and the extra comes straight back. One loan at a time: repay it to lend again.
       </p>
     </>
   );

@@ -1,12 +1,12 @@
 import type { NodeDef, NodeKind } from '../core/types';
+import { isAnimatedIcon, setIconAnimContext, resetIconAnimContext, type IconAnimContext } from './animatedIcons';
 import type { RuntimeState } from '../core/NodeRuntimeState';
 import type { Point } from '../floor/bezier';
 import { octagonVertices, traceClosedPath, octagonPortAnchor, OCTAGON_PORT_COUNT } from './octagon';
 import { nodeIcons } from './nodeIcons';
 import { roundRectPath, darkenHex } from './canvasUtil';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_DEFAULT_FONT_FAMILY } from './annotationIcons';
-import type { NodeIconSkin } from './SkinConfig';
-import { NODE_RADIUS } from '../floor/floorLayout';
+import { NODE_ICON_DEFAULT_SIZE, type NodeIconSkin } from './SkinConfig';
 import { formatPeso, currencySymbol } from '../core/money';
 
 /**
@@ -65,6 +65,8 @@ export const nodeSkinDefaults: Record<NodeKind, NodeSkinDefaults> = {
   yield: { fill: '#b45309', stroke: '#78350f', icon: nodeIcons.yield },
   price: { fill: '#7c3aed', stroke: '#4c1d95', icon: nodeIcons.price },
   deductive: { fill: '#0369a1', stroke: '#0c4a6e', icon: nodeIcons.deductive },
+  // Debt (Economics, 2026-10-28) -- red: money owed.
+  debt: { fill: '#b91c1c', stroke: '#7f1d1d', icon: nodeIcons.debt },
 };
 
 /**
@@ -179,6 +181,13 @@ export function getBadgeCount(node: NodeDef, state: RuntimeState): number | stri
     if (node.kind === 'account' && node.config.showObligations === true) return undefined;
     const balance = typeof state.balance === 'number' ? state.balance : 0;
     return formatPeso(balance, currencySymbol(node.config.currencyLabel));
+  }
+  // Debt (2026-10-28): what is still owed (principal + unpaid interest),
+  // with a warning mark while behind on the schedule.
+  if (node.kind === 'debt') {
+    const owed = (typeof state.principal === 'number' ? state.principal : 0) + (typeof state.interest === 'number' ? state.interest : 0);
+    const overdue = (typeof state.dueTotal === 'number' ? state.dueTotal : 0) - (typeof state.paidTotal === 'number' ? state.paidTotal : 0) > 0;
+    return `${overdue ? '\u26A0 ' : ''}${formatPeso(owed, currencySymbol(node.config.currencyLabel))}`;
   }
   if (node.kind === 'operation') {
     const result = typeof state.result === 'number' ? state.result : 0;
@@ -338,6 +347,14 @@ export function drawNode(
    * FluxCanvas decides WHEN this is true; drawNode only knows how to
    * render it. */
   dimmed?: boolean,
+  /** 2026-10-28: stuck-token warning. True when warnings are on (global
+   * switch AND this node's own "Show warning"); drawNode then outlines a
+   * node holding tokens it could not take in (`state.stuckReturned`)
+   * in red, with a count badge. Tokens are held either way. */
+  warn?: boolean,
+  /** 2026-11-15: animation clock + clip for an animated icon override
+   * (animatedIcons.ts). Ignored for ordinary static icons. */
+  anim?: IconAnimContext,
 ): void {
   const skin = nodeSkinDefaults[node.kind];
 
@@ -368,7 +385,7 @@ export function drawNode(
   // there's nothing new to learn. Falls through to the kind default
   // whenever no override is set.
   if (iconOverride) {
-    const iconSize = iconOverride.iconSize ?? NODE_RADIUS;
+    const iconSize = iconOverride.iconSize ?? NODE_ICON_DEFAULT_SIZE;
     const r = iconSize * zoom * 0.5;
     if (iconOverride.badge) {
       const badgeColor = iconOverride.badgeColor ?? '#ffffff';
@@ -382,7 +399,9 @@ export function drawNode(
     }
     ctx.fillStyle = ANNOTATION_ICON_COLOR[iconOverride.icon];
     ctx.strokeStyle = ANNOTATION_ICON_COLOR[iconOverride.icon];
+    if (anim && isAnimatedIcon(iconOverride.icon)) setIconAnimContext(anim);
     annotationIcons[iconOverride.icon](ctx, center.x, center.y, r * 1.6);
+    resetIconAnimContext();
     if (iconOverride.label) {
       const fontSize = Math.max(4, (iconOverride.fontSize ?? 14) * zoom);
       const weight = iconOverride.bold ? '700' : '600';
@@ -420,6 +439,29 @@ export function drawNode(
     const w = Math.max(fontSize + 4 * zoom, ctx.measureText(text).width + 10 * zoom);
     const h = fontSize + 5 * zoom;
     const bx = center.x - radius * 0.68;
+    const by = center.y + radius * 0.68;
+    roundRectPath(ctx, bx - w / 2, by - h / 2, w, h, h / 2);
+    ctx.fillStyle = '#dc2626';
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, bx, by + 0.5 * zoom);
+  }
+
+  // Safety net: tokens this node refused to take in are parked, never lost.
+  const stuck = Array.isArray(state.stuckReturned) ? state.stuckReturned.length : 0;
+  if (warn && stuck > 0) {
+    traceClosedPath(ctx, octagonVertices(center, radius + 2 * zoom));
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = Math.max(2, 3 * zoom);
+    ctx.stroke();
+    const text = `\u26A0${stuck}`;
+    const fontSize = Math.max(8, 10 * zoom);
+    ctx.font = `700 ${fontSize}px system-ui, sans-serif`;
+    const w = Math.max(fontSize + 4 * zoom, ctx.measureText(text).width + 10 * zoom);
+    const h = fontSize + 5 * zoom;
+    const bx = center.x + radius * 0.68;
     const by = center.y + radius * 0.68;
     roundRectPath(ctx, bx - w / 2, by - h / 2, w, h, h / 2);
     ctx.fillStyle = '#dc2626';

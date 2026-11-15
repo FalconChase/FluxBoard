@@ -8,9 +8,19 @@ import type { AnnotationIconKind } from './annotationIcons';
  * (nodeSkin.ts's drawNode), same Size/Badge/Badge-color shape the
  * annotation Icon panel already uses. Skin-owned like everything
  * else in this file -- purely cosmetic, no Logic meaning. */
+/** Falcon, 2026-10-28 ("make 50 by default"): the diameter, in world
+ * units, a node's icon override draws at when it has no `iconSize` of
+ * its own. One shared value so the renderer (nodeSkin.ts) and the
+ * Properties panel's Size field can't drift apart. */
+export const NODE_ICON_DEFAULT_SIZE = 50;
+
 export interface NodeIconSkin {
   icon: AnnotationIconKind;
   iconSize?: number;
+  /** Animated icons only (animatedIcons.ts): 'triggered' plays by the
+   * node's own activity (idle/working/blocked), 'continuous' loops
+   * always, regardless of logic. Unset = triggered. */
+  animMode?: 'triggered' | 'continuous';
   badge?: boolean;
   badgeColor?: string;
   /** Falcon, 2026-09-09 ("add the label feature properties as how

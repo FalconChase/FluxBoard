@@ -9,6 +9,8 @@
  * not a fixed part of the glyph.
  */
 
+import { animatedIconDrawFns, animatedIconColors, animatedIconLabels, type AnimatedIconKey } from './animatedIcons';
+
 export type AnnotationIconDrawFn = (ctx: CanvasRenderingContext2D, cx: number, cy: number, size: number) => void;
 
 /** Marker/pin — a classic map-pin teardrop. */
@@ -690,6 +692,7 @@ const svgLabels = Object.fromEntries(
 
 export const annotationIcons: Record<
   | SvgIconKey
+  | AnimatedIconKey
   | 'marker'
   | 'warning'
   | 'info'
@@ -751,6 +754,7 @@ export const annotationIcons: Record<
   paperLine,
   fruitsOutline,
   ...svgDrawFns,
+  ...animatedIconDrawFns,
 };
 
 /** Falcon, 2026-09-09 ("also want to have it or those icons to
@@ -796,6 +800,7 @@ export const ANNOTATION_ICON_COLOR: Record<keyof typeof annotationIcons, string>
   paperLine: '#71717a',
   fruitsOutline: '#9333ea',
   ...svgColors,
+  ...animatedIconColors,
 };
 
 export const ANNOTATION_ICON_LABEL: Record<keyof typeof annotationIcons, string> = {
@@ -829,6 +834,7 @@ export const ANNOTATION_ICON_LABEL: Record<keyof typeof annotationIcons, string>
   paperLine: 'Paper (line)',
   fruitsOutline: 'Fruits (outline)',
   ...svgLabels,
+  ...animatedIconLabels,
 };
 
 export interface AnnotationIconCategory {
@@ -846,6 +852,9 @@ export const ANNOTATION_ICON_CATEGORIES: AnnotationIconCategory[] = [
   { id: 'places', label: 'Places & Buildings', kinds: ['bank', 'buildings', 'factory', 'house', 'farm'] },
   { id: 'life', label: 'Food, Health & Travel', kinds: ['food', 'travel', 'healthOutline', 'paperLine', 'fruitsOutline'] },
   { id: 'time', label: 'Time & Dates', kinds: ['hourglass', 'alarm', 'calendarIcon'] },
+  { id: 'machines', label: 'Machines (animated)', kinds: ['machineGear', 'machinePress', 'machineConveyor', 'machineFurnace', 'machineSmokestack', 'machineDrill', 'machineRobotArm', 'machineMixer', 'machineTank', 'machinePump', 'machineFan', 'machineCrane'] },
+  { id: 'peopleWork', label: 'People at work (animated)', kinds: ['workerHammer', 'workerShovel', 'workerBarrow', 'workerDesk', 'workerCarrier'] },
+  { id: 'outline', label: 'Outline style (animated)', kinds: ['checklist', 'characterLaptop', 'characterSupport'] },
   { id: 'markers', label: 'Markers & Video helpers', kinds: ['marker', 'warning', 'info', 'arrow', 'star', 'flag', 'check', 'cross', 'lightbulb'] },
 ];
 

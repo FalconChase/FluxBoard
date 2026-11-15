@@ -29,9 +29,11 @@ import { AnnotationLayer, type Annotation, type AnnotationIconKind, isWithinAnno
 import { OverlayClock } from './overlayClock';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_DEFAULT_FONT_FAMILY } from '../skin/annotationIcons';
+import { isAnimatedIcon, setIconAnimContext, resetIconAnimContext } from '../skin/animatedIcons';
+import { NodeIconAnimator } from '../skin/iconAnimator';
 import { CANVAS_THEMES, type CanvasBackground } from './theme';
 import { formatPeso, currencySymbol, pesoToCentavos } from '../core/money';
-import { CAMERA_SCENE_TRANSITION_DURATIONS_MS, type CameraSceneTransitionKind, type CameraSceneTransitionSpeed } from './cameraScenes';
+import { CAMERA_SCENE_TRANSITION_DURATIONS_MS, zoomForViewport, type CameraSceneTransitionKind, type CameraSceneTransitionSpeed } from './cameraScenes';
 
 /** Falcon, 2026-09-05 ("no way to end the continuous lines... so im
  * proposing a path style... 'single path','polypath'"): which gesture
@@ -270,6 +272,14 @@ interface FluxCanvasProps {
    * display preference, same App.tsx-owned pattern as snapToGrid;
    * defaults to true so existing behavior is unchanged. */
   showPathDirection?: boolean;
+  /** 2026-10-28: aspect ratio (w/h) of the export frame, or undefined for
+   * "Match window". When the canvas changes size (e.g. the bottom
+   * timeline opens), the camera zoom is rescaled so the same content stays
+   * framed inside that frame instead of the view silently changing. */
+  frameRatio?: number;
+  /** 2026-10-28: global switch for the red stuck-token warning on nodes
+   * (each node also has its own "Show warning" setting). Default on. */
+  showNodeWarnings?: boolean;
 }
 
 /** Imperative handle (App.tsx's Play/Pause button lives in the bottom
@@ -303,7 +313,7 @@ export interface FluxCanvasHandle {
   getSimState: () => SimSnapshot | null;
   /** Restore a saved simulation; undefined = reset to day 1. */
   setSimState: (state: SimSnapshot | undefined) => void;
-  getCameraSnapshot: () => { x: number; y: number; zoom: number } | null;
+  getCameraSnapshot: () => { x: number; y: number; zoom: number; viewW: number; viewH: number } | null;
   /** The drawing canvas itself (for video export). */
   getCanvas: () => HTMLCanvasElement | null;
   jumpToCamera: (
@@ -311,6 +321,8 @@ export interface FluxCanvasHandle {
     y: number,
     zoom: number,
     transition?: { kind: CameraSceneTransitionKind; speed?: CameraSceneTransitionSpeed },
+    /** Canvas size the scene was saved at; its zoom is rescaled to the current size. */
+    savedView?: { w: number; h: number },
   ) => void;
 }
 
@@ -490,6 +502,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     showGrid = true,
     onCursorWorldPositionChange,
     showPathDirection = true,
+    frameRatio,
+    showNodeWarnings = true,
   },
   ref,
 ) {
@@ -573,6 +587,10 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
   onCursorWorldPositionChangeRef.current = onCursorWorldPositionChange;
   const showPathDirectionRef = useRef(showPathDirection);
   showPathDirectionRef.current = showPathDirection;
+  const frameRatioRef = useRef(frameRatio);
+  frameRatioRef.current = frameRatio;
+  const showNodeWarningsRef = useRef(showNodeWarnings);
+  showNodeWarningsRef.current = showNodeWarnings;
 
   function toggleRunning(): void {
     const driver = driverRef.current;
@@ -590,19 +608,27 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
   // plain-mutation pattern pan()/zoomAt() already use elsewhere in this
   // file. Both are instant (no easing) per Falcon's own pick for this
   // first, smallest slice of the camera feature — see cameraScenes.ts.
-  function getCameraSnapshot(): { x: number; y: number; zoom: number } | null {
+  function getCameraSnapshot(): { x: number; y: number; zoom: number; viewW: number; viewH: number } | null {
     const camera = cameraRef.current;
-    if (!camera) return null;
-    return { x: camera.x, y: camera.y, zoom: camera.zoom };
+    const canvas = canvasRef.current;
+    if (!camera || !canvas) return null;
+    return { x: camera.x, y: camera.y, zoom: camera.zoom, viewW: canvas.clientWidth, viewH: canvas.clientHeight };
   }
   function jumpToCamera(
     x: number,
     y: number,
     zoom: number,
     transition?: { kind: CameraSceneTransitionKind; speed?: CameraSceneTransitionSpeed },
+    savedView?: { w: number; h: number },
   ): void {
     const camera = cameraRef.current;
     if (!camera) return;
+    // A scene saved at a different canvas size (timeline open vs closed)
+    // is rescaled so it frames the same content in the export frame.
+    const canvasEl = canvasRef.current;
+    if (savedView && canvasEl) {
+      zoom = zoomForViewport(zoom, savedView, { w: canvasEl.clientWidth, h: canvasEl.clientHeight }, frameRatioRef.current);
+    }
     if (!transition || transition.kind === 'instant') {
       // Cancels any tween still in flight from a previous smooth jump
       // -- an instant jump always means "there right now", never
@@ -704,6 +730,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     // running, so RUN/HOLD freezes every visual, not just item
     // progress along the path.
     let animElapsedMs = 0;
+    const iconAnimator = new NodeIconAnimator();
 
     function currentViewport(): Viewport {
       return { width: canvas!.clientWidth, height: canvas!.clientHeight };
@@ -862,10 +889,26 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // to click and a resized-down one doesn't claim more canvas
         // than it visually occupies.
         const iconScale = (a.iconSize ?? ANNOTATION_ICON_SIZE) / ANNOTATION_ICON_SIZE;
-        const radiusPx =
-          a.kind === 'text'
-            ? Math.max(ANNOTATION_HIT_RADIUS_PX, (a.label ?? 'Text').length * 3.4 * fontScale)
-            : ANNOTATION_HIT_RADIUS_PX * iconScale;
+        const radiusPx = ANNOTATION_HIT_RADIUS_PX * iconScale;
+        // 2026-10-28 (Falcon: a text box "auto selects" and "moves on its
+        // own" when the cursor is merely near it): a text box used to be
+        // hit-tested as a CIRCLE whose radius grew with the label's length
+        // and ignored zoom, so a long label claimed a huge disc of canvas
+        // around it. It is now the same rectangle the selection outline
+        // draws around the real, zoom-scaled text (measured), plus a few
+        // pixels of slack, and nothing more.
+        if (a.kind === 'text') {
+          const text = a.label ? a.label : 'Text';
+          ctx!.save();
+          ctx!.font = annotationFont(a, camera.zoom);
+          const halfW = ctx!.measureText(text).width / 2 + 7 + 3;
+          ctx!.restore();
+          const halfH = Math.max(11, ((a.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE) * camera.zoom) / 2) + 3;
+          const dx = a.anchorMode === 'screen' ? a.position.x * hitViewport.width - screenLocalPoint.x : (a.position.x - worldPoint.x) * camera.zoom;
+          const dy = a.anchorMode === 'screen' ? a.position.y * hitViewport.height - screenLocalPoint.y : (a.position.y - worldPoint.y) * camera.zoom;
+          if (Math.abs(dx) <= halfW && Math.abs(dy) <= halfH) return a.id;
+          continue;
+        }
         // Falcon, 2026-09-16: a screen-anchored annotation's
         // `position` is a 0..1 viewport fraction, immune to pan/zoom
         // -- hit-test it against screenLocalPoint in un-zoomed screen
@@ -1059,10 +1102,30 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       }
     }
 
+    let lastViewW = 0;
+    let lastViewH = 0;
     function resize(): void {
       const parent = canvas!.parentElement;
       const width = parent ? parent.clientWidth : window.innerWidth;
       const height = parent ? parent.clientHeight : window.innerHeight;
+      // Falcon, 2026-10-28 ("pag nagclick ako ng edit timeline nawawala na
+      // ang exact na view"): the canvas got shorter but the camera zoom
+      // stayed put, so the export frame framed different content. Rescale
+      // the zoom by the frame's size change (an in-flight scene tween too)
+      // so the view looks the same, just smaller/larger.
+      if (lastViewW > 0 && lastViewH > 0 && (lastViewW !== width || lastViewH !== height)) {
+        const factor = zoomForViewport(1, { w: lastViewW, h: lastViewH }, { w: width, h: height }, frameRatioRef.current);
+        if (Number.isFinite(factor) && factor > 0 && Math.abs(factor - 1) > 0.0001) {
+          camera.zoom *= factor;
+          const tween = cameraTweenRef.current;
+          if (tween) {
+            tween.fromZoom *= factor;
+            tween.toZoom *= factor;
+          }
+        }
+      }
+      lastViewW = width;
+      lastViewH = height;
       const dpr = window.devicePixelRatio || 1;
       canvas!.width = Math.max(1, Math.floor(width * dpr));
       canvas!.height = Math.max(1, Math.floor(height * dpr));
@@ -1525,7 +1588,28 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           (typeof state.spawnedCount === 'number' ? state.spawnedCount : 0) >=
             (typeof node.config.spawnLimit === 'number' ? node.config.spawnLimit : 0);
         const isDimmedSource = node.kind === 'source' && (node.config.active === false || spawnLimitReached);
-        drawNode(ctx!, node, state, screen, r, camera.zoom, skinConfig.getNodeIcon(node.id), isDimmedSource);
+        const nodeIconSkin = skinConfig.getNodeIcon(node.id);
+        // Animated icons (animatedIcons.ts): pick the clip from the
+        // node's own activity, or loop always in 'continuous' mode.
+        // Driven by the sim clock so a paused sim freezes the motion.
+        const iconAnim =
+          nodeIconSkin && isAnimatedIcon(nodeIconSkin.icon)
+            ? nodeIconSkin.animMode === 'continuous'
+              ? iconAnimator.continuous(elapsedMs)
+              : iconAnimator.triggered(node.id, state, elapsedMs)
+            : undefined;
+        drawNode(
+          ctx!,
+          node,
+          state,
+          screen,
+          r,
+          camera.zoom,
+          nodeIconSkin,
+          isDimmedSource,
+          showNodeWarningsRef.current && node.config.showWarning !== false,
+          iconAnim,
+        );
         if (skinConfig.getNodeLocked(node.id)) {
           drawNodeLockBadge(ctx!, screen, r, camera.zoom);
         }
@@ -1847,7 +1931,11 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         }
         ctx!.fillStyle = ANNOTATION_ICON_COLOR[icon];
         ctx!.strokeStyle = ANNOTATION_ICON_COLOR[icon];
+        // Free-floating annotations have no node logic behind them, so
+        // animated icons just loop (same sim-driven clock).
+        if (isAnimatedIcon(icon)) setIconAnimContext({ timeMs: elapsedMs, phaseMs: elapsedMs, clip: 'working' });
         annotationIcons[icon](ctx!, screen.x, screen.y, r * 1.6);
+        resetIconAnimContext();
         if (isSelected) {
           ctx!.beginPath();
           ctx!.arc(screen.x, screen.y, r + 4, 0, Math.PI * 2);
