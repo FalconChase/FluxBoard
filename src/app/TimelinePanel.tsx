@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import type { OverlayClock } from './overlayClock';
+import { GUIDE_PEAKS_PER_SEC, type GuideAudio, type GuideClip } from './guideAudio';
 import type { AnnotationLayer } from './annotationLayer';
 import { hasAnnotationTimeframe } from './annotationLayer';
 import { CameraScene, CAMERA_SCENE_TRANSITION_DURATIONS_MS } from './cameraScenes';
@@ -50,7 +51,7 @@ const TRACK_HEIGHT = 40;
  * (same "state lives in the parent, panel is a view over it"
  * convention as timelinePanelOpen) so it survives independent of this
  * component remounting. */
-export const DEFAULT_TIMELINE_PANEL_HEIGHT = RULER_HEIGHT + TRACK_HEIGHT * 2 + 16 + 34;
+export const DEFAULT_TIMELINE_PANEL_HEIGHT = RULER_HEIGHT + TRACK_HEIGHT * 3 + 16 + 34;
 const MIN_TIMELINE_PANEL_HEIGHT = DEFAULT_TIMELINE_PANEL_HEIGHT;
 const MAX_TIMELINE_PANEL_HEIGHT = 480;
 const RESIZE_HANDLE_HEIGHT = 6;
@@ -87,6 +88,9 @@ export function TimelinePanel({
   height,
   onResizeHeight,
   onTogglePlay,
+  guideAudio,
+  onImportGuideAudio,
+  onRelinkGuideClip,
 }: {
   overlayClock: OverlayClock;
   cameraScenes: CameraScene[];
@@ -105,6 +109,11 @@ export function TimelinePanel({
    * BOTH overlayClock and the Animate Scenes chain together -- this
    * component no longer calls overlayClock.toggle() directly. */
   onTogglePlay: () => void;
+  /** Guide audio (2026-10-28): one reference audio line holding any number
+   * of non-overlapping blocks; never exported. */
+  guideAudio: GuideAudio;
+  onImportGuideAudio: () => void;
+  onRelinkGuideClip: (id: string) => void;
 }) {
   // Keeps the playhead/readout live while overlayClock is playing --
   // same "self-contained rAF loop over a plain mutable service
@@ -132,11 +141,15 @@ export function TimelinePanel({
         overlayClock.seekSec(end);
         overlayClock.pause();
       }
+      guideAudio.sync(overlayClock.isPlaying(), overlayClock.getElapsedSec());
       setTick((n) => n + 1);
       raf = requestAnimationFrame(loop);
     }
     raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      cancelAnimationFrame(raf);
+      guideAudio.pausePlayback();
+    };
     // overlayClock is a stable singleton prop (same instance for the
     // component's whole life) -- safe to omit, same reasoning as
     // App.tsx's own singleton-omission effects.
@@ -177,13 +190,15 @@ export function TimelinePanel({
   }, 0);
   const alwaysVisibleCount = annotationLayer.getAll().length - annotationsWithTimeframe.length;
 
-  const viewDurationSec = Math.max(MIN_VIEW_DURATION_SEC, lastSceneEndSec + 5, lastAnnotationBoundSec + 5);
+  const guideClips = guideAudio.getClips();
+  const guideDurationSec = guideAudio.getEndSec();
+  const viewDurationSec = Math.max(MIN_VIEW_DURATION_SEC, lastSceneEndSec + 5, lastAnnotationBoundSec + 5, guideDurationSec + 2);
   const contentWidth = viewDurationSec * PIXELS_PER_SECOND;
 
   // The actual "end of content" (unlike viewDurationSec, no padding/
   // 30s floor) -- what "reaching the last time block" means for the
   // auto-pause above.
-  const contentEndSec = Math.max(lastSceneEndSec, lastAnnotationBoundSec);
+  const contentEndSec = Math.max(lastSceneEndSec, lastAnnotationBoundSec, guideDurationSec);
   useEffect(() => {
     contentEndSecRef.current = contentEndSec;
   }, [contentEndSec]);
@@ -294,6 +309,14 @@ export function TimelinePanel({
         />
         <span style={{ fontSize: 11, color: theme.text3 }}>s</span>
         <div style={{ fontSize: 11, fontWeight: 700, color: theme.text2, marginLeft: 4 }}>Timeline</div>
+        <button
+          type="button"
+          onClick={onImportGuideAudio}
+          title="Add audio file(s) as blocks on the guide audio line (one after another, never overlapping). They play with the timeline but are never part of the exported video."
+          style={guideButtonStyle}
+        >
+          ♪ Add audio
+        </button>
         <div style={{ flex: 1 }} />
         {alwaysVisibleCount > 0 && (
           <span style={{ fontSize: 10, color: theme.text3 }}>
@@ -335,6 +358,18 @@ export function TimelinePanel({
                   </div>
                 );
               })}
+            </div>
+
+            {/* Guide audio line: blocks never overlap; reference only, never exported */}
+            <div style={{ position: 'relative', height: TRACK_HEIGHT, borderBottom: `1px solid ${theme.borderSoft}` }}>
+              {guideClips.map((clip) => (
+                <GuideBlock key={clip.id} clip={clip} guideAudio={guideAudio} onRelink={onRelinkGuideClip} />
+              ))}
+              {guideClips.length === 0 && (
+                <div style={{ position: 'absolute', left: 8, top: 0, bottom: 0, display: 'flex', alignItems: 'center', fontSize: 10, color: theme.text3 }}>
+                  No guide audio. Use “Add audio” above.
+                </div>
+              )}
             </div>
 
             {/* Scenes track */}
@@ -422,11 +457,139 @@ export function TimelinePanel({
             background: theme.bgPanel2,
           }}
         >
+          <div style={trackLabelStyle}>Guide audio</div>
           <div style={trackLabelStyle}>Scenes</div>
           <div style={trackLabelStyle}>Captions</div>
         </div>
       </div>
     </div>
+  );
+}
+
+/** One audio block on the guide audio line. Drag it sideways to move it
+ * (it stays between its neighbours, so blocks never overlap); ✕ removes
+ * it. A block whose file can't be found shows "not found" with Relink.
+ * Position is recomputed from the ORIGINAL start + total drag distance
+ * every frame, same anti-drift convention as every other drag here. */
+function GuideBlock({ clip, guideAudio, onRelink }: { clip: GuideClip; guideAudio: GuideAudio; onRelink: (id: string) => void }) {
+  const missing = clip.status === 'missing';
+  const widthPx = Math.max(24, clip.durationSec * PIXELS_PER_SECOND);
+
+  function handlePointerDown(e: ReactPointerEvent<HTMLDivElement>): void {
+    e.stopPropagation();
+    const originClientX = e.clientX;
+    const originalStart = clip.startSec;
+    function onMove(ev: PointerEvent) {
+      guideAudio.moveClip(clip.id, originalStart + (ev.clientX - originClientX) / PIXELS_PER_SECOND);
+    }
+    function onUp() {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    }
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }
+
+  return (
+    <div
+      onPointerDown={handlePointerDown}
+      title={`${clip.name} — starts at ${Math.round(clip.startSec * 10) / 10}s, ${Math.round(clip.durationSec * 10) / 10}s long. Drag to move.`}
+      style={{
+        position: 'absolute',
+        left: clip.startSec * PIXELS_PER_SECOND,
+        width: widthPx,
+        top: 3,
+        bottom: 3,
+        borderRadius: 5,
+        overflow: 'hidden',
+        background: hexWithAlpha(missing ? theme.danger : theme.accent, 0.12),
+        border: `1px ${missing ? 'dashed' : 'solid'} ${missing ? theme.danger : theme.accent}`,
+        cursor: 'grab',
+        boxSizing: 'border-box',
+      }}
+    >
+      {!missing && <GuideWaveform clip={clip} widthPx={widthPx} />}
+      <div
+        style={{
+          position: 'absolute',
+          left: 4,
+          top: 1,
+          right: 22,
+          fontSize: 9,
+          fontWeight: 600,
+          color: missing ? theme.danger : theme.text1,
+          whiteSpace: 'nowrap',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          pointerEvents: 'none',
+        }}
+      >
+        {missing ? `⚠ ${clip.name} (not found)` : clip.name}
+      </div>
+      {missing && (
+        <button
+          type="button"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={() => onRelink(clip.id)}
+          style={{ ...guideButtonStyle, position: 'absolute', left: 4, bottom: 2, height: 16, fontSize: 9, padding: '0 6px' }}
+        >
+          Relink
+        </button>
+      )}
+      <button
+        type="button"
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={() => guideAudio.removeClip(clip.id)}
+        title="Remove this audio block"
+        style={{
+          position: 'absolute',
+          right: 2,
+          top: 2,
+          width: 16,
+          height: 16,
+          padding: 0,
+          borderRadius: 4,
+          border: `1px solid ${theme.borderSoft}`,
+          background: theme.bgPanel,
+          color: theme.text2,
+          fontSize: 9,
+          cursor: 'pointer',
+          lineHeight: '14px',
+        }}
+      >
+        ✕
+      </button>
+    </div>
+  );
+}
+
+/** Draws one block's waveform (one bucket = 1/GUIDE_PEAKS_PER_SEC seconds).
+ * Redraws only when that block's audio or width changes, not on every
+ * playback frame or when the block merely moves. */
+function GuideWaveform({ clip, widthPx }: { clip: GuideClip; widthPx: number }) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const peaks = clip.peaks;
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const height = canvas.height;
+    ctx.fillStyle = theme.accent;
+    for (let x = 0; x < canvas.width; x++) {
+      const peak = peaks[Math.floor((x / PIXELS_PER_SECOND) * GUIDE_PEAKS_PER_SEC)];
+      if (peak === undefined) continue;
+      const h = Math.max(1, peak * (height - 12));
+      ctx.fillRect(x, (height - h) / 2 + 3, 1, h);
+    }
+  }, [peaks, widthPx]);
+  return (
+    <canvas
+      ref={canvasRef}
+      width={Math.max(1, Math.floor(widthPx))}
+      height={TRACK_HEIGHT - 6}
+      style={{ position: 'absolute', left: 0, top: 0, pointerEvents: 'none' }}
+    />
   );
 }
 
@@ -551,6 +714,18 @@ const secondsInputStyle: CSSProperties = {
   border: `1px solid ${theme.borderSoft}`,
   background: theme.bgPanel,
   color: theme.text1,
+};
+
+const guideButtonStyle: CSSProperties = {
+  height: 22,
+  padding: '0 8px',
+  borderRadius: 5,
+  border: `1px solid ${theme.borderSoft}`,
+  background: theme.bgPanel,
+  color: theme.text1,
+  fontSize: 11,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
 };
 
 const closeButtonStyle: CSSProperties = {

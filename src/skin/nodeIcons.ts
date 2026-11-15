@@ -418,6 +418,24 @@ const yieldIcon: IconDrawFn = (ctx, cx, cy, size) => {
   ctx.stroke();
 };
 
+/** Debt (Economics, 2026-10-28) -- a coin with a downward arrow. */
+const debtIcon: IconDrawFn = (ctx, cx, cy, size) => {
+  const s = size * 0.5;
+  ctx.lineWidth = Math.max(1.5, size * 0.12);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.arc(cx - s * 0.2, cy - s * 0.2, s * 0.62, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(cx + s * 0.55, cy + s * 0.05);
+  ctx.lineTo(cx + s * 0.55, cy + s * 0.85);
+  ctx.moveTo(cx + s * 0.2, cy + s * 0.5);
+  ctx.lineTo(cx + s * 0.55, cy + s * 0.85);
+  ctx.lineTo(cx + s * 0.9, cy + s * 0.5);
+  ctx.stroke();
+};
+
 export const nodeIcons = {
   source,
   sink,
@@ -439,4 +457,5 @@ export const nodeIcons = {
   yield: yieldIcon,
   price: priceIcon,
   deductive: deductiveIcon,
+  debt: debtIcon,
 } as const;

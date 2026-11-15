@@ -2,6 +2,7 @@ import { GraphModel } from './GraphModel';
 import { NodeRuntimeStateStore } from './NodeRuntimeState';
 import { nodeHandlers, type Action, type NodeTickContext } from './nodes/index';
 import type { EdgeDef, EdgeId, Item, NodeDef } from './types';
+import { returnHandling, stuckReturnedOf, type StuckReturnedToken } from './returnHandling';
 
 /**
  * SimEngine — runs ticks over a GraphModel, owns trigger logic, emits
@@ -312,9 +313,49 @@ export class SimEngine {
     return this.edgeHasRoomForItem(edge.id, itemType, itemSizeOf);
   }
 
+  /** Hand a token that travelled back to `parent` to its own arrival
+   * logic (return handling 'deposit'). The handler sees the path as
+   * REVERSED -- the token arrives at the anchor it originally left from.
+   * True when the node took it. */
+  private depositReturned(parent: NodeDef, edge: EdgeDef, item: Item, ctx: NodeTickContext): boolean {
+    const handler = nodeHandlers[parent.kind]?.onItemArrival;
+    if (!handler) return false;
+    const state = this.runtime.get(parent.id) ?? {};
+    const reversed: EdgeDef = { ...edge, source: edge.target, target: edge.source, sourcePort: edge.targetPort, targetPort: edge.sourcePort };
+    const result = handler(item, parent, state, this.graph.outputEdges(parent.id), reversed, () => this.nextItemId(), ctx);
+    if (result.accepted === false) return false;
+    this.runtime.set(parent.id, result.newState);
+    this.events.push({ kind: 'delivered', itemId: item.id, nodeId: parent.id, edgeId: edge.id });
+    this.applyActions(result.actions, parent.id);
+    return true;
+  }
+
+  /** Safety net: every tick, retry tokens parked in `stuckReturned`
+   * (a node that refused a returned deposit). Order is preserved. */
+  private retryStuckReturned(ctx: NodeTickContext): void {
+    for (const node of this.graph.getAllNodes()) {
+      const stuck = stuckReturnedOf(this.runtime.get(node.id));
+      if (stuck.length === 0) continue;
+      const remaining: StuckReturnedToken[] = [];
+      for (const token of stuck) {
+        const edge: EdgeDef = this.graph.getEdge(token.edgeId) ?? {
+          id: token.edgeId, source: '', target: node.id, sourcePort: 0, targetPort: 0, flowRate: 1, active: true,
+        };
+        // Keep order: once one token is still stuck, the rest wait behind it.
+        const took = remaining.length === 0 && this.depositReturned(node, edge, token.item, ctx);
+        if (!took) remaining.push(token);
+      }
+      if (remaining.length !== stuck.length) {
+        this.runtime.set(node.id, { ...(this.runtime.get(node.id) ?? {}), stuckReturned: remaining });
+      }
+    }
+  }
+
   private deliverArrivals(itemSizeOf?: (itemType: string) => number): void {
-    // Two-way edges: items that finished travelling back are absorbed by
-    // their source node (default) or held (config.onReturn === 'hold').
+    const ctx = this.makeTickContext(itemSizeOf);
+    this.retryStuckReturned(ctx);
+    // Two-way edges: items that finished travelling back are handled by
+    // their source node per returnHandling() -- absorb, hold, or deposit.
     for (const [itemId, inFlight] of [...this.items.entries()]) {
       if (!inFlight.returning || inFlight.progress > 0) continue;
       const edge = this.graph.getEdge(inFlight.edgeId);
@@ -325,13 +366,22 @@ export class SimEngine {
         continue;
       }
       const st = this.runtime.get(parent.id) ?? {};
-      if (parent.kind !== 'source' && parent.config.onReturn === 'hold') {
+      const handling = returnHandling(parent);
+      if (handling === 'hold') {
         const held = Array.isArray(st.returned) ? (st.returned as Item[]) : [];
         this.runtime.set(parent.id, { ...st, returned: [...held, inFlight.item] });
         this.items.delete(itemId);
         this.events.push({ kind: 'delivered', itemId, nodeId: parent.id, edgeId: edge.id });
+      } else if (handling === 'deposit') {
+        this.items.delete(itemId);
+        if (!this.depositReturned(parent, edge, inFlight.item, ctx)) {
+          // Refused: park it (never lose money); the node warns until it clears.
+          const cur = this.runtime.get(parent.id) ?? {};
+          const stuck = stuckReturnedOf(cur);
+          this.runtime.set(parent.id, { ...cur, stuckReturned: [...stuck, { item: inFlight.item, edgeId: edge.id }] });
+        }
       } else {
-        // Default -- and always for a Source -- the parent just absorbs
+        // Absorb -- always so for a Source -- the parent just swallows
         // a returned token (nothing piles up).
         const absorbed = typeof st.absorbedCount === 'number' ? st.absorbedCount : 0;
         this.runtime.set(parent.id, { ...st, absorbedCount: absorbed + 1 });
@@ -341,7 +391,6 @@ export class SimEngine {
     }
 
     const arrived = [...this.items.entries()].filter(([, inFlight]) => !inFlight.returning && inFlight.progress >= 1);
-    const ctx = this.makeTickContext(itemSizeOf);
 
     for (const [itemId, inFlight] of arrived) {
       const edge = this.graph.getEdge(inFlight.edgeId);
@@ -544,6 +593,10 @@ export class SimEngine {
       } else if (action.type === 'forward') {
         this.items.set(action.item.id, { item: action.item, edgeId: action.edgeId, progress: 0 });
         this.events.push({ kind: 'forwarded', itemId: action.item.id, nodeId: originNodeId, edgeId: action.edgeId });
+      } else if (action.type === 'sendBack') {
+        // Enters at the TARGET end, already travelling back to the source.
+        this.items.set(action.item.id, { item: action.item, edgeId: action.edgeId, progress: 1, returning: true });
+        this.events.push({ kind: 'spawned', itemId: action.item.id, nodeId: originNodeId, edgeId: action.edgeId });
       } else if (action.type === 'consume') {
         this.events.push({ kind: 'consumed', itemId: action.item.id });
       } else if (action.type === 'signal') {

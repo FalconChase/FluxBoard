@@ -81,6 +81,16 @@ export interface CameraScene {
    * seconds for typing. Always present, same backfill reasoning as
    * transitionKind/transitionSpeed above. */
   delayMs: number;
+  /** Falcon, 2026-10-28 ("pag nagclick ako ng edit timeline nawawala na
+   * ang exact na view"): the canvas pixel size (width/height) the scene
+   * was saved at. Opening the bottom timeline shrinks the canvas, and
+   * the same x/y/zoom then frames different world content; when these
+   * are present, jumping to the scene rescales its zoom to the CURRENT
+   * canvas size (see zoomForViewport) so the framing inside the export
+   * frame looks the same, just smaller or larger. Optional, so scenes
+   * saved before this existed apply exactly as before. */
+  viewW?: number;
+  viewH?: number;
 }
 
 export type CameraSceneTransitionKind = 'instant' | 'smooth';
@@ -96,6 +106,31 @@ export const CAMERA_SCENE_TRANSITION_DURATIONS_MS: Record<CameraSceneTransitionS
   normal: 500,
   fast: 250,
 };
+
+/** The one canvas dimension that decides how big the export frame is on
+ * screen: a fixed-ratio format (Short 9:16, video 16:9) is a centered
+ * crop of the canvas, so its on-screen width is min(width, height *
+ * ratio); with no fixed ratio ("Match window") the whole canvas is the
+ * frame and its height is used. Same crop math as
+ * videoExport.centeredCrop. */
+export function frameRefScale(width: number, height: number, ratio?: number): number {
+  return ratio !== undefined ? Math.min(width, height * ratio) : height;
+}
+
+/** Zoom that frames the same world content inside the export frame
+ * after the canvas changes size from `from` to `to`. Returns the input
+ * zoom unchanged if either size is unusable. */
+export function zoomForViewport(
+  zoom: number,
+  from: { w: number; h: number },
+  to: { w: number; h: number },
+  ratio?: number,
+): number {
+  const a = frameRefScale(from.w, from.h, ratio);
+  const b = frameRefScale(to.w, to.h, ratio);
+  if (!(a > 0) || !(b > 0)) return zoom;
+  return (zoom * b) / a;
+}
 
 export const DEFAULT_CAMERA_SCENE_TRANSITION_KIND: CameraSceneTransitionKind = 'instant';
 export const DEFAULT_CAMERA_SCENE_TRANSITION_SPEED: CameraSceneTransitionSpeed = 'normal';

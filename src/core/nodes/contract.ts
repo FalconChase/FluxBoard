@@ -79,6 +79,10 @@ import type { RuntimeState } from '../NodeRuntimeState';
 export type Action =
   | { type: 'send'; edgeId: string; item: Item }
   | { type: 'forward'; edgeId: string; item: Item }
+  /** Debt-style reverse send (2026-10-28): the item enters the path at its TARGET end already
+   * travelling back toward the edge's SOURCE node (`returning`), so a node can
+   * answer along the same two-way path it was reached by. */
+  | { type: 'sendBack'; edgeId: string; item: Item }
   | { type: 'consume'; item: Item }
   | { type: 'signal'; edgeId: string; value: boolean }
   | { type: 'pulse'; edgeId: string }

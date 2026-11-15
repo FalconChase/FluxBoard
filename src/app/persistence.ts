@@ -8,6 +8,7 @@ import { GroupRegistry, type GroupDef } from '../skin/GroupRegistry';
 import { SketchLayer, type Sketch } from './sketchLayer';
 import { AnnotationLayer, type Annotation } from './annotationLayer';
 import type { CameraScene } from './cameraScenes';
+import type { GuideAudioSaved, GuideClipSaved } from './guideAudio';
 import type { CustomIconDef } from '../skin/customIconLibrary';
 import type { CanvasBackground } from './theme';
 import type { EdgeId, NodeDef, EdgeDef, NodeId } from '../core/types';
@@ -146,6 +147,15 @@ export interface SavedFile {
    * except `settings` gets a return value from populateState and this
    * doesn't even need that, since it's read straight off `saved`. */
   cameraScenes?: CameraScene[];
+  /** Guide audio (2026-10-28, guideAudio.ts) — the reference audio
+   * blocks on the bottom Timeline's single audio line. Only each block's
+   * name, path, start and length are stored (never the audio itself), and
+   * it is never part of video export. Optional, no version bump, same
+   * convention as cameraScenes. */
+  guideClips?: GuideClipSaved[];
+  /** The first version stored one file here; still read (as a block at
+   * 0:00) but no longer written. */
+  guideAudio?: GuideAudioSaved;
 }
 
 /** Reads everything out of the four live stores (they're the single

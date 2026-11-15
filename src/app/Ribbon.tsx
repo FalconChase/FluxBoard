@@ -72,7 +72,7 @@ export const BASIC_NODE_KINDS: NodeKind[] = [
 export const COMPOUND_NODE_KINDS: NodeKind[] = ['transform', 'mixer'];
 /** Economics category (Falcon, 2026-10-24): nodes that model money.
  * Salary first; Allocator/Expense/Savings are planned. */
-export const ECONOMICS_NODE_KINDS: NodeKind[] = ['salary', 'allocator', 'deductive', 'account', 'yield', 'price'];
+export const ECONOMICS_NODE_KINDS: NodeKind[] = ['salary', 'allocator', 'deductive', 'account', 'yield', 'price', 'debt'];
 /** Full flat list, both categories concatenated -- kept for any future
  * caller that just needs "every node kind" without caring which
  * category it's in (nothing in this file needs that today; the two
@@ -229,6 +229,9 @@ interface RibbonProps {
    * snapToGrid; defaults to true (arrows shown, today's behavior). */
   showPathDirection: boolean;
   onToggleShowPathDirection: () => void;
+  /** 2026-10-28: global switch for the red stuck-token node warning. */
+  showNodeWarnings: boolean;
+  onToggleShowNodeWarnings: () => void;
   canvasBackground: CanvasBackground;
   onCanvasBackgroundChange: (bg: CanvasBackground) => void;
   /** Falcon, 2026-09-09 ("import svgs or images for user custom"):
@@ -353,6 +356,8 @@ export function Ribbon({
   onSecondsPerDayChange,
   showPathDirection,
   onToggleShowPathDirection,
+  showNodeWarnings,
+  onToggleShowNodeWarnings,
   canvasBackground,
   onCanvasBackgroundChange,
   customIconLibrary,
@@ -579,20 +584,39 @@ export function Ribbon({
                 onClick={onToggleShowPathDirection}
               />
             </RibbonGroup>
+            <RibbonGroup title="Warnings">
+              <RibbonToggleButton
+                label="Node warnings"
+                active={showNodeWarnings}
+                onClick={onToggleShowNodeWarnings}
+              />
+            </RibbonGroup>
             <RibbonGroup title="Simulation">
               <RibbonNumberField
                 label="Tick interval (ms)"
                 value={tickIntervalMs}
                 min={10}
                 step={10}
-                onChange={onTickIntervalMsChange}
+                onChange={(newTickMs) => {
+                  // Bidirectional with "Real seconds per day": hold the
+                  // real-time day length steady by re-deriving the stored
+                  // logic seconds per day for the new tick interval.
+                  const realSecondsPerDay = (secondsPerDay * tickIntervalMs) / 1000;
+                  onTickIntervalMsChange(newTickMs);
+                  onSecondsPerDayChange((realSecondsPerDay * 1000) / newTickMs);
+                }}
               />
+              {/* Real-time view of the same project setting: the stored
+                * value stays logic seconds per day (saves unchanged);
+                * this field shows/edits it as real seconds per day =
+                * secondsPerDay x tickIntervalMs / 1000, so "1" here means
+                * one calendar day passes every real second. */}
               <RibbonNumberField
-                label="Seconds per day"
-                value={secondsPerDay}
-                min={0.1}
+                label="Real seconds per day"
+                value={Math.round(((secondsPerDay * tickIntervalMs) / 1000) * 1000) / 1000}
+                min={0.05}
                 step={0.1}
-                onChange={onSecondsPerDayChange}
+                onChange={(realSeconds) => onSecondsPerDayChange((realSeconds * 1000) / tickIntervalMs)}
               />
             </RibbonGroup>
           </>

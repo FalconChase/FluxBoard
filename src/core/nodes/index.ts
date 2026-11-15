@@ -20,6 +20,7 @@ import { accountBehavior } from './account';
 import { yieldBehavior } from './yield';
 import { priceBehavior } from './price';
 import { deductiveBehavior } from './deductive';
+import { debtBehavior } from './debt';
 
 export * from './contract';
 export { hasSignalInput } from './gate';
@@ -53,4 +54,5 @@ export const nodeHandlers: Partial<Record<NodeDef['kind'], NodeBehavior>> = {
   yield: yieldBehavior,
   price: priceBehavior,
   deductive: deductiveBehavior,
+  debt: debtBehavior,
 };

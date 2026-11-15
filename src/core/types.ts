@@ -139,7 +139,11 @@ export type NodeKind =
   | 'price'
   /** Deductive (Economics, 2026-10-24): fixed amounts per output,
    * the blank output takes the overflow. See deductive.ts. */
-  | 'deductive';
+  | 'deductive'
+  /** Debt (Economics, 2026-10-28): a loan with interest and terms; one
+   * port, repayments in, the loan and any change back along the same
+   * path. See debt.ts. */
+  | 'debt';
 
 /** Pure topology + static config for one node. No runtime state here. */
 export interface NodeDef {

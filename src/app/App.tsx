@@ -27,6 +27,7 @@ import {
 import { SketchLayer, getSketchReshapePoints, applySketchReshapePoints, type Sketch, type SketchAttachment, type SketchSegment } from './sketchLayer';
 import { AnnotationLayer, type AnnotationIconKind } from './annotationLayer';
 import { OverlayClock } from './overlayClock';
+import { GuideAudio, pickAudioFiles } from './guideAudio';
 import { TimelinePanel, DEFAULT_TIMELINE_PANEL_HEIGHT } from './TimelinePanel';
 import { CustomIconLibrary, type CustomIconDef } from '../skin/customIconLibrary';
 import { ObjectRegistry } from '../skin/ObjectRegistry';
@@ -265,6 +266,10 @@ function defaultConfigFor(kind: NodeKind): Record<string, unknown> {
     // compounds unless an output wire takes it.
     case 'yield':
       return { rateInput: 'annual', rate: 6, itemType: 'money', withdrawMode: 'amount', withdrawAmount: 1000, withdrawPercent: 50 };
+    // Debt (Economics, 2026-10-28): P10,000 at 12% per annum over 12
+    // months until set; nothing is lent until Send loan is pressed.
+    case 'debt':
+      return { rateInput: 'annual', rate: 12, termMonths: 12, loanAmount: 10000, itemType: 'money' };
     default:
       return {};
   }
@@ -521,6 +526,7 @@ export function App() {
   // "stable singleton, mutated directly" convention as the store
   // above, deliberately separate from Camera Scenes/RUN/HOLD.
   const overlayClock = useMemo(() => new OverlayClock(), []);
+  const guideAudio = useMemo(() => new GuideAudio(), []);
   // Falcon, 2026-09-09 ("can i make my own custom icon library...
   // became preloded on the app?"): a SHARED, app-wide store -- unlike
   // every other store here, deliberately not threaded through
@@ -626,10 +632,7 @@ export function App() {
       return;
     }
     setAnimatingSceneId(scene.id);
-    fluxCanvasRef.current?.jumpToCamera(scene.x, scene.y, scene.zoom, {
-      kind: scene.transitionKind,
-      speed: scene.transitionSpeed,
-    });
+    jumpToSceneView(scene);
     const transitionMs = scene.transitionKind === 'smooth' ? CAMERA_SCENE_TRANSITION_DURATIONS_MS[scene.transitionSpeed] : 0;
     sceneAnimationTimeoutRef.current = window.setTimeout(() => {
       playSceneAtIndex(index + 1, generation);
@@ -661,6 +664,36 @@ export function App() {
    * starts/stops if it isn't already in that state, so this stays a
    * no-op on whichever one the Ribbon's own Animate Scenes button (or
    * a previous call to this same handler) already started/stopped. */
+  /** Guide audio (2026-10-28): pick one or more audio files and add each as
+   * a block on the Timeline's audio line (placed one after another, in
+   * file-name order). Reference only; never part of the exported video. */
+  async function handleImportGuideAudio(): Promise<void> {
+    let failed = 0;
+    try {
+      const picked = await pickAudioFiles(true);
+      for (const p of picked) {
+        try {
+          await guideAudio.addClip(p.name, p.bytes, p.path);
+        } catch {
+          failed++;
+        }
+      }
+    } catch {
+      failed++;
+    }
+    if (failed > 0) flashMessage(failed === 1 ? 'Could not read that audio file' : `Could not read ${failed} audio files`);
+  }
+
+  /** Points a "not found" audio block at a file the user picks. */
+  async function handleRelinkGuideClip(id: string): Promise<void> {
+    try {
+      const [p] = await pickAudioFiles(false);
+      if (p) await guideAudio.relinkClip(id, p.name, p.bytes, p.path);
+    } catch {
+      flashMessage('Could not read that audio file');
+    }
+  }
+
   function handleToggleTimelinePlayback(): void {
     const willPlay = !overlayClock.isPlaying();
     overlayClock.toggle();
@@ -679,6 +712,7 @@ export function App() {
   // tab display preference, same on/off shape as snapToGrid above.
   // Defaults to true so existing behavior (arrows shown) is unchanged.
   const [showPathDirection, setShowPathDirection] = useState(false);
+  const [showNodeWarnings, setShowNodeWarnings] = useState(true);
   const nextIdRef = useRef(1);
 
   // UI chrome: which ribbon tab is showing, the PATHS group's armed
@@ -965,6 +999,7 @@ export function App() {
       setShowGrid(settings.showGrid ?? true);
         fluxCanvasRef.current?.setSimState(activeData.simState);
         setCameraScenes(normalizeCameraScenes(activeData.cameraScenes));
+        void guideAudio.restore(activeData.guideClips, activeData.guideAudio);
         setSelectedCameraSceneId(null);
         stopSceneAnimation();
         overlayClock.reset();
@@ -1039,7 +1074,7 @@ export function App() {
       // above, so it rides the autosave but (see captureContentSnapshot
       // below) deliberately stays OUT of the undo/redo content
       // fingerprint, same treatment `settings` itself already gets.
-      void saveProjectFile(activeProjectIdRef.current, { ...saved, cameraScenes: cameraScenesRef.current, simState: fluxCanvasRef.current?.getSimState() ?? undefined });
+      void saveProjectFile(activeProjectIdRef.current, { ...saved, cameraScenes: cameraScenesRef.current, guideClips: guideAudio.getSaveInfo(), simState: fluxCanvasRef.current?.getSimState() ?? undefined });
     }
 
     const intervalId = window.setInterval(doSave, 3000);
@@ -1241,7 +1276,7 @@ export function App() {
           showGrid: showGridRef.current,
     };
     const saved = serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings);
-    return saveProjectFile(activeProjectIdRef.current, { ...saved, cameraScenes: cameraScenesRef.current, simState: fluxCanvasRef.current?.getSimState() ?? undefined });
+    return saveProjectFile(activeProjectIdRef.current, { ...saved, cameraScenes: cameraScenesRef.current, guideClips: guideAudio.getSaveInfo(), simState: fluxCanvasRef.current?.getSimState() ?? undefined });
   }
 
   /** Save icon: writes now and tells the user whether it really worked. */
@@ -1367,6 +1402,7 @@ export function App() {
       setShowGrid(settings.showGrid ?? true);
       fluxCanvasRef.current?.setSimState(data.simState);
       setCameraScenes(normalizeCameraScenes(data.cameraScenes));
+      void guideAudio.restore(data.guideClips, data.guideAudio);
       setSelectedCameraSceneId(null);
       stopSceneAnimation();
       overlayClock.reset();
@@ -1401,7 +1437,7 @@ export function App() {
       showGrid: showGridRef.current,
     };
     const saved = serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings);
-    const path = await exportProjectToFile(meta.name, { ...saved, cameraScenes: cameraScenesRef.current, simState: fluxCanvasRef.current?.getSimState() ?? undefined });
+    const path = await exportProjectToFile(meta.name, { ...saved, cameraScenes: cameraScenesRef.current, guideClips: guideAudio.getSaveInfo(), simState: fluxCanvasRef.current?.getSimState() ?? undefined });
     flashMessage(path ? `Saved ${path}` : 'Save as .fbd cancelled');
   }
 
@@ -1448,6 +1484,7 @@ export function App() {
       setShowGrid(settings.showGrid ?? false);
     fluxCanvasRef.current?.setSimState(undefined);
     setCameraScenes([]);
+    guideAudio.clear();
     setSelectedCameraSceneId(null);
     overlayClock.reset();
     nextIdRef.current = 1;
@@ -2464,6 +2501,20 @@ export function App() {
    * file) — there's nothing sensible to save without a live camera to
    * read. New scenes default to an instant transition — the smooth
    * option (second pass, below) is opt-in per scene. */
+  /** Jumps the camera to a scene. If the scene remembers the canvas size it
+   * was saved at (viewW/viewH), FluxCanvas rescales its zoom to the current
+   * canvas size so the timeline being open or closed doesn't change what the
+   * export frame shows. */
+  function jumpToSceneView(scene: CameraScene): void {
+    fluxCanvasRef.current?.jumpToCamera(
+      scene.x,
+      scene.y,
+      scene.zoom,
+      { kind: scene.transitionKind, speed: scene.transitionSpeed },
+      scene.viewW !== undefined && scene.viewH !== undefined ? { w: scene.viewW, h: scene.viewH } : undefined,
+    );
+  }
+
   function handleSaveCameraScene(name: string): void {
     const snapshot = fluxCanvasRef.current?.getCameraSnapshot();
     if (!snapshot) return;
@@ -2496,7 +2547,7 @@ export function App() {
     stopSceneAnimation();
     setSelection(null);
     setSelectedCameraSceneId(id);
-    fluxCanvasRef.current?.jumpToCamera(scene.x, scene.y, scene.zoom, { kind: scene.transitionKind, speed: scene.transitionSpeed });
+    jumpToSceneView(scene);
   }
 
   /** Re-jumps to an already-selected scene without touching selection
@@ -2505,7 +2556,7 @@ export function App() {
   function handleJumpToCameraScene(id: string): void {
     const scene = cameraScenes.find((s) => s.id === id);
     if (!scene) return;
-    fluxCanvasRef.current?.jumpToCamera(scene.x, scene.y, scene.zoom, { kind: scene.transitionKind, speed: scene.transitionSpeed });
+    jumpToSceneView(scene);
   }
 
   function handleRenameCameraScene(id: string, name: string): void {
@@ -3080,6 +3131,8 @@ export function App() {
         onSecondsPerDayChange={setSecondsPerDay}
         showPathDirection={showPathDirection}
         onToggleShowPathDirection={() => setShowPathDirection((v) => !v)}
+        showNodeWarnings={showNodeWarnings}
+        onToggleShowNodeWarnings={() => setShowNodeWarnings((v) => !v)}
         onTickIntervalMsChange={setTickIntervalMs}
         canvasBackground={canvasBackground}
         onCanvasBackgroundChange={setCanvasBackground}
@@ -3187,6 +3240,8 @@ export function App() {
             canvasBackground={canvasBackground}
             onCursorWorldPositionChange={setCursorWorldPosition}
             showPathDirection={showPathDirection}
+            frameRatio={videoFormatRatio(videoFormat)}
+            showNodeWarnings={showNodeWarnings}
           />
         </div>
         <PropertiesPanel
@@ -3228,6 +3283,9 @@ export function App() {
           height={timelinePanelHeight}
           onResizeHeight={setTimelinePanelHeight}
           onTogglePlay={handleToggleTimelinePlayback}
+          guideAudio={guideAudio}
+          onImportGuideAudio={handleImportGuideAudio}
+          onRelinkGuideClip={handleRelinkGuideClip}
         />
       )}
       {saveToast && (
