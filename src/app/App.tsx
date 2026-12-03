@@ -3,6 +3,7 @@ import { FloorLayout, NODE_RADIUS } from '../floor/floorLayout';
 import { ConfirmDialog } from './ConfirmDialog';
 import { FluxCanvas, type FluxCanvasHandle, type SketchStyle } from './FluxCanvas';
 import { advancePlayback, sceneIndexAt } from './scenePlayback';
+import { createAutosave } from './autosave';
 import { createCommitScheduler } from './commitScheduler';
 import { CursorStore } from './cursorStore';
 import { startCanvasRecording, warmUpEncoder, saveRecording, videoFormatRatio, type CanvasRecording, type VideoFormat } from './videoExport';
@@ -508,6 +509,7 @@ function advanceNextIdPast(ref: { current: number }, ids: string[]): void {
 const UNDO_HISTORY_LIMIT = 100;
 /** Quiet time after an edit-ending input before the undo check runs. */
 const UNDO_QUIET_MS = 400;
+const AUTOSAVE_POLL_MS = 1000;
 
 export function App() {
   const graph = useMemo(() => buildDemoGraph(), []);
@@ -882,6 +884,19 @@ export function App() {
   const undoRestoringRef = useRef(false);
   const commitUndoRef = useRef<() => void>(() => {});
   const undoScheduler = useMemo(() => createCommitScheduler(() => commitUndoRef.current(), UNDO_QUIET_MS), []);
+  const writeProjectRef = useRef<() => Promise<boolean>>(async () => false);
+  const autosaveBusyRef = useRef<() => boolean>(() => false);
+  const isRunningRef = useRef(isRunning);
+  isRunningRef.current = isRunning;
+  const autosave = useMemo(
+    () =>
+      createAutosave({
+        save: () => writeProjectRef.current(),
+        isBusy: () => autosaveBusyRef.current(),
+        isSimRunning: () => isRunningRef.current,
+      }),
+    [],
+  );
 
   // Multiple named projects (Falcon, 2026-09-03: "the file tab...
   // create new projects, manages, and contains the existing/saved
@@ -1069,55 +1084,47 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Autosave: a periodic tick plus every "the person might be about
-  // to lose this" moment (tab/window hidden — covers minimizing, the
-  // case Falcon reported — and the page actually closing). Settings
-  // are read through the refs above so this effect never needs
-  // gridSpacing/tickIntervalMs/canvasBackground in its deps and the
-  // interval never has to be torn down and restarted when they
-  // change. Targets whichever project is CURRENTLY active via
-  // activeProjectIdRef, same reason — switching projects doesn't need
-  // to restart this effect either. Skips silently until the mount
-  // effect above has resolved an active project (a few ticks at
-  // most).
+  // Autosave: only when something is unsaved, shortly after the change, in
+  // idle time, and never during recording, playback or a drag (autosave.ts
+  // decides when). Hiding or closing the window still saves right away.
+  // Board edits are reported by the undo check above; everything else that
+  // goes into the project file is watched here.
   useEffect(() => {
-    function doSave(): void {
+    if (activeProjectIdRef.current) autosave.markDirty();
+  }, [autosave, cameraScenes, gridSpacing, tickIntervalMs, canvasBackground, secondsPerDay, showGrid, isRunning]);
+
+  useEffect(() => {
+    let guideVersion = guideAudio.getVersion();
+    const intervalId = window.setInterval(() => {
       if (!activeProjectIdRef.current) return;
-      const settings: CanvasSettings = {
-        gridSpacing: gridSpacingRef.current,
-        tickIntervalMs: tickIntervalMsRef.current,
-        canvasBackground: canvasBackgroundRef.current,
-          secondsPerDay: secondsPerDayRef.current,
-          showGrid: showGridRef.current,
-      };
-      const saved = serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings);
-      // Camera Scenes (2026-09-15) — view state, same as `settings`
-      // above, so it rides the autosave but (see captureContentSnapshot
-      // below) deliberately stays OUT of the undo/redo content
-      // fingerprint, same treatment `settings` itself already gets.
-      void saveProjectFile(activeProjectIdRef.current, { ...saved, cameraScenes: cameraScenesRef.current, guideClips: guideAudio.getSaveInfo(), simState: fluxCanvasRef.current?.getSimState() ?? undefined });
+      if (guideAudio.getVersion() !== guideVersion) {
+        guideVersion = guideAudio.getVersion();
+        autosave.markDirty();
+      }
+      autosave.poll();
+    }, AUTOSAVE_POLL_MS);
+
+    function saveBeforeLeaving(): void {
+      if (activeProjectIdRef.current) void autosave.saveNow();
     }
-
-    const intervalId = window.setInterval(doSave, 3000);
-
     function onVisibilityChange(): void {
-      if (document.visibilityState === 'hidden') doSave();
+      if (document.visibilityState === 'hidden') saveBeforeLeaving();
     }
     document.addEventListener('visibilitychange', onVisibilityChange);
-    window.addEventListener('pagehide', doSave);
+    window.addEventListener('pagehide', saveBeforeLeaving);
 
     return () => {
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', onVisibilityChange);
-      window.removeEventListener('pagehide', doSave);
+      window.removeEventListener('pagehide', saveBeforeLeaving);
+      autosave.dispose();
     };
-    // graph/floorLayout/skinConfig/sketchLayer are stable singletons —
-    // safe to omit, same reasoning as the load effect just above.
+    // guideAudio is a stable singleton — safe to omit.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [autosave]);
 
 
-  /** Same shape flushActiveProjectSave/doSave already build — one
+  /** Same shape writeActiveProject builds — one
    * full snapshot of the 5 live stores plus today's settings. */
   function captureContentSnapshot(): SavedFile {
     // So a snapshot never differs from the next one only because the
@@ -1174,6 +1181,7 @@ export function App() {
     setCanUndo(undoIndexRef.current > 0);
     setCanRedo(undoIndexRef.current < undoHistoryRef.current.length - 1);
     undoRestoringRef.current = false;
+    autosave.markDirty();
   }
 
   function handleUndo(): void {
@@ -1201,6 +1209,7 @@ export function App() {
     undoIndexRef.current = undoHistoryRef.current.length - 1;
     setCanUndo(undoIndexRef.current > 0);
     setCanRedo(false);
+    autosave.markDirty();
   }
   commitUndoRef.current = commitUndoIfChanged;
 
@@ -1286,12 +1295,8 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /** Writes the CURRENTLY active project's data immediately (not
-   * waiting for the next autosave tick) — called right before
-   * switching/creating a project so nothing typed in the last few
-   * seconds is lost to the interval's own timing. No-op if no project
-   * is active yet (mount effect above hasn't resolved). */
-  async function flushActiveProjectSave(): Promise<boolean> {
+  /** One full write of the active project; autosave.ts decides when. */
+  async function writeActiveProject(): Promise<boolean> {
     if (!activeProjectIdRef.current) return false;
     const settings: CanvasSettings = {
       gridSpacing: gridSpacingRef.current,
@@ -1302,6 +1307,14 @@ export function App() {
     };
     const saved = serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings);
     return saveProjectFile(activeProjectIdRef.current, { ...saved, cameraScenes: cameraScenesRef.current, guideClips: guideAudio.getSaveInfo(), simState: fluxCanvasRef.current?.getSimState() ?? undefined });
+  }
+  writeProjectRef.current = writeActiveProject;
+
+  /** Writes the CURRENTLY active project's data immediately — called by
+   * the Save button and right before switching/creating a project. No-op
+   * if no project is active yet (mount effect above hasn't resolved). */
+  function flushActiveProjectSave(): Promise<boolean> {
+    return activeProjectIdRef.current ? autosave.saveNow() : Promise.resolve(false);
   }
 
   /** Save icon: writes now and tells the user whether it really worked. */
@@ -1346,6 +1359,13 @@ export function App() {
   const recordingBusyRef = useRef(false);
   /** Set when Record from Start had to release a held simulation. */
   const holdAfterRecordingRef = useRef(false);
+  // Saving can drop a frame, so autosave waits for all of these to pass.
+  autosaveBusyRef.current = () =>
+    recordingRef.current !== null ||
+    recordingBusyRef.current ||
+    playbackRef.current !== null ||
+    undoScheduler.isHeld() ||
+    (overlayClock.isPlaying() && timelineContentEndSec(cameraScenesRef.current, annotationLayer.getAll(), guideAudio.getEndSec()) > 0);
   const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()));
 
   /** Switches the canvas to record mode and waits for it to draw a frame,
@@ -1440,6 +1460,7 @@ export function App() {
       }
       // Every take starts from Day 1, so retakes match each other.
       fluxCanvasRef.current?.setSimState(undefined);
+      autosave.markDirty();
       await nextFrame();
       if (!startScenePlaybackAt(0)) {
         fluxCanvasRef.current?.setCapture(null);
@@ -1549,6 +1570,7 @@ export function App() {
       nextIdRef.current = 1;
     }
     resetUndoHistory();
+    autosave.reset();
     updateSelection(null);
     activeProjectIdRef.current = id;
     setActiveProjectId(id);
@@ -1621,6 +1643,7 @@ export function App() {
     overlayClock.reset();
     nextIdRef.current = 1;
     resetUndoHistory();
+    autosave.reset();
     updateSelection(null);
     activeProjectIdRef.current = id;
     setActiveProjectId(id);

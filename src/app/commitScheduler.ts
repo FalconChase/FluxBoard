@@ -15,6 +15,8 @@ export interface CommitScheduler {
   /** Commits a pending check right now (before undo/redo). */
   flush(): void;
   cancel(): void;
+  /** True while a pointer button is down. */
+  isHeld(): boolean;
 }
 
 export function createCommitScheduler(commit: () => void, delayMs: number): CommitScheduler {
@@ -53,5 +55,6 @@ export function createCommitScheduler(commit: () => void, delayMs: number): Comm
       pending = false;
       held = false;
     },
+    isHeld: () => held,
   };
 }
