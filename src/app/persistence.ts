@@ -150,7 +150,7 @@ export interface SavedFile {
   /** Guide audio (2026-10-28, guideAudio.ts) — the reference audio
    * blocks on the bottom Timeline's single audio line. Only each block's
    * name, path, start and length are stored (never the audio itself), and
-   * it is never part of video export. Optional, no version bump, same
+   * export can mix it into the video. Optional, no version bump, same
    * convention as cameraScenes. */
   guideClips?: GuideClipSaved[];
   /** The first version stored one file here; still read (as a block at

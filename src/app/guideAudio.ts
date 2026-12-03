@@ -1,6 +1,7 @@
 /**
  * Guide audio (Falcon, 2026-10-28: "makapagimport ng mp3 sa fluxboard for
- * the purpose of referencing lang ... hindi ito kasali sa exporting";
+ * the purpose of referencing lang ... hindi ito kasali sa exporting" --
+ * since 2026-12 it can be baked into the export, see exportAudio.ts;
  * clarified: "isang audio lang ay isang linya so no overlapping pero
  * pwede dagdagan na parang audio block"): ONE reference audio LINE on the
  * bottom Timeline that holds any number of audio BLOCKS (clips) placed
@@ -9,9 +10,8 @@
  * and each draws its waveform, so scene delays and captions can be
  * lined up against the voiceover by eye.
  *
- * No simulation meaning, and NEVER part of video export -- the recorder
- * only captures the canvas stream (videoExport.ts), which carries no
- * audio. Like OverlayClock/cameraScenes this is pure UI state outside the
+ * No simulation meaning. Video export mixes these blocks in through its
+ * own audio graph (exportAudio.ts), never through these players. Like OverlayClock/cameraScenes this is pure UI state outside the
  * Logic/Floor/Skin model (design doc §2). The project file stores only
  * each block's name, path, start time and length (GuideClipSaved), never
  * the audio itself, so a .fbd stays small; a moved/deleted file shows as
@@ -231,6 +231,17 @@ export class GuideAudio {
   /** Time the last block ends (0 when empty). */
   getEndSec(): number {
     return this.clips.reduce((end, c) => Math.max(end, clipEndSec(c)), 0);
+  }
+
+  /** The blocks that can go into an exported video, and how many can't
+   * because their file wasn't found. */
+  getExportSources(): { sources: { url: string; startSec: number }[]; endSec: number; missing: number } {
+    const ready = this.clips.filter((c) => c.status === 'ready' && c.objectUrl !== null);
+    return {
+      sources: ready.map((c) => ({ url: c.objectUrl!, startSec: c.startSec })),
+      endSec: ready.reduce((end, c) => Math.max(end, clipEndSec(c)), 0),
+      missing: this.clips.length - ready.length,
+    };
   }
 
   /** What goes into the project file; undefined when there are no blocks. */

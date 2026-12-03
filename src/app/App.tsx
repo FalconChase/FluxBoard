@@ -6,7 +6,17 @@ import { advancePlayback, sceneIndexAt } from './scenePlayback';
 import { createAutosave } from './autosave';
 import { createCommitScheduler } from './commitScheduler';
 import { CursorStore } from './cursorStore';
-import { startCanvasRecording, warmUpEncoder, saveRecording, videoFormatRatio, type CanvasRecording, type VideoFormat } from './videoExport';
+import { createExportAudio, recordingEnd, type ExportAudio, type RecordingEnd } from './exportAudio';
+import {
+  DEFAULT_EXPORT_SETTINGS,
+  startCanvasRecording,
+  warmUpEncoder,
+  saveRecording,
+  videoFormatRatio,
+  type CanvasRecording,
+  type ExportSettings,
+  type VideoFormat,
+} from './videoExport';
 import { RecordingGuide } from './RecordingGuide';
 import { GraphModel } from '../core/GraphModel';
 import type { EdgeId, NodeId, NodeKind } from '../core/types';
@@ -510,6 +520,9 @@ const UNDO_HISTORY_LIMIT = 100;
 /** Quiet time after an edit-ending input before the undo check runs. */
 const UNDO_QUIET_MS = 400;
 const AUTOSAVE_POLL_MS = 1000;
+/** Gap between the recorder starting and t = 0 of picture and sound. */
+const RECORD_LEAD_MS = 200;
+const EXPORT_INFO_POLL_MS = 500;
 
 export function App() {
   const graph = useMemo(() => buildDemoGraph(), []);
@@ -609,8 +622,8 @@ export function App() {
   function stepScenePlayback(): void {
     const playback = playbackRef.current;
     if (!playback) return;
-    // A recording also waits for captions timed after the last scene.
-    const holdUntilSec = autoRecordRef.current ? timelineContentEndSec(cameraScenes, annotationLayer.getAll(), 0) : 0;
+    // A recording also waits for captions or voiceover after the last scene.
+    const holdUntilSec = recordEndRef.current ?? 0;
     const step = advancePlayback(cameraSceneTimings(cameraScenes), playback.index, overlayClock.getElapsedSec(), holdUntilSec);
     step.entered.forEach((i, n) => enterScene(i, n === step.entered.length - 1));
     if (step.index === null) {
@@ -662,7 +675,7 @@ export function App() {
    * a previous call to this same handler) already started/stopped. */
   /** Guide audio (2026-10-28): pick one or more audio files and add each as
    * a block on the Timeline's audio line (placed one after another, in
-   * file-name order). Reference only; never part of the exported video. */
+   * file-name order). Export can mix them into the video. */
   async function handleImportGuideAudio(): Promise<void> {
     let failed = 0;
     try {
@@ -814,10 +827,12 @@ export function App() {
   // identical check for the visual playhead.)
   const cameraScenesLatestRef = useRef(cameraScenes);
   cameraScenesLatestRef.current = cameraScenes;
+  /** Where the running "Record from Start" ends; null at all other times. */
+  const recordEndRef = useRef<number | null>(null);
   useEffect(() => {
     const id = window.setInterval(() => {
       if (!overlayClock.isPlaying()) return;
-      const end = timelineContentEndSec(cameraScenesLatestRef.current, annotationLayer.getAll(), guideAudio.getEndSec());
+      const end = recordEndRef.current ?? timelineContentEndSec(cameraScenesLatestRef.current, annotationLayer.getAll(), guideAudio.getEndSec());
       if (end > 0 && overlayClock.getElapsedSec() >= end) {
         // Pause first, so the playhead rests exactly on the end and a clip
         // ending there still counts as on.
@@ -1347,6 +1362,7 @@ export function App() {
   // if the webview can't); click Export once to start, again to stop.
   const recordingRef = useRef<CanvasRecording | null>(null);
   const [videoFormat, setVideoFormat] = useState<VideoFormat>('short');
+  const [exportSettings, setExportSettings] = useState<ExportSettings>(DEFAULT_EXPORT_SETTINGS);
   const [showVideoGuide, setShowVideoGuide] = useState(true);
   const [isRecordingVideo, setIsRecordingVideo] = useState(false);
   const frameHandlerRef = useRef<() => void>(() => {});
@@ -1359,6 +1375,32 @@ export function App() {
   const recordingBusyRef = useRef(false);
   /** Set when Record from Start had to release a held simulation. */
   const holdAfterRecordingRef = useRef(false);
+  /** Sound for the recording in progress; undefined = silent export. */
+  const exportAudioRef = useRef<ExportAudio | undefined>(undefined);
+  const [includeAudio, setIncludeAudio] = useState(true);
+  /** Typed end for Record from Start, in seconds; '' = automatic. */
+  const [recordEndText, setRecordEndText] = useState('');
+
+  function plannedRecordingEnd(): RecordingEnd {
+    const audioEnd = includeAudio ? guideAudio.getExportSources().endSec : 0;
+    const content = timelineContentEndSec(cameraScenesRef.current, annotationLayer.getAll(), 0);
+    const typed = recordEndText.trim() === '' ? undefined : Number(recordEndText);
+    return recordingEnd(content, audioEnd, Number.isFinite(typed) ? typed : undefined);
+  }
+
+  // What the ribbon shows about the next export. Captions and audio change
+  // without re-rendering App, so it is polled.
+  const [exportInfo, setExportInfo] = useState<RecordingEnd & { hasAudio: boolean }>({ endSec: 0, reason: 'content', hasAudio: false });
+  const exportInfoRef = useRef<() => void>(() => {});
+  exportInfoRef.current = () => {
+    const next = { ...plannedRecordingEnd(), hasAudio: guideAudio.getClips().length > 0 };
+    setExportInfo((prev) => (prev.endSec === next.endSec && prev.reason === next.reason && prev.hasAudio === next.hasAudio ? prev : next));
+  };
+  useEffect(() => {
+    exportInfoRef.current();
+    const id = window.setInterval(() => exportInfoRef.current(), EXPORT_INFO_POLL_MS);
+    return () => window.clearInterval(id);
+  }, [includeAudio, recordEndText, cameraScenes]);
   // Saving can drop a frame, so autosave waits for all of these to pass.
   autosaveBusyRef.current = () =>
     recordingRef.current !== null ||
@@ -1376,18 +1418,39 @@ export function App() {
     await nextFrame();
   }
 
-  function beginRecorder(): boolean {
+  /** The sound for a new recording: undefined for a silent one (audio off or
+   * none loaded), null if it was wanted but can't be prepared. */
+  async function prepareExportAudio(): Promise<ExportAudio | undefined | null> {
+    const { sources } = guideAudio.getExportSources();
+    if (!includeAudio || sources.length === 0) return undefined;
+    try {
+      return await createExportAudio(sources);
+    } catch (err) {
+      console.error('FluxBoard: preparing the export audio failed', err);
+      flashMessage('Could not prepare the audio — turn "Include audio" off to record without it');
+      return null;
+    }
+  }
+
+  /** Leaves record mode without a recording. */
+  function abandonCapture(): void {
+    exportAudioRef.current?.dispose();
+    exportAudioRef.current = undefined;
+    fluxCanvasRef.current?.setCapture(null);
+  }
+
+  function beginRecorder(): CanvasRecording | undefined {
     const canvas = fluxCanvasRef.current?.getCanvas();
-    const rec = canvas ? startCanvasRecording(canvas, videoFormat) : undefined;
+    const rec = canvas ? startCanvasRecording(canvas, videoFormat, exportSettings, exportAudioRef.current?.track) : undefined;
     if (!rec) {
-      fluxCanvasRef.current?.setCapture(null);
+      abandonCapture();
       flashMessage('Video recording is not supported in this window');
-      return false;
+      return undefined;
     }
     recordingRef.current = rec;
     recordingNameRef.current = projects.find((p) => p.id === activeProjectIdRef.current)?.name ?? 'fluxboard';
     setIsRecordingVideo(true);
-    return true;
+    return rec;
   }
 
   async function finishRecording(): Promise<void> {
@@ -1395,8 +1458,12 @@ export function App() {
     if (!active) return;
     recordingRef.current = null;
     autoRecordRef.current = false;
+    recordEndRef.current = null;
     setIsRecordingVideo(false);
+    const audio = exportAudioRef.current;
+    exportAudioRef.current = undefined;
     const blob = await active.stop();
+    audio?.dispose();
     fluxCanvasRef.current?.setCapture(null);
     if (holdAfterRecordingRef.current) {
       holdAfterRecordingRef.current = false;
@@ -1406,8 +1473,10 @@ export function App() {
       flashMessage('The recording came out empty — please record again');
       return;
     }
+    const missing = audio ? guideAudio.getExportSources().missing : 0;
+    const note = missing > 0 ? ` — ${missing} audio block${missing === 1 ? '' : 's'} not found, left silent` : '';
     const saved = await saveRecording(recordingNameRef.current, blob, active.ext);
-    flashMessage(saved ? `Saved ${saved}` : 'Recording discarded');
+    flashMessage(saved ? `Saved ${saved}${note}` : 'Recording discarded');
   }
 
   async function handleToggleRecording(): Promise<void> {
@@ -1422,56 +1491,77 @@ export function App() {
     if (recordingBusyRef.current) return;
     recordingBusyRef.current = true;
     try {
+      const audio = await prepareExportAudio();
+      if (audio === null) return;
+      exportAudioRef.current = audio;
       await prepareCapture();
-      if (beginRecorder()) flashMessage('Recording — click Export again to stop and save');
+      if (beginRecorder()) {
+        flashMessage(
+          audio ? 'Recording — audio follows the Timeline: press Play there. Click Export again to stop' : 'Recording — click Export again to stop and save',
+        );
+      }
     } finally {
       recordingBusyRef.current = false;
     }
   }
 
   /** One click: rewind to scene 1 and the start of the timeline, record,
-   * play every scene, and stop by itself after the last one. */
+   * play every scene, caption and the voiceover, and stop by itself. */
   async function handleRecordFromStart(): Promise<void> {
+    if (recordingRef.current || recordingBusyRef.current) return;
     const first = cameraScenes[0];
-    if (!first || recordingRef.current || recordingBusyRef.current) return;
+    const end = plannedRecordingEnd().endSec;
+    if (end <= 0) return;
     recordingBusyRef.current = true;
     try {
       stopSceneAnimation();
       overlayClock.pause();
       overlayClock.seekSec(0);
+      const project = activeProjectIdRef.current;
+      const audio = await prepareExportAudio();
+      if (audio === null) return;
+      exportAudioRef.current = audio;
       // Open on scene 1 rather than flying there from the editing view.
-      fluxCanvasRef.current?.jumpToCamera(
-        first.x,
-        first.y,
-        first.zoom,
-        undefined,
-        first.viewW !== undefined && first.viewH !== undefined ? { w: first.viewW, h: first.viewH } : undefined,
-      );
+      if (first) {
+        fluxCanvasRef.current?.jumpToCamera(
+          first.x,
+          first.y,
+          first.zoom,
+          undefined,
+          first.viewW !== undefined && first.viewH !== undefined ? { w: first.viewW, h: first.viewH } : undefined,
+        );
+      }
       await prepareCapture();
       const canvas = fluxCanvasRef.current?.getCanvas();
       if (canvas) {
-        const project = activeProjectIdRef.current;
         flashMessage('Preparing the video encoder…');
-        await warmUpEncoder(canvas, videoFormat);
-        if (activeProjectIdRef.current !== project) {
-          fluxCanvasRef.current?.setCapture(null);
-          return;
-        }
+        await warmUpEncoder(canvas, videoFormat, exportSettings);
+      }
+      if (activeProjectIdRef.current !== project) {
+        abandonCapture();
+        return;
       }
       // Every take starts from Day 1, so retakes match each other.
       fluxCanvasRef.current?.setSimState(undefined);
       autosave.markDirty();
       await nextFrame();
-      if (!startScenePlaybackAt(0)) {
-        fluxCanvasRef.current?.setCapture(null);
+      if (first && !startScenePlaybackAt(0)) {
+        abandonCapture();
         return;
       }
-      overlayClock.play();
       if (!beginRecorder()) {
         stopSceneAnimation();
-        overlayClock.pause();
         return;
       }
+      // Picture and sound share one t = 0, a moment into the recording, so
+      // the first syllable can't be clipped. (The recorder keeps everything
+      // from start(), even while its encoder is still spinning up.)
+      overlayClock.seekSec(0);
+      // A silent export has no syllable to protect and starts at once.
+      const leadMs = exportAudioRef.current ? RECORD_LEAD_MS : 0;
+      overlayClock.play(leadMs);
+      exportAudioRef.current?.startAt(0, leadMs / 1000);
+      recordEndRef.current = end;
       autoRecordRef.current = true;
       if (!isRunning) {
         holdAfterRecordingRef.current = true;
@@ -1482,15 +1572,22 @@ export function App() {
     }
   }
 
-  /** Render-loop hook: advance scenes, and end an automatic recording as
-   * soon as playback is over (finished or stopped by hand). */
+  /** Render-loop hook: advance scenes, keep the export audio with the
+   * timeline, and end an automatic recording at its end point (or as soon
+   * as playback is stopped by hand). */
   function handleCanvasFrame(): void {
     stepScenePlayback();
-    if (autoRecordRef.current && !playbackRef.current) {
-      autoRecordRef.current = false;
-      overlayClock.pause();
-      void finishRecording();
-    }
+    exportAudioRef.current?.follow(overlayClock.isPlaying(), overlayClock.getElapsedSec());
+    const end = recordEndRef.current;
+    if (!autoRecordRef.current || end === null) return;
+    const reached = overlayClock.getElapsedSec() >= end - 1e-6;
+    const stopped = !overlayClock.isPlaying() || (cameraScenes.length > 0 && !playbackRef.current);
+    if (!reached && !stopped) return;
+    autoRecordRef.current = false;
+    stopSceneAnimation();
+    overlayClock.pause();
+    if (reached) overlayClock.seekSec(end);
+    void finishRecording();
   }
 
   // Double-clicking a `.fbd` in Windows: the app is launched with the
@@ -1571,6 +1668,7 @@ export function App() {
     }
     resetUndoHistory();
     autosave.reset();
+    setRecordEndText('');
     updateSelection(null);
     activeProjectIdRef.current = id;
     setActiveProjectId(id);
@@ -1644,6 +1742,7 @@ export function App() {
     nextIdRef.current = 1;
     resetUndoHistory();
     autosave.reset();
+    setRecordEndText('');
     updateSelection(null);
     activeProjectIdRef.current = id;
     setActiveProjectId(id);
@@ -3223,11 +3322,19 @@ export function App() {
         projectName={projects.find((p) => p.id === activeProjectId)?.name ?? null}
         onSaveNow={() => void handleSaveNow()}
         videoFormat={videoFormat}
+        exportSettings={exportSettings}
+        onExportSettingsChange={setExportSettings}
         onVideoFormatChange={setVideoFormat}
         showVideoGuide={showVideoGuide}
         onShowVideoGuideChange={setShowVideoGuide}
         isRecordingVideo={isRecordingVideo}
         onToggleRecording={() => void handleToggleRecording()}
+        includeAudio={includeAudio}
+        onIncludeAudioChange={setIncludeAudio}
+        hasGuideAudio={exportInfo.hasAudio}
+        recordEnd={exportInfo}
+        recordEndText={recordEndText}
+        onRecordEndTextChange={setRecordEndText}
         canUndo={canUndo}
         onUndo={handleUndo}
         canRedo={canRedo}

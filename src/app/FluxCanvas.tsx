@@ -1255,6 +1255,10 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         canvas!.height = size.height;
         ctx!.setTransform(scale, 0, 0, scale, offsetX, offsetY);
       }
+      // Resizing a canvas resets its context, so set this every time. The
+      // recording takes these pixels 1:1; CSS only scales what's on screen.
+      ctx!.imageSmoothingEnabled = true;
+      ctx!.imageSmoothingQuality = 'high';
       canvas!.style.objectFit = format ? 'contain' : 'fill';
     }
     resizeRef.current = resize;

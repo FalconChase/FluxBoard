@@ -38,16 +38,23 @@ export class OverlayClock {
    * whatever it was the moment `pause()` was called otherwise. */
   getElapsedMs(): number {
     if (!this.playing) return this.accumulatedMs;
-    return this.accumulatedMs + (performance.now() - this.playStartWallMs);
+    return this.accumulatedMs + Math.max(0, performance.now() - this.playStartWallMs);
+  }
+
+  /** False while paused, and during a delayed start's lead-in. */
+  isRolling(): boolean {
+    return this.playing && performance.now() >= this.playStartWallMs;
   }
 
   getElapsedSec(): number {
     return this.getElapsedMs() / 1000;
   }
 
-  play(): void {
+  /** `delayMs` holds the position for that long first, so a recording can
+   * line the picture up with audio scheduled the same time ahead. */
+  play(delayMs = 0): void {
     if (this.playing) return;
-    this.playStartWallMs = performance.now();
+    this.playStartWallMs = performance.now() + delayMs;
     this.playing = true;
   }
 

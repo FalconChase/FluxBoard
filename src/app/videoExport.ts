@@ -1,9 +1,11 @@
 /**
  * Canvas video export (Falcon, 2026-10-24: "export feature to mp4").
  * Records the FluxBoard canvas ONLY (no ribbon/panels) with the
- * browser's MediaRecorder at 30fps. MP4 (H.264) is tried first -- the
+ * browser's MediaRecorder at the chosen frame rate and quality, plus an
+ * audio track when one is given
+ * (exportAudio.ts). MP4 (H.264, with AAC sound) is tried first -- the
  * engine usually encodes it in hardware and CapCut takes it happily --
- * and WebM is the fallback when the webview can't make MP4.
+ * and WebM (VP9/Opus) is the fallback when the webview can't make MP4.
  */
 export interface CanvasRecording {
   mime: string;
@@ -14,15 +16,66 @@ export interface CanvasRecording {
   stop: () => Promise<Blob>;
 }
 
-const CANDIDATES = [
-  'video/mp4;codecs=avc1.640028',
-  'video/mp4;codecs=avc1.42E01E',
-  'video/mp4;codecs=avc1',
-  'video/mp4',
-  'video/webm;codecs=vp9',
-  'video/webm;codecs=vp8',
-  'video/webm',
+export type ExportQuality = 'standard' | 'high' | 'master';
+
+export const EXPORT_QUALITIES: Record<ExportQuality, { label: string; videoBps: number }> = {
+  standard: { label: 'Standard (8 Mbps)', videoBps: 8_000_000 },
+  high: { label: 'High / YouTube (18 Mbps)', videoBps: 18_000_000 },
+  master: { label: 'Master (35 Mbps)', videoBps: 35_000_000 },
+};
+
+export type ExportFps = 30 | 60;
+export const EXPORT_FPS: readonly ExportFps[] = [30, 60];
+
+export interface ExportSettings {
+  quality: ExportQuality;
+  fps: ExportFps;
+}
+
+export const DEFAULT_EXPORT_SETTINGS: ExportSettings = { quality: 'high', fps: 60 };
+
+export const AUDIO_BITS_PER_SECOND = 192_000;
+
+/** Size in MB of `durationSec` at those bitrates (audioBps 0 = silent). */
+export function estimateSizeMb(videoBps: number, audioBps: number, durationSec: number): number {
+  return ((videoBps + audioBps) * Math.max(0, durationSec)) / 8 / (1024 * 1024);
+}
+
+/** [level as written in the codec string, max macroblocks per frame, max
+ * macroblocks per second, max High-profile bits per second] */
+const H264_LEVELS: readonly [string, number, number, number][] = [
+  ['28', 8192, 245_760, 25_000_000],
+  ['29', 8192, 245_760, 62_500_000],
+  ['2A', 8704, 522_240, 62_500_000],
+  ['33', 36_864, 983_040, 300_000_000],
+  ['34', 36_864, 2_073_600, 300_000_000],
 ];
+
+/** Lowest H.264 level that allows this picture size, rate and bitrate:
+ * 1080p needs more than the usual 4.0 at 60fps or above 25 Mbps. */
+export function h264Level(width: number, height: number, fps: number, videoBps: number): string {
+  const frame = Math.ceil(width / 16) * Math.ceil(height / 16);
+  const fit = H264_LEVELS.find(([, maxFrame, maxRate, maxBps]) => frame <= maxFrame && frame * fps <= maxRate && videoBps <= maxBps);
+  return fit ? fit[0] : '34';
+}
+
+/** Recorder types to try, best first. */
+export function recorderCandidates(withAudio: boolean, level = '28'): readonly string[] {
+  const sound = withAudio ? ',mp4a.40.2' : '';
+  const mp4 = [`avc1.6400${level}`, `avc1.42E0${level}`, 'avc1'].map((video) => `video/mp4;codecs=${video}${sound}`);
+  const webm = ['vp9', 'vp8'].map((video) => `video/webm;codecs=${video}${withAudio ? ',opus' : ''}`);
+  return [...mp4, ...(withAudio ? [] : ['video/mp4']), ...webm, 'video/webm'];
+}
+
+/** Paces output frames off the screen's refresh: given the time the next
+ * frame is due, returns the following due time if one should be taken now,
+ * else null. Keeps the average at 1000 / frameMs on any refresh rate. */
+export function takeFrame(nowMs: number, dueMs: number, frameMs: number): number | null {
+  if (nowMs < dueMs - 2) return null;
+  const next = dueMs + frameMs;
+  // After a stall (or on the first frame), restart the pace from now.
+  return next < nowMs ? nowMs + frameMs : next;
+}
 
 /** Output formats (Falcon, 2026-10-24: "shorts and typical youtube
  * video"). 'window' records exactly what the canvas shows; the other
@@ -74,7 +127,7 @@ export function captureLayout(cssW: number, cssH: number, size: CaptureSize): { 
   return { scale, offsetX: -crop.sx * scale, offsetY: -crop.sy * scale };
 }
 
-const warmed = new Set<VideoFormat>();
+const warmed = new Set<string>();
 const WARM_UP_LIMIT_MS = 6000;
 /** More than a container header on its own. */
 const WARM_UP_MIN_BYTES = 4096;
@@ -82,11 +135,13 @@ const WARM_UP_MIN_BYTES = 4096;
 /** The first H.264 encoder of a session can take longer to start than a
  * short recording lasts, leaving an empty file. Runs ONE throwaway
  * recording at the export size until picture data comes out, once per
- * format. (Restarting it instead keeps aborting a half-started encoder.)
- * Resolves false if nothing arrived in time -- still worth recording. */
-export async function warmUpEncoder(source: HTMLCanvasElement, format: VideoFormat): Promise<boolean> {
-  if (warmed.has(format)) return true;
-  const rec = startCanvasRecording(source, format);
+ * format and settings. (Restarting it instead keeps aborting a half-started
+ * encoder.) Resolves false if nothing arrived in time -- still worth
+ * recording. */
+export async function warmUpEncoder(source: HTMLCanvasElement, format: VideoFormat, settings: ExportSettings): Promise<boolean> {
+  const key = `${format} ${settings.quality} ${settings.fps}`;
+  if (warmed.has(key)) return true;
+  const rec = startCanvasRecording(source, format, settings);
   if (!rec) return false;
   const startedAt = performance.now();
   while (!rec.hasOutput() && performance.now() - startedAt < WARM_UP_LIMIT_MS) {
@@ -94,21 +149,25 @@ export async function warmUpEncoder(source: HTMLCanvasElement, format: VideoForm
   }
   const got = rec.hasOutput();
   await rec.stop();
-  if (got) warmed.add(format);
+  if (got) warmed.add(key);
   return got;
 }
 
 export function startCanvasRecording(
   source: HTMLCanvasElement,
   format: VideoFormat = 'window',
-  fps = 30,
+  settings: ExportSettings = DEFAULT_EXPORT_SETTINGS,
+  /** Recorded alongside the picture; the caller owns and stops it. */
+  audioTrack?: MediaStreamTrack,
 ): CanvasRecording | undefined {
   if (typeof MediaRecorder === 'undefined' || typeof source.captureStream !== 'function') return undefined;
   const fixed = VIDEO_FORMATS[format];
   const outW = fixed.width ?? Math.max(2, Math.floor(source.width / 2) * 2);
   const outH = fixed.height ?? Math.max(2, Math.floor(source.height / 2) * 2);
-  const bitsPerSecond = outW * outH > 1_500_000 ? 12_000_000 : 8_000_000;
-  for (const mime of CANDIDATES) {
+  const { fps } = settings;
+  const bitsPerSecond = EXPORT_QUALITIES[settings.quality].videoBps;
+  const level = h264Level(outW, outH, fps, bitsPerSecond);
+  for (const mime of recorderCandidates(audioTrack !== undefined, level)) {
     if (!MediaRecorder.isTypeSupported(mime)) continue;
     let raf = 0;
     try {
@@ -119,17 +178,20 @@ export function startCanvasRecording(
       out.height = outH;
       const octx = out.getContext('2d');
       if (!octx) return undefined;
+      octx.imageSmoothingEnabled = true;
+      octx.imageSmoothingQuality = 'high';
       const ratio = outW / outH;
       // Steady frame rate: draw + push exactly one frame every 1/fps
       // seconds (captureStream(0) + requestFrame) instead of letting
       // the recorder grab whatever the screen refresh produces (that
       // gave a "60 fps" label with ~30 irregular frames).
       const frameMs = 1000 / fps;
-      let lastFrameAt = -Infinity;
+      let dueAt = -Infinity;
       let track: (MediaStreamTrack & { requestFrame?: () => void }) | undefined;
       const draw = (now: number): void => {
-        if (now - lastFrameAt >= frameMs - 2) {
-          lastFrameAt = now;
+        const next = takeFrame(now, dueAt, frameMs);
+        if (next !== null) {
+          dueAt = next;
           const { sx, sy, sw, sh } = centeredCrop(source.width, source.height, ratio);
           octx.drawImage(source, sx, sy, sw, sh, 0, 0, outW, outH);
           track?.requestFrame?.();
@@ -147,7 +209,12 @@ export function startCanvasRecording(
       raf = requestAnimationFrame(draw);
       const chunks: Blob[] = [];
       let bytes = 0;
-      const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: bitsPerSecond });
+      if (audioTrack) stream.addTrack(audioTrack);
+      const recorder = new MediaRecorder(stream, {
+        mimeType: mime,
+        videoBitsPerSecond: bitsPerSecond,
+        ...(audioTrack ? { audioBitsPerSecond: AUDIO_BITS_PER_SECOND } : {}),
+      });
       recorder.ondataavailable = (e) => {
         if (e.data.size > 0) chunks.push(e.data);
         bytes += e.data.size;
@@ -167,7 +234,7 @@ export function startCanvasRecording(
           new Promise<Blob>((resolve) => {
             recorder.onstop = () => {
               stopDrawing();
-              stream.getTracks().forEach((t) => t.stop());
+              stream.getVideoTracks().forEach((t) => t.stop());
               resolve(new Blob(chunks, { type: baseMime }));
             };
             recorder.stop();

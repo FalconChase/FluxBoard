@@ -5,7 +5,18 @@ import { nodeSkinDefaults } from '../skin/nodeSkin';
 import { octagonVertices, traceClosedPath } from '../skin/octagon';
 import { COPPER_IDLE_COLOR, type EdgeStyle } from '../skin/pathSkin';
 import type { SketchStyle } from './FluxCanvas';
-import { VIDEO_FORMATS, type VideoFormat } from './videoExport';
+import type { RecordingEnd } from './exportAudio';
+import {
+  AUDIO_BITS_PER_SECOND,
+  EXPORT_FPS,
+  EXPORT_QUALITIES,
+  VIDEO_FORMATS,
+  estimateSizeMb,
+  type ExportFps,
+  type ExportQuality,
+  type ExportSettings,
+  type VideoFormat,
+} from './videoExport';
 import { hexWithAlpha } from '../skin/canvasUtil';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_ICON_LABEL, ANNOTATION_ICON_ORDER } from '../skin/annotationIcons';
 import type { AnnotationIconKind } from './annotationLayer';
@@ -131,10 +142,20 @@ interface RibbonProps {
   /** Export video (2026-10-24): click to start recording the canvas,
    * click again to stop and save (MP4, WebM fallback). */
   videoFormat: VideoFormat;
+  exportSettings: ExportSettings;
+  onExportSettingsChange: (settings: ExportSettings) => void;
   onVideoFormatChange: (f: VideoFormat) => void;
   showVideoGuide: boolean;
   onShowVideoGuideChange: (v: boolean) => void;
   isRecordingVideo: boolean;
+  /** Mix the Timeline's guide audio into exported video. */
+  includeAudio: boolean;
+  onIncludeAudioChange: (v: boolean) => void;
+  hasGuideAudio: boolean;
+  /** Where Record from Start will stop, and why. */
+  recordEnd: RecordingEnd;
+  recordEndText: string;
+  onRecordEndTextChange: (text: string) => void;
   /** Hides the editor for a clean full-screen look at the board. */
   onPreview: () => void;
   onToggleRecording: () => void;
@@ -322,10 +343,18 @@ export function Ribbon({
   projectName,
   onSaveNow,
   videoFormat,
+  exportSettings,
+  onExportSettingsChange,
   onVideoFormatChange,
   showVideoGuide,
   onShowVideoGuideChange,
   isRecordingVideo,
+  includeAudio,
+  onIncludeAudioChange,
+  hasGuideAudio,
+  recordEnd,
+  recordEndText,
+  onRecordEndTextChange,
   onPreview,
   onToggleRecording,
   canUndo,
@@ -552,6 +581,7 @@ export function Ribbon({
               </div>
             </RibbonGroup>
             <RibbonGroup title="Export video">
+              <div style={{ display: 'flex', gap: 12 }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                   <span style={{ fontSize: 10, fontWeight: 600, color: theme.text2 }}>Format</span>
@@ -565,6 +595,7 @@ export function Ribbon({
                       borderRadius: 5,
                       border: `1px solid ${theme.borderStrong}`,
                       color: theme.text1,
+                      background: theme.bgPanel,
                     }}
                   >
                     {(Object.keys(VIDEO_FORMATS) as VideoFormat[]).map((f) => (
@@ -578,6 +609,15 @@ export function Ribbon({
                   <input type="checkbox" checked={showVideoGuide} onChange={(e) => onShowVideoGuideChange(e.target.checked)} />
                   Show frame guide
                 </label>
+                <IncludeAudioToggle checked={includeAudio} hasAudio={hasGuideAudio} disabled={isRecordingVideo} onChange={onIncludeAudioChange} />
+              </div>
+                <ExportQualityControls
+                  settings={exportSettings}
+                  disabled={isRecordingVideo}
+                  onChange={onExportSettingsChange}
+                  durationSec={recordEnd.endSec}
+                  withAudio={includeAudio && hasGuideAudio}
+                />
               </div>
             </RibbonGroup>
             <RibbonGroup title="Grid & snap">
@@ -719,14 +759,42 @@ export function Ribbon({
               <RibbonIconButton
                 label="Record from Start"
                 title={
-                  canAnimateScenes
-                    ? 'Reset the simulation to Day 1, record every scene and caption from the start, then stop automatically'
-                    : 'Save at least one scene first'
+                  recordEnd.endSec > 0
+                    ? 'Reset the simulation to Day 1, record scenes, captions and audio from the start, then stop automatically'
+                    : 'Add a scene, a timed caption or guide audio first'
                 }
-                disabled={!canAnimateScenes || isRecordingVideo}
+                disabled={recordEnd.endSec <= 0 || isRecordingVideo}
                 onClick={onRecordFromStart}
                 icon={<ExportIcon />}
               />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, justifyContent: 'center', marginLeft: 4 }}>
+                <IncludeAudioToggle checked={includeAudio} hasAudio={hasGuideAudio} disabled={isRecordingVideo} onChange={onIncludeAudioChange} />
+                <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: theme.text2 }}>
+                  End (s)
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    aria-label="Recording end in seconds"
+                    value={recordEndText}
+                    disabled={isRecordingVideo}
+                    placeholder="auto"
+                    onChange={(e) => onRecordEndTextChange(e.target.value)}
+                    title="Where Record from Start stops. Leave empty to stop after the last scene, caption or audio."
+                    style={{ width: 46, fontSize: 11, padding: '2px 4px', borderRadius: 4, border: `1px solid ${theme.borderStrong}`, background: theme.bgPanel, color: theme.text1 }}
+                  />
+                </label>
+                <span style={{ fontSize: 10, color: theme.text3, whiteSpace: 'nowrap' }}>{describeRecordEnd(recordEnd)}</span>
+              </div>
+              {/* The right margin keeps clear of the group's "i" badge. */}
+              <div style={{ display: 'flex', marginLeft: 6, marginRight: 18 }}>
+                <ExportQualityControls
+                  settings={exportSettings}
+                  disabled={isRecordingVideo}
+                  onChange={onExportSettingsChange}
+                  durationSec={recordEnd.endSec}
+                  withAudio={includeAudio && hasGuideAudio}
+                />
+              </div>
             </div>
           </RibbonGroup>
         )}
@@ -734,7 +802,7 @@ export function Ribbon({
         {activeTab === 'manage' && (
           <RibbonGroup
             title="Timeline"
-            info="Opens a bottom panel showing Scenes and Captions laid out on a shared ruler -- drag a scene block's right edge to change how long it holds, click a block to jump to it. Phase 1: no audio track yet, and Scenes/Captions don't share a runtime clock (Scenes still plays via Animate Scenes above; Captions via the panel's own playhead)."
+            info="Opens a bottom panel with guide audio, scenes and text clips on one ruler. Drag a scene block's right edge to change how long it holds; drag text clips to retime them."
           >
             <RibbonIconButton
               label={timelinePanelOpen ? 'Close' : 'Edit Timeline'}
@@ -749,6 +817,101 @@ export function Ribbon({
         {activeTab === 'layers' && <PlaceholderTabContent tab={activeTab} />}
       </div>
     </div>
+  );
+}
+
+function describeRecordEnd(end: RecordingEnd): string {
+  if (end.endSec <= 0) return 'Nothing to record yet';
+  const why = end.reason === 'audio' ? 'after audio' : end.reason === 'set' ? 'set by you' : 'after content';
+  return `Stops at ${Math.round(end.endSec * 10) / 10}s, ${why}`;
+}
+
+/** "Est. ~24.5 MB • 10.5s": the size at the chosen bitrates. The encoder
+ * only aims for them: plain boards come out far smaller. */
+function describeEstimate(settings: ExportSettings, durationSec: number, withAudio: boolean): string {
+  if (durationSec <= 0) return 'Est. size: nothing to record yet';
+  const mb = estimateSizeMb(EXPORT_QUALITIES[settings.quality].videoBps, withAudio ? AUDIO_BITS_PER_SECOND : 0, durationSec);
+  return `Est. ~${mb.toFixed(1)} MB • ${Math.round(durationSec * 10) / 10}s`;
+}
+
+function ExportQualityControls({
+  settings,
+  disabled,
+  onChange,
+  durationSec,
+  withAudio,
+}: {
+  settings: ExportSettings;
+  disabled: boolean;
+  onChange: (settings: ExportSettings) => void;
+  durationSec: number;
+  withAudio: boolean;
+}) {
+  const row = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 11, color: theme.text2 } as const;
+  const select = { fontSize: 11, padding: '2px 4px', borderRadius: 4, border: `1px solid ${theme.borderStrong}`, background: theme.bgPanel, color: theme.text1 } as const;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, justifyContent: 'center' }}>
+      <label style={row}>
+        Quality
+        <select
+          aria-label="Export quality"
+          value={settings.quality}
+          disabled={disabled}
+          onChange={(e) => onChange({ ...settings, quality: e.target.value as ExportQuality })}
+          style={select}
+        >
+          {(Object.keys(EXPORT_QUALITIES) as ExportQuality[]).map((q) => (
+            <option key={q} value={q}>
+              {EXPORT_QUALITIES[q].label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label style={row}>
+        FPS
+        <select
+          aria-label="Export frames per second"
+          value={settings.fps}
+          disabled={disabled}
+          onChange={(e) => onChange({ ...settings, fps: Number(e.target.value) as ExportFps })}
+          style={select}
+        >
+          {EXPORT_FPS.map((fps) => (
+            <option key={fps} value={fps}>
+              {fps} fps
+            </option>
+          ))}
+        </select>
+      </label>
+      <span
+        title="Size of a Record from Start at this bitrate. The encoder only aims for it: boards with little movement usually record much smaller."
+        style={{ fontSize: 10, color: theme.text3, whiteSpace: 'nowrap' }}
+      >
+        {describeEstimate(settings, durationSec, withAudio)}
+      </span>
+    </div>
+  );
+}
+
+function IncludeAudioToggle({
+  checked,
+  hasAudio,
+  disabled,
+  onChange,
+}: {
+  checked: boolean;
+  hasAudio: boolean;
+  disabled: boolean;
+  onChange: (v: boolean) => void;
+}) {
+  return (
+    <label
+      title={hasAudio ? "Put the Timeline's guide audio into the exported video" : 'No guide audio loaded: exports are silent'}
+      style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: hasAudio ? theme.text2 : theme.text3, cursor: 'pointer', whiteSpace: 'nowrap' }}
+    >
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+      Include audio
+    </label>
   );
 }
 

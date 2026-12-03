@@ -118,29 +118,12 @@ export function TimelinePanel({
   // follow the clock on their own (useClockSec), so playback and idle
   // frames don't rebuild every track.
   const [, setSignature] = useState('');
-  /** Falcon, 2026-09-16 ("the time keeps continue on playing... it
-   * wont auto pause to the last time block"): the furthest right edge
-   * across BOTH tracks (Scenes/Captions), kept fresh via its own
-   * effect below and read from inside this mount-once rAF loop --
-   * same ref-mirrors-latest-value convention App.tsx's autosave/
-   * speed-lock polls use, since this loop's own closure is only ever
-   * created once and can't see later renders' cameraScenes/
-   * annotationLayer directly. 0 means "no timed content at all",
-   * which deliberately never auto-pauses (nothing to reach the end
-   * of). */
-  const contentEndSecRef = useRef(0);
+  // App.tsx stops the clock at the end of the content (or of a recording);
+  // this loop keeps the guide audio you hear in step with it.
   useEffect(() => {
     let raf = 0;
     function loop() {
-      const end = contentEndSecRef.current;
-      if (overlayClock.isPlaying() && end > 0 && overlayClock.getElapsedSec() >= end) {
-        // Clamp exactly to the end rather than wherever this frame
-        // landed -- a slow frame could otherwise leave the playhead
-        // visibly past the last block when it stops.
-        overlayClock.pause();
-        overlayClock.seekSec(end);
-      }
-      guideAudio.sync(overlayClock.isPlaying(), overlayClock.getElapsedSec());
+      guideAudio.sync(overlayClock.isRolling(), overlayClock.getElapsedSec());
       setSignature(`${overlayClock.isPlaying()}|${annotationLayer.getVersion()}|${guideAudio.getVersion()}`);
       raf = requestAnimationFrame(loop);
     }
@@ -209,9 +192,6 @@ export function TimelinePanel({
   // 30s floor) -- what "reaching the last time block" means for the
   // auto-pause above.
   const contentEndSec = timelineContentEndSec(cameraScenes, annotationLayer.getAll(), guideDurationSec);
-  useEffect(() => {
-    contentEndSecRef.current = contentEndSec;
-  }, [contentEndSec]);
 
   const playing = overlayClock.isPlaying();
 
@@ -311,7 +291,7 @@ export function TimelinePanel({
         <button
           type="button"
           onClick={onImportGuideAudio}
-          title="Add audio file(s) as blocks on the guide audio line (one after another, never overlapping). They play with the timeline but are never part of the exported video."
+          title="Add audio file(s) as blocks on the guide audio line (one after another, never overlapping). They play with the timeline and, with Include audio on, are part of the exported video."
           style={guideButtonStyle}
         >
           ♪ Add audio
