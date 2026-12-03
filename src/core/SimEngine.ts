@@ -52,7 +52,32 @@ export interface SimSnapshot {
   nodeStates: Record<string, Record<string, unknown>>;
 }
 
+/** One item reaching the end of its path during the latest tick. Read by
+ * the render driver so motion can be drawn all the way into the node and
+ * straight on along the next path. Not part of saved state. */
+export interface TickArrival {
+  itemId: string;
+  edgeId: EdgeId;
+  /** The node at the end that was reached. */
+  nodeId: string;
+  /** Fraction of the tick (0..1) at which the end was reached; 0 for an
+   * item that was already waiting there. */
+  at: number;
+  /** Progress value of that end: 1, or 0 for a returning item. */
+  end: 0 | 1;
+  /** True once the node accepted the item off the path. */
+  delivered: boolean;
+  /** Items the node put straight back onto a path while accepting it. */
+  producedIds: string[];
+}
+
+const PROGRESS_EPSILON = 1e-9;
+/** A carried-over item stays short of the end so it arrives next tick. */
+const MAX_CARRIED_PROGRESS = 1 - 1e-6;
+
 export class SimEngine {
+  private tickArrivals = new Map<string, TickArrival>();
+  private tickDt = 0;
   private items = new Map<string, InFlightItem>();
   private tickCount = 0;
   /** Shared calendar (Economics, 2026-10-24): fractional days since
@@ -105,6 +130,7 @@ export class SimEngine {
     this.dayProgress = 0;
     this.itemIdSeq = 0;
     this.events = [];
+    this.tickArrivals.clear();
     this.runtime.reset();
   }
 
@@ -114,6 +140,11 @@ export class SimEngine {
 
   getItemsInFlight(): InFlightItem[] {
     return [...this.items.values()];
+  }
+
+  /** Arrivals of the latest tick only. */
+  getTickArrivals(): TickArrival[] {
+    return [...this.tickArrivals.values()];
   }
 
   getNodeState(nodeId: string): Record<string, unknown> | undefined {
@@ -171,6 +202,8 @@ export class SimEngine {
   tick(dt: number, itemSizeOf?: (itemType: string) => number): void {
     const spd = this.secondsPerDayProvider();
     this.dayProgress += dt / (spd > 0 ? spd : 1);
+    this.tickDt = dt;
+    this.tickArrivals.clear();
     this.advanceItems(dt);
     this.deliverArrivals(itemSizeOf);
     this.runPerTickHooks(dt, itemSizeOf);
@@ -182,9 +215,48 @@ export class SimEngine {
     for (const inFlight of this.items.values()) {
       const edge = this.graph.getEdge(inFlight.edgeId);
       if (!edge || !edge.active) continue; // gated off: holds position, doesn't lose progress
-      if (inFlight.returning) inFlight.progress = Math.max(0, inFlight.progress - edge.flowRate * dt);
-      else inFlight.progress = Math.min(1, inFlight.progress + edge.flowRate * dt);
+      const before = inFlight.progress;
+      const step = edge.flowRate * dt;
+      const end = inFlight.returning ? 0 : 1;
+      const next = inFlight.returning ? before - step : before + step;
+      // The epsilon stops rounding (0.1 added ten times) from leaving an
+      // item a hair short of the end for a whole extra tick.
+      const reached = end === 1 ? next >= 1 - PROGRESS_EPSILON : next <= PROGRESS_EPSILON;
+      inFlight.progress = reached ? end : next;
+      const remaining = Math.abs(end - before);
+      if (reached && step > 0 && remaining > 0) {
+        this.tickArrivals.set(inFlight.item.id, {
+          itemId: inFlight.item.id,
+          edgeId: edge.id,
+          nodeId: end === 1 ? edge.target : edge.source,
+          at: Math.min(1, remaining / step),
+          end,
+          delivered: false,
+          producedIds: [],
+        });
+      }
     }
+  }
+
+  private markDelivered(itemId: string, edgeId: EdgeId, nodeId: string, end: 0 | 1): TickArrival {
+    let arrival = this.tickArrivals.get(itemId);
+    if (!arrival) {
+      arrival = { itemId, edgeId, nodeId, at: 0, end, delivered: false, producedIds: [] };
+      this.tickArrivals.set(itemId, arrival);
+    }
+    arrival.delivered = true;
+    return arrival;
+  }
+
+  /** Where an item forwarded by an arrival starts: it spends the unused
+   * part of the tick on the new path, so it keeps moving through the node
+   * instead of resting at its far side. Dock joints carry nothing. */
+  private carriedProgress(arrival: TickArrival | undefined, edgeId: EdgeId): number {
+    if (!arrival || arrival.at <= 0) return 0;
+    const from = this.graph.getEdge(arrival.edgeId);
+    const to = this.graph.getEdge(edgeId);
+    if (!from || !to || !to.active || from.edgeKind === 'dock' || to.edgeKind === 'dock') return 0;
+    return Math.min(MAX_CARRIED_PROGRESS, (1 - arrival.at) * this.tickDt * to.flowRate);
   }
 
   /**
@@ -371,9 +443,11 @@ export class SimEngine {
         const held = Array.isArray(st.returned) ? (st.returned as Item[]) : [];
         this.runtime.set(parent.id, { ...st, returned: [...held, inFlight.item] });
         this.items.delete(itemId);
+        this.markDelivered(itemId, edge.id, parent.id, 0);
         this.events.push({ kind: 'delivered', itemId, nodeId: parent.id, edgeId: edge.id });
       } else if (handling === 'deposit') {
         this.items.delete(itemId);
+        this.markDelivered(itemId, edge.id, parent.id, 0);
         if (!this.depositReturned(parent, edge, inFlight.item, ctx)) {
           // Refused: park it (never lose money); the node warns until it clears.
           const cur = this.runtime.get(parent.id) ?? {};
@@ -386,6 +460,7 @@ export class SimEngine {
         const absorbed = typeof st.absorbedCount === 'number' ? st.absorbedCount : 0;
         this.runtime.set(parent.id, { ...st, absorbedCount: absorbed + 1 });
         this.items.delete(itemId);
+        this.markDelivered(itemId, edge.id, parent.id, 0);
         this.events.push({ kind: 'consumed', itemId, nodeId: parent.id, edgeId: edge.id });
       }
     }
@@ -421,7 +496,8 @@ export class SimEngine {
       this.items.delete(itemId);
       this.events.push({ kind: 'delivered', itemId, nodeId: targetNode.id, edgeId: edge.id });
 
-      this.applyActions(result.actions, targetNode.id);
+      const arrival = this.markDelivered(itemId, edge.id, targetNode.id, 1);
+      this.applyActions(result.actions, targetNode.id, arrival);
     }
   }
 
@@ -585,13 +661,16 @@ export class SimEngine {
     }
   }
 
-  private applyActions(actions: Action[], originNodeId?: string): void {
+  private applyActions(actions: Action[], originNodeId?: string, arrival?: TickArrival): void {
     for (const action of actions) {
+      if (action.type === 'send' || action.type === 'forward' || action.type === 'sendBack') {
+        arrival?.producedIds.push(action.item.id);
+      }
       if (action.type === 'send') {
-        this.items.set(action.item.id, { item: action.item, edgeId: action.edgeId, progress: 0 });
+        this.items.set(action.item.id, { item: action.item, edgeId: action.edgeId, progress: this.carriedProgress(arrival, action.edgeId) });
         this.events.push({ kind: 'spawned', itemId: action.item.id, nodeId: originNodeId, edgeId: action.edgeId });
       } else if (action.type === 'forward') {
-        this.items.set(action.item.id, { item: action.item, edgeId: action.edgeId, progress: 0 });
+        this.items.set(action.item.id, { item: action.item, edgeId: action.edgeId, progress: this.carriedProgress(arrival, action.edgeId) });
         this.events.push({ kind: 'forwarded', itemId: action.item.id, nodeId: originNodeId, edgeId: action.edgeId });
       } else if (action.type === 'sendBack') {
         // Enters at the TARGET end, already travelling back to the source.

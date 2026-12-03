@@ -106,6 +106,33 @@ function strokeCurveOffset(
   ctx.stroke();
 }
 
+/** How far a belt's ticks have travelled, in world units. `flowRate` is
+ * progress per TICK, so this takes the sim's tick clock rather than
+ * seconds -- that keeps belt and items together at any tick length. */
+export function beltPhaseDistance(simTicks: number, flowRate: number, pathLength: number): number {
+  return simTicks * flowRate * pathLength;
+}
+
+/** A ring that swells and fades around a node as an item lands in it.
+ * `age` runs 0..1. */
+export function drawArrivalPulse(
+  ctx: CanvasRenderingContext2D,
+  screen: Point,
+  nodeRadius: number,
+  age: number,
+  color: string,
+): void {
+  const eased = 1 - (1 - age) * (1 - age);
+  ctx.save();
+  ctx.globalAlpha *= 0.75 * (1 - age);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = Math.max(1, nodeRadius * 0.14 * (1 - age));
+  ctx.beginPath();
+  ctx.arc(screen.x, screen.y, nodeRadius * (1.05 + 0.45 * eased), 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+}
+
 /** Perpendicular tick marks along the belt, offset by `phaseDistance`
  * (world units) so they scroll — the "animated dash" conveyor look
  * (design doc §5.2 table). `phaseDistance` is expected to grow over

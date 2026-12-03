@@ -86,6 +86,11 @@ export function defaultVerbForTargetKind(kind: NodeDef['kind'] | undefined): str
 }
 
 const evaluateSignals: PerTickHook = (node, state, outputEdges, _dt, _makeItemId, ctx) => {
+  // Neutral until commanded: with no signal ever received, say nothing,
+  // so the target keeps its own default (a Source keeps spawning, a Gate
+  // stays shut). Reading "no signal" as false switched Sources off.
+  if (state.open === undefined) return { newState: state, actions: [] };
+
   const sensorLevel = state.open === true;
 
   const out = outputEdges.find((e) => e.active && e.edgeKind === 'signal');

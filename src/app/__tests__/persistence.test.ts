@@ -49,9 +49,9 @@ function buildSampleState(): {
   floorLayout.setNodePosition('merge', { x: 100, y: -60 });
   floorLayout.setNodePosition('snk1', { x: 380, y: -60 });
 
-  graph.addEdge({ id: 'e1', source: 'src', target: 'dist', sourcePort: 0, targetPort: 0, flowRate: 0.2, active: true });
-  graph.addEdge({ id: 'e2', source: 'dist', target: 'merge', sourcePort: 0, targetPort: 0, flowRate: 0.2, active: true });
-  graph.addEdge({ id: 'e3', source: 'merge', target: 'snk1', sourcePort: 0, targetPort: 0, flowRate: 0.2, active: true });
+  graph.addEdge({ id: 'e1', source: 'src', target: 'dist', sourcePort: 0, targetPort: 4, flowRate: 0.2, active: true });
+  graph.addEdge({ id: 'e2', source: 'dist', target: 'merge', sourcePort: 0, targetPort: 4, flowRate: 0.2, active: true });
+  graph.addEdge({ id: 'e3', source: 'merge', target: 'snk1', sourcePort: 0, targetPort: 4, flowRate: 0.2, active: true });
 
   floorLayout.setEdgeCurve('e1', 'src', 'dist', 0.2);
   floorLayout.setEdgeCurve('e2', 'dist', 'merge', 0); // linear path type

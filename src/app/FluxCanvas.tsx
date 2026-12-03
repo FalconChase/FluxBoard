@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import { Camera, type Viewport } from '../floor/camera';
 import { NODE_RADIUS, bodyGap, type AnchorHit, type FloorLayout } from '../floor/floorLayout';
-import { InterpolatedSimDriver } from '../floor/interpolatedSim';
+import { InterpolatedSimDriver, MAX_FRAME_DELTA_MS } from '../floor/interpolatedSim';
 import { GraphModel } from '../core/GraphModel';
 import { SimEngine, type SimSnapshot } from '../core/SimEngine';
 import type { EdgeDef, EdgeId, ItemType, NodeDef, NodeId, NodeKind } from '../core/types';
@@ -18,6 +18,8 @@ import {
   getItemRotation,
   drawCurveSelectionHighlight,
   drawDockSeam,
+  beltPhaseDistance,
+  drawArrivalPulse,
   type EdgeStyle,
 } from '../skin/pathSkin';
 import { octagonVertices, isPointInOctagon, octagonPortAnchor, octagonPortDirection } from '../skin/octagon';
@@ -1158,7 +1160,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       driver.update(nowMs, itemSizeOf);
 
       if (lastFrameMs !== null) {
-        const frameDeltaMs = Math.max(0, nowMs - lastFrameMs);
+        const frameDeltaMs = Math.min(MAX_FRAME_DELTA_MS, Math.max(0, nowMs - lastFrameMs));
         if (driver.isRunning()) animElapsedMs += frameDeltaMs;
       }
       lastFrameMs = nowMs;
@@ -1402,7 +1404,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           continue;
         }
         const skin = skinConfig.getEdgeSkin(edge.id);
-        const beltPhase = (elapsedMs / 1000) * edge.flowRate * curve.totalLength;
+        const beltPhase = beltPhaseDistance(driver.getSimTicks(), edge.flowRate, curve.totalLength);
         // Copper glow (design doc §5.5, 2026-09-09): reads whichever
         // end of THIS edge is a Sensor (direction-agnostic, per
         // Falcon) and uses that Sensor's own last-evaluated condition
@@ -1725,6 +1727,13 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         if ((sel?.type === 'node' && sel.id === node.id) || isMultiSelected || inMarquee) {
           drawNodeSelectionRing(ctx!, screen, r, camera.zoom);
         }
+      }
+
+      // Arrival pulses, over the nodes that just took an item in.
+      for (const pulse of driver.getArrivalPulses()) {
+        const pos = floorLayout.getNodePosition(pulse.nodeId);
+        if (!pos) continue;
+        drawArrivalPulse(ctx!, camera.worldToScreen(pos, viewport), NODE_RADIUS * camera.zoom, pulse.age, objectRegistry.resolve(pulse.type).color);
       }
 
       // --- Annotations (INSERT tab, Falcon 2026-09-09): free-
