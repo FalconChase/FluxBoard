@@ -26,6 +26,10 @@ export interface Item {
   hideValue?: boolean;
   /** An order travelling from a Market Agent to an Order Book. */
   order?: OrderTicket;
+  /** Money lent by this Debt: an Agent taking it in trades on margin. */
+  loanFrom?: NodeId;
+  /** A Market Agent's repayment to its lender, from this Agent. */
+  repayFrom?: NodeId;
 }
 
 export interface OrderLeg {
@@ -35,11 +39,15 @@ export interface OrderLeg {
   limit: number;
   /** A resting position: waits in the book instead of trading. */
   post?: boolean;
+  /** A block trade: fills whatever the book holds and moves the price. */
+  block?: boolean;
 }
 
 export interface OrderTicket {
   agentId: NodeId;
   legs: OrderLeg[];
+  /** A margin call: pull the Agent's resting orders and sell everything. */
+  liquidate?: boolean;
   /** Ticks an unfilled triggered order stays in the book. */
   ttl: number;
 }
@@ -165,6 +173,7 @@ export type NodeKind =
   /** Market Agent: a trader with its own cash and units that sends buy and
    * sell orders to an Order Book. See agent.ts. */
   | 'agent'
+  | 'desk'
   /** Order Book & Chart: matches orders and keeps the price history it
    * draws as a chart card. See orderbook.ts. */
   | 'orderbook'

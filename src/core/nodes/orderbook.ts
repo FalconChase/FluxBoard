@@ -1,12 +1,13 @@
 import type { RuntimeState } from '../NodeRuntimeState';
 import type { NodeDef } from '../types';
-import { RESTING_TTL, SHOCK_OWNER, SIM_OWNER, applyShock, cancelOrders, cloneMarket, createMarket, marketSettings, submitOrder, tickMarket, type Market } from '../market';
+import { RESTING_TTL, SHOCK_OWNER, SIM_OWNER, applyShock, blockTrade, cancelOrders, cloneMarket, createMarket, forceSell, marketSettings, submitOrder, tickMarket, type Market } from '../market';
 import type { NodeBehavior, OnItemArrival, PerTickHook } from './contract';
 
 /**
  * Order Book & Chart: keeps the book and price history (market.ts) in
- * `state.market`. Three things arrive on its inputs:
- *  - an order from an Agent: matched or left resting;
+ * `state.market`. Its traders are Market Agents, wired in directly or
+ * through a Trading Desk; their orders are matched or left resting. Boards
+ * saved before that rule may still wire other things in:
  *  - money: a demand shock, bought at market for what it's worth;
  *  - any other object: a supply shock, `config.itemUnits` sold at market.
  * A signal wire (from a Command) fires a shock of `config.shockUnits` on
@@ -32,10 +33,12 @@ function market(node: NodeDef, state: RuntimeState): Market {
 const onItemArrival: OnItemArrival = (item, node, state) => {
   const m = market(node, state);
   if (item.order) {
-    const { agentId, legs, ttl } = item.order;
+    const { agentId, legs, ttl, liquidate } = item.order;
     m.received[agentId] = (m.received[agentId] ?? 0) + 1;
-    for (const leg of legs) {
-      submitOrder(m, { owner: agentId, side: leg.side, qty: leg.qty, limit: leg.limit, post: leg.post, ttl: leg.post ? RESTING_TTL : ttl });
+    if (liquidate) forceSell(m, agentId, legs.reduce((sum, l) => sum + (l.side === 'sell' ? l.qty : 0), 0));
+    else for (const leg of legs) {
+      if (leg.block) blockTrade(m, agentId, leg.side, leg.qty, leg.limit);
+      else submitOrder(m, { owner: agentId, side: leg.side, qty: leg.qty, limit: leg.limit, post: leg.post, ttl: leg.post ? RESTING_TTL : ttl });
     }
   } else if (typeof item.value === 'number') {
     applyShock(m, 'buy', item.value > 0 ? Math.max(1, Math.floor(item.value / m.last)) : 0);

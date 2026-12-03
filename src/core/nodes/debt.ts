@@ -31,6 +31,11 @@ import { monthlyFromAnnualPct } from './yield';
  *    more is DUE (everything owed is due once the term ends); the node
  *    is OVERDUE while total paid is less than total due. No late fee.
  *
+ *  - MARGIN: wired with a Market Agent, the loan funds its trading and
+ *    its forced-sale repayments come back along the same path (margin.ts).
+ *    `config.lendAtStart` lends once by itself on each run from Day 1, so
+ *    a replay borrows again.
+ *
  * State (integer centavos): principal, interest, paidTotal, dueTotal,
  * installment, loanDay, loanPending, lastDay, lastLoanSeq.
  */
@@ -86,11 +91,15 @@ const onItemArrival: OnItemArrival = (item, _node, state, _out, arrivalEdge, mak
     actions.push({ type: 'sendBack', edgeId: arrivalEdge.id, item: back });
   }
   const paidTotal = num(state.paidTotal) + pay;
+  // A Market Agent counts these to know its repayment has landed.
+  const counted = item.repayFrom
+    ? { repayments: { ...(state.repayments as Record<string, number> | undefined), [item.repayFrom]: num((state.repayments as Record<string, number> | undefined)?.[item.repayFrom]) + 1 } }
+    : {};
   const cleared = principal + interest <= 0;
   return {
     newState: cleared
-      ? { ...state, principal: 0, interest: 0, paidTotal: 0, dueTotal: 0, installment: 0, loanDay: undefined, lastPaid: pay }
-      : { ...state, principal, interest, paidTotal, lastPaid: pay },
+      ? { ...state, ...counted, principal: 0, interest: 0, paidTotal: 0, dueTotal: 0, installment: 0, loanDay: undefined, lastPaid: pay }
+      : { ...state, ...counted, principal, interest, paidTotal, lastPaid: pay },
     actions,
   };
 };
@@ -135,26 +144,30 @@ const onTick: PerTickHook = (node, state, outputEdges, _dt, makeItemId, ctx) => 
   // Manual loan: one per bump of config.loanSeq, only while nothing is owed.
   const seq = typeof node.config.loanSeq === 'number' ? node.config.loanSeq : 0;
   const lastSeq = typeof state.lastLoanSeq === 'number' ? state.lastLoanSeq : seq;
+  const lend = (): boolean => {
+    if (principal + interest > 0 || loanPending > 0) return false;
+    const amount = pesoToCentavos(typeof node.config.loanAmount === 'number' ? node.config.loanAmount : 0);
+    if (amount <= 0) return false;
+    principal = amount;
+    interest = 0;
+    paidTotal = 0;
+    dueTotal = 0;
+    loanDay = day;
+    installment = debtInstallment(amount, rate, term);
+    loanPending = amount;
+    return true;
+  };
   if (seq > lastSeq && lane) {
-    for (let i = lastSeq; i < seq; i++) {
-      if (principal + interest > 0 || loanPending > 0) continue;
-      const amount = pesoToCentavos(typeof node.config.loanAmount === 'number' ? node.config.loanAmount : 0);
-      if (amount <= 0) continue;
-      principal = amount;
-      interest = 0;
-      paidTotal = 0;
-      dueTotal = 0;
-      loanDay = day;
-      installment = debtInstallment(amount, rate, term);
-      loanPending = amount;
-    }
+    for (let i = lastSeq; i < seq; i++) lend();
   }
+  let autoLent = state.autoLent === true;
+  if (!autoLent && node.config.lendAtStart === true && lane) autoLent = lend();
 
   const actions: Action[] = [];
   if (lane && loanPending > 0) {
     const itemType = typeof node.config.itemType === 'string' ? node.config.itemType : 'money';
     if (!ctx.edgeHasRoom || ctx.edgeHasRoom(lane.id, itemType)) {
-      const item: Item = { id: makeItemId(), type: itemType, value: loanPending };
+      const item: Item = { id: makeItemId(), type: itemType, value: loanPending, loanFrom: node.id };
       const label = node.config.currencyLabel;
       if (label === 'peso' || label === 'dollar') item.currency = label;
       if (node.config.showTokenValue === false) item.hideValue = true;
@@ -166,6 +179,7 @@ const onTick: PerTickHook = (node, state, outputEdges, _dt, makeItemId, ctx) => 
   return {
     newState: {
       ...state,
+      ...(autoLent ? { autoLent } : {}),
       lastDay: day,
       lastLoanSeq: seq,
       principal,

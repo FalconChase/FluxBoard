@@ -38,6 +38,9 @@ import {
 } from '../skin/marketSkin';
 import { drawProgressCard, progressSeries, progressSymbol } from '../skin/progressSkin';
 import { progressHistory } from '../core/nodes/progress';
+import { marginView, type Liquidation } from '../core/nodes/margin';
+import { marketRoute } from '../core/nodes/desk';
+import type { Market } from '../core/market';
 import {
   drawPathUnder,
   drawPathOver,
@@ -1839,9 +1842,12 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           drawNodeLockBadge(ctx!, screen, r, camera.zoom);
         }
         if (node.kind === 'agent') {
-          const wire = graph.outputEdges(node.id).find((e) => e.active && e.edgeKind !== 'signal' && graph.getNode(e.target)?.kind === 'orderbook');
-          const book = wire ? graph.getNode(wire.target) : undefined;
-          drawAgentReadout(ctx!, node, state, book && { node: book, state: engine.getNodeState(book.id) ?? {} }, screen, r, camera.zoom);
+          const book = marketRoute(graph.outputEdges(node.id), (id) => graph.getNode(id), (id) => graph.outputEdges(id))?.book;
+          const bookState = book && (engine.getNodeState(book.id) ?? {});
+          const view = marginView(node, state, bookState?.market as Market | undefined, (id) => graph.getNode(id), (id) => engine.getNodeState(id));
+          const liquidation = state.liquidation as Liquidation | undefined;
+          const margin = view.borrowed > 0 || liquidation ? { view, liquidation, elapsedMs } : undefined;
+          drawAgentReadout(ctx!, node, state, book && { node: book, state: bookState! }, screen, r, camera.zoom, margin);
         }
         // Account (2026-10-24): "reveal obligations" -- a pill beside
         // each wired output port with what that port must pay, red

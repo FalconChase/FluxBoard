@@ -464,6 +464,25 @@ const orderBookIcon: IconDrawFn = (ctx, cx, cy, size) => {
   }
 };
 
+/** Three seats feeding one line. */
+const deskIcon: IconDrawFn = (ctx, cx, cy, size) => {
+  const s = size * 0.5;
+  ctx.lineWidth = Math.max(1, size * 0.08);
+  ctx.beginPath();
+  for (const dx of [-0.65, 0, 0.65]) {
+    ctx.moveTo(cx + dx * s, cy - 0.45 * s);
+    ctx.lineTo(cx, cy + 0.2 * s);
+  }
+  ctx.moveTo(cx, cy + 0.2 * s);
+  ctx.lineTo(cx, cy + 0.75 * s);
+  ctx.stroke();
+  for (const dx of [-0.65, 0, 0.65]) {
+    ctx.beginPath();
+    ctx.arc(cx + dx * s, cy - 0.55 * s, 0.2 * s, 0, Math.PI * 2);
+    ctx.fill();
+  }
+};
+
 /** A rising line under a dashed goal. */
 const progressIcon: IconDrawFn = (ctx, cx, cy, size) => {
   const s = size * 0.55;
@@ -508,6 +527,7 @@ export const nodeIcons = {
   deductive: deductiveIcon,
   debt: debtIcon,
   agent: agentIcon,
+  desk: deskIcon,
   orderbook: orderBookIcon,
   progress: progressIcon,
 } as const;

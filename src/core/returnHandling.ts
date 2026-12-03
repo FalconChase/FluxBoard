@@ -19,6 +19,13 @@ import type { Item, NodeDef } from './types';
  */
 export type ReturnHandling = 'absorb' | 'hold' | 'deposit';
 
+/** Margin money is never swallowed: a loan coming back to the Agent that
+ * borrows it, or a repayment coming back to its lender, is always taken in. */
+export function returnHandlingFor(node: NodeDef, item: Item): ReturnHandling {
+  if ((node.kind === 'agent' && item.loanFrom) || (node.kind === 'debt' && item.repayFrom)) return 'deposit';
+  return returnHandling(node);
+}
+
 export function returnHandling(node: NodeDef): ReturnHandling {
   if (node.kind === 'source') return 'absorb';
   const v = node.config.onReturn;

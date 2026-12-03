@@ -134,6 +134,19 @@ export function formatMarket(cents: number, symbol: string): string {
 }
 const MAX_ORDERS_PER_SIDE = 200;
 
+/** The companies an Order Book can list. A board holds one book for each. */
+export const COMPANIES = [
+  { symbol: 'ACME', startPrice: 100 },
+  { symbol: 'NOVA', startPrice: 42 },
+  { symbol: 'ZENITH', startPrice: 250 },
+  { symbol: 'ORCA', startPrice: 18 },
+  { symbol: 'PIXEL', startPrice: 75 },
+] as const;
+export const MAX_ORDER_BOOKS = COMPANIES.length;
+
+/** The first company none of these names has taken. */
+export const nextCompany = (taken: readonly unknown[]): (typeof COMPANIES)[number] => COMPANIES.find((c) => !taken.includes(c.symbol)) ?? COMPANIES[0];
+
 export type SimIntensity = 'calm' | 'normal' | 'wild';
 const SIM_VOLATILITY: Record<SimIntensity, number> = { calm: 0.005, normal: 0.012, wild: 0.032 };
 
@@ -266,6 +279,9 @@ export interface Order {
   ttl?: number;
   /** Only ever rests: priced just short of the other side instead of trading. */
   post?: boolean;
+  /** Fill what can be filled up to `limit` now and return the rest, whose
+   * cash or units stay with the caller. */
+  immediate?: boolean;
 }
 
 /**
@@ -301,7 +317,7 @@ export function submitOrder(m: Market, order: Order): number {
     m.trades += 1;
     recordPrice(m, best.price, qty);
   }
-  if (left > 0 && limit !== undefined) {
+  if (left > 0 && limit !== undefined && !order.immediate) {
     // What rests must stop short of the other side (a position that would
     // have traded, or one's own order in the way), so the book never crosses.
     const best = other[0]?.price;
@@ -333,6 +349,36 @@ function expireOrders(m: Market): void {
       if (book[i]!.expires <= m.ticks) refund(m, side, book.splice(i, 1)[0]!);
     }
   }
+}
+
+/** Closes a trader's position by force: their resting orders are pulled and
+ * `units`, plus whatever they had offered, are sold at market. What the bids
+ * can't absorb is taken up below them (1% lower per 100 units, at most 25%),
+ * so the position always closes and the price and volume show it. */
+export function forceSell(m: Market, owner: string, units: number): void {
+  let qty = Math.max(0, Math.floor(units));
+  for (let i = m.asks.length - 1; i >= 0; i--) {
+    if (m.asks[i]!.owner === owner) qty += m.asks.splice(i, 1)[0]!.qty;
+  }
+  cancelOrders(m, owner);
+  blockTrade(m, owner, 'sell', qty);
+}
+
+/** A trader's massive order: it takes what the book holds, and the rest is
+ * filled off the book at a price moved 1% per 100 units, at most 25%. A buy
+ * has set aside `limit` a unit and gets back what it didn't need. */
+export function blockTrade(m: Market, owner: string, side: Side, units: number, limit = 0): void {
+  const qty = Math.max(0, Math.floor(units));
+  if (qty === 0) return;
+  const left = submitOrder(m, { owner, side, qty, ...(side === 'buy' ? { limit, immediate: true } : {}) });
+  if (left === 0) return;
+  const move = Math.min(0.25, left / 10000);
+  const moved = Math.max(1, Math.round(m.last * (side === 'buy' ? 1 + move : 1 - move)));
+  const price = side === 'buy' ? Math.min(limit, moved) : moved;
+  if (side === 'buy') credit(m, owner, (limit - price) * left, left);
+  else credit(m, owner, price * left, 0);
+  recordPrice(m, price, left);
+  m.fair = price;
 }
 
 /** A sudden market order. What the book can't absorb still moves the price:

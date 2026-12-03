@@ -7,6 +7,7 @@ import type { NodeDef } from '../core/types';
 import type { RuntimeState } from '../core/NodeRuntimeState';
 import { createMarket, depthLevels, formatMarket, marketSettings, marketSymbol, type Candle, type Market } from '../core/market';
 import { AGENT_ROLES, agentHoldings, agentIsAuto, agentRoleOf } from '../core/nodes/agent';
+import { formatLeverage, type Liquidation, type MarginView } from '../core/nodes/margin';
 import { NODE_RADIUS } from '../floor/floorLayout';
 import type { Point } from '../floor/bezier';
 import { roundRectPath } from './canvasUtil';
@@ -275,6 +276,14 @@ const ACTION_BADGE: Record<string, { label: string; color: string }> = {
   wait: { label: 'WAIT', color: '#64748b' },
 };
 
+/** A margin trader's loan, as the readout shows it. */
+export interface MarginBadge {
+  view: MarginView;
+  liquidation: Liquidation | undefined;
+  /** Wall clock for the warning's flash. */
+  elapsedMs: number;
+}
+
 function pill(ctx: CanvasRenderingContext2D, value: string, x: number, y: number, size: number, fill: string, color: string, stroke?: string): void {
   ctx.font = `700 ${size}px ${FONT}`;
   const w = ctx.measureText(value).width + size;
@@ -300,8 +309,12 @@ export function drawAgentReadout(
   center: Point,
   radius: number,
   zoom: number,
+  margin?: MarginBadge,
 ): void {
-  if (zoom < 0.35 || node.config.hideBadge === true) return;
+  if (zoom < 0.35) return;
+  // A margin call is shown even on an Agent whose holdings are hidden.
+  if (margin?.liquidation) drawMarginCall(ctx, margin, book ? marketSymbol(book.node.config) : '', center, radius, zoom);
+  if (node.config.hideBadge === true) return;
   const held = agentHoldings(node.id, node.config, state, book?.state.market as Market | undefined);
   const sym = book ? marketSymbol(book.node.config) : '';
   const size = Math.max(8, 10.5 * zoom);
@@ -310,12 +323,43 @@ export function drawAgentReadout(
   pill(ctx, `${formatMarket(held.cash, sym)} · ${held.shares} sh`, center.x, center.y + radius + size * 1.2, size, '#ffffff', '#0f172a', '#334155');
   pill(ctx, `${AGENT_ROLES[agentRoleOf(node.config)].label} · ${auto ? 'AUTO' : 'MANUAL'}`, center.x, center.y + radius + size * 3, size * 0.85, 'rgba(15, 23, 42, 0.8)', '#e2e8f0');
   const badge = !book ? { label: 'NO BOOK', color: '#b45309' } : ACTION_BADGE[String(state.action)];
-  if (badge) pill(ctx, badge.label, center.x, center.y - radius - size, size * 0.9, badge.color, '#ffffff');
+  if (badge && !margin?.liquidation) pill(ctx, badge.label, center.x, center.y - radius - size, size * 0.9, badge.color, '#ffffff');
+  if (margin && margin.view.borrowed > 0 && !margin.liquidation) {
+    const { view } = margin;
+    const price = view.liqPrice === undefined ? 'covered by cash' : `liq ${formatMarket(view.liqPrice, sym)}`;
+    pill(ctx, `${formatLeverage(view.leverage)} · ${price}`, center.x, center.y + radius + size * 4.8, size, '#fef3c7', '#92400e', '#f59e0b');
+  }
   ctx.restore();
 }
 
-export const ORDER_COLORS: Record<string, string> = { 'order-buy': '#16a34a', 'order-sell': '#dc2626', 'order-post': '#4f46e5' };
-const ORDER_LABELS: Record<string, string> = { 'order-buy': 'BUY', 'order-sell': 'SELL', 'order-post': 'LIMIT' };
+/** The flashing MARGIN CALL warning, then what came of it. */
+function drawMarginCall(ctx: CanvasRenderingContext2D, margin: MarginBadge, sym: string, center: Point, radius: number, zoom: number): void {
+  const liq = margin.liquidation!;
+  const size = Math.max(9, 12 * zoom);
+  const y = center.y - radius - size * 1.1;
+  ctx.save();
+  if (liq.stage === 'closed') {
+    pill(ctx, 'LIQUIDATED', center.x, y, size, '#7f1d1d', '#ffffff', '#fecaca');
+    const result = liq.shortfall > 0 ? `${formatMarket(liq.shortfall, sym)} unpaid` : 'loan repaid';
+    pill(ctx, result, center.x, center.y + radius + size * 4.4, size * 0.9, '#fee2e2', '#7f1d1d', '#dc2626');
+  } else {
+    const lit = margin.elapsedMs % 600 < 360;
+    const beat = (margin.elapsedMs % 900) / 900;
+    ctx.globalAlpha = 0.7 * (1 - beat);
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = Math.max(1.5, 3 * zoom);
+    ctx.beginPath();
+    ctx.arc(center.x, center.y, radius * (1.15 + beat * 0.8), 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    pill(ctx, '\u26A0 MARGIN CALL', center.x, y, size, lit ? '#dc2626' : '#fbbf24', lit ? '#ffffff' : '#450a0a', '#ffffff');
+    pill(ctx, liq.stage === 'selling' ? 'forced sell' : 'repaying lender', center.x, center.y + radius + size * 4.4, size * 0.9, '#fee2e2', '#7f1d1d', '#dc2626');
+  }
+  ctx.restore();
+}
+
+export const ORDER_COLORS: Record<string, string> = { 'order-buy': '#16a34a', 'order-sell': '#dc2626', 'order-post': '#4f46e5', 'order-liquidate': '#b91c1c', 'order-block-buy': '#15803d', 'order-block-sell': '#b91c1c' };
+const ORDER_LABELS: Record<string, string> = { 'order-buy': 'BUY', 'order-sell': 'SELL', 'order-post': 'LIMIT', 'order-liquidate': 'FORCED SELL', 'order-block-buy': 'BLOCK BUY', 'order-block-sell': 'BLOCK SELL' };
 
 export const isOrderType = (type: string): boolean => type in ORDER_COLORS;
 

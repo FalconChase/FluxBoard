@@ -31,9 +31,9 @@ import {
 } from '../skin/annotationIcons';
 import { theme } from './theme';
 import { MARKET_VERBS, type MarketVerb } from '../core/market';
-import { isObserverEdge } from '../core/nodes/progress';
+import { isSideEdge } from '../core/nodes/margin';
 import { ProgressFields } from './ProgressFields';
-import { AgentFields, OrderBookFields } from './MarketFields';
+import { AgentFields, DeskFields, OrderBookFields } from './MarketFields';
 import { nodeKindLabel } from '../skin/nodeSkin';
 
 interface PropertiesPanelProps {
@@ -587,7 +587,8 @@ function NodeProperties({
       {node.kind === 'yield' && <YieldFields node={node} onChange={patch} graph={graph} objectRegistry={objectRegistry} />}
       {node.kind === 'debt' && <DebtFields node={node} onChange={patch} graph={graph} objectRegistry={objectRegistry} />}
       {node.kind === 'account' && <AccountFields node={node} onChange={patch} graph={graph} objectRegistry={objectRegistry} />}
-      {node.kind === 'agent' && <AgentFields node={node} onChange={patch} graph={graph} onCommand={(verb) => onMarketCommand(nodeId, verb)} />}
+      {node.kind === 'desk' && <DeskFields node={node} graph={graph} />}
+      {node.kind === 'agent' && <AgentFields node={node} onChange={patch} graph={graph} getNodeState={getNodeState} onCommand={(verb) => onMarketCommand(nodeId, verb)} />}
       {node.kind === 'orderbook' && <OrderBookFields node={node} onChange={patch} graph={graph} onCommand={(verb) => onMarketCommand(nodeId, verb)} />}
 
       {node.kind === 'progress' && <ProgressFields node={node} graph={graph} skinConfig={skinConfig} getNodeState={getNodeState} onChange={patch} />}
@@ -1061,8 +1062,8 @@ function SingleOutputSidePicker({
   floorLayout: FloorLayout;
 }) {
   const capacity = getPortCapacity(kind);
-  // Progress Graph links don't use up the node's one output.
-  const outputEdges = graph.outputEdges(nodeId).filter((e) => !isObserverEdge(e, (id) => graph.getNode(id)));
+  // Side links (Progress Graph, margin repayment) don't use up the node's one output.
+  const outputEdges = graph.outputEdges(nodeId).filter((e) => !isSideEdge(e, (id) => graph.getNode(id)));
   const [, forceRender] = useState(0);
 
   if (capacity.maxOutputs !== 1 || outputEdges.length !== 1) return null;
@@ -3072,10 +3073,15 @@ function DebtFields({
   const inEdge = graph.inputEdges(node.id).find((e) => e.edgeKind !== 'signal' && e.edgeKind !== 'dock');
   const hasOutput = graph.outputEdges(node.id).some((e) => e.edgeKind !== 'signal' && e.edgeKind !== 'dock');
   const hasLane = !!inEdge || hasOutput;
+  const margin =
+    graph.inputEdges(node.id).some((e) => graph.getNode(e.source)?.kind === 'agent') ||
+    graph.outputEdges(node.id).some((e) => graph.getNode(e.target)?.kind === 'agent');
 
   return (
     <>
-      {inEdge ? (
+      {margin ? (
+        <p style={{ fontSize: 11, color: theme.success }}>✓ Margin lender to a Market Agent: the loan funds its trades, and a margin call's repayment comes back along the same path.</p>
+      ) : inEdge ? (
         <p style={{ fontSize: 11, color: theme.success }}>
           ✓ Wired to the borrower: repayments come in, the loan goes back out along the same path.
         </p>
@@ -3084,7 +3090,7 @@ function DebtFields({
       ) : (
         <p style={{ fontSize: 11, color: theme.danger }}>⚠ Draw a path from the borrower's account to this node.</p>
       )}
-      {inEdge && !inEdge.twoWay && (
+      {!margin && inEdge && !inEdge.twoWay && (
         <p style={{ fontSize: 10, color: theme.accentStrong }}>
           Tip: switch that path to two-way so it draws arrows both ways.
         </p>
@@ -3163,6 +3169,10 @@ function DebtFields({
       >
         Send loan
       </button>
+      <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
+        <input type="checkbox" checked={node.config.lendAtStart === true} onChange={(e) => onChange({ lendAtStart: e.target.checked })} />
+        Also lend automatically from Day 1 (so Reset and replays borrow again)
+      </label>
       <div style={rowStyle}>
         <label style={labelStyle}>Item type</label>
         <ItemTypeSelect value={itemType} objectRegistry={objectRegistry} onChange={(v) => onChange({ itemType: v })} />

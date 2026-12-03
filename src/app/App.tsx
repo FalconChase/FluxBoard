@@ -7,7 +7,7 @@ import { createAutosave } from './autosave';
 import { createCommitScheduler } from './commitScheduler';
 import { ProjectsHub, type HubTab } from './ProjectsHub';
 import { nodeKindLabel } from '../skin/nodeSkin';
-import { MARKET_VERBS, type MarketVerb } from '../core/market';
+import { MAX_ORDER_BOOKS, nextCompany, MARKET_VERBS, type MarketVerb } from '../core/market';
 import { NameProjectDialog, SaveTemplateDialog } from './TemplateDialogs';
 import { aspectLabel, cloneFromTemplate, saveTemplate, templateData, type Template, type TemplateCamera } from './templates';
 import { CursorStore } from './cursorStore';
@@ -28,7 +28,8 @@ import type { EdgeId, NodeId, NodeKind } from '../core/types';
 import { shapeCenter, flipPoints, type Point } from '../floor/bezier';
 import { SkinConfig } from '../skin/SkinConfig';
 import { getPortCapacity, isDockCompatible, applicableOutputCap, relevantOutputEdges } from '../core/nodes/portCapacity';
-import { isObserverEdge, progressWiringError } from '../core/nodes/progress';
+import { progressWiringError } from '../core/nodes/progress';
+import { isSideEdge, isSideLink } from '../core/nodes/margin';
 import type { EdgeStyle } from '../skin/pathSkin';
 import { LeftPanel } from './LeftPanel';
 import { Ribbon, type RibbonTab } from './Ribbon';
@@ -310,8 +311,11 @@ function defaultConfigFor(kind: NodeKind): Record<string, unknown> {
 /** Market wiring: Agents only talk to an Order Book, which only listens. A
  * message when the pair can't be connected. */
 function marketWiringError(source: NodeKind, target: NodeKind): string | undefined {
-  if (source === 'orderbook') return 'An Order Book has no outputs — wire Agents, money or a Command into it.';
-  if (source === 'agent' && target !== 'orderbook') return 'A Market Agent only sends orders to an Order Book.';
+  if (source === 'orderbook') return 'An Order Book has no outputs — wire Agents, a Trading Desk or a Command into it.';
+  if (source === 'desk' && target !== 'orderbook') return 'A Trading Desk passes orders on to an Order Book only.';
+  if (source === 'agent' && target !== 'orderbook' && target !== 'desk' && target !== 'debt') return 'A Market Agent sends orders to an Order Book or Trading Desk, or repayments to a Debt.';
+  if (target === 'desk' && source !== 'agent') return 'Only Market Agents plug into a Trading Desk.';
+  if (target === 'orderbook' && source !== 'agent' && source !== 'desk' && source !== 'command') return 'An Order Book only takes Market Agents or a Trading Desk. For a sudden shock, add an Agent with a Shock role.';
   if (source === 'sensor' && (target === 'orderbook' || target === 'agent')) return "A Sensor can't drive the market directly — wire it through a Command node.";
   return undefined;
 }
@@ -2092,6 +2096,12 @@ export function App() {
       }
     }
 
+    const copiedBooks = sourceIds.filter((id) => graph.getNode(id)?.kind === 'orderbook').length;
+    if (copiedBooks > 0 && orderBooks().length + copiedBooks > MAX_ORDER_BOOKS) {
+      flashMessage(`Can't duplicate — a board holds up to ${MAX_ORDER_BOOKS} Order Books, one per company.`);
+      return;
+    }
+
     const idMap = new Map<NodeId, NodeId>();
     const newIds: NodeId[] = [];
     for (const oldId of sourceIds) {
@@ -2103,7 +2113,7 @@ export function App() {
       // safe (design doc §4.4), and this guarantees editing the copy
       // (e.g. a sorter's rules array) never mutates the original's
       // config through a shared reference.
-      graph.addNode({ id: newId, kind: node.kind, config: JSON.parse(JSON.stringify(node.config)) });
+      graph.addNode({ id: newId, kind: node.kind, config: { ...JSON.parse(JSON.stringify(node.config)), ...(node.kind === 'orderbook' ? newListing() : {}) } });
       floorLayout.setNodePosition(newId, pos);
       idMap.set(oldId, newId);
       newIds.push(newId);
@@ -2240,6 +2250,10 @@ export function App() {
     updateSelection({ type: 'multi', nodeIds: selection.nodeIds, edgeIds: selection.edgeIds, sketchIds: selection.sketchIds });
   }
 
+  const orderBooks = () => graph.getAllNodes().filter((n) => n.kind === 'orderbook');
+  /** The company a new Order Book lists: one no other book has. */
+  const newListing = () => nextCompany(orderBooks().map((n) => n.config.symbol));
+
   function handlePlaceNode(kind: NodeKind, worldPoint: Point): void {
     // Falcon, 2026-09-05: "dont allow overlapping of nodes and paths
     // ... even creating new node it will hardblock if attempted or
@@ -2251,8 +2265,12 @@ export function App() {
       flashMessage("Can't place there \u2014 it would overlap another node.");
       return;
     }
+    if (kind === 'orderbook' && orderBooks().length >= MAX_ORDER_BOOKS) {
+      flashMessage(`A board holds up to ${MAX_ORDER_BOOKS} Order Books, one per company.`);
+      return;
+    }
     const id = `user-node-${nextIdRef.current++}`;
-    graph.addNode({ id, kind, config: defaultConfigFor(kind) });
+    graph.addNode({ id, kind, config: { ...defaultConfigFor(kind), ...(kind === 'orderbook' ? newListing() : {}) } });
     floorLayout.setNodePosition(id, worldPoint);
     updateSelection({ type: 'node', id });
     setPlacementKind(null);
@@ -2367,7 +2385,7 @@ export function App() {
 
     const targetCap = getPortCapacity(targetNode.kind);
     const outCap = applicableOutputCap(sourceNode.kind, willBeWireEdge);
-    if (!isObserver && outCap !== undefined && relevantOutputEdges(sourceNode.kind, ownOutputs(sourceNodeId), willBeWireEdge).length >= outCap) {
+    if (!isSideLink(sourceNode.kind, targetNode.kind) && outCap !== undefined && relevantOutputEdges(sourceNode.kind, ownOutputs(sourceNodeId), willBeWireEdge).length >= outCap) {
       flashMessage(
         `A ${sourceNode.kind} can only have ${outCap}${willBeWireEdge ? ' wire' : ''} output${outCap === 1 ? '' : 's'}.`,
       );
@@ -2429,10 +2447,10 @@ export function App() {
     updateSelection({ type: 'edge', id });
   }
 
-  /** A node's outputs, leaving out Progress Graph links: being watched
-   * takes none of its output slots. */
+  /** A node's outputs, leaving out the links that take none of its output
+   * slots (Progress Graph links, margin repayment paths). */
   function ownOutputs(nodeId: NodeId) {
-    return graph.outputEdges(nodeId).filter((e) => !isObserverEdge(e, (id) => graph.getNode(id)));
+    return graph.outputEdges(nodeId).filter((e) => !isSideEdge(e, (id) => graph.getNode(id)));
   }
 
   /** Docking (design doc §5.6, 2026-09-09 — "attaching the node
@@ -3190,7 +3208,7 @@ export function App() {
 
     const targetCap = getPortCapacity(targetNode.kind);
     const outCap = applicableOutputCap(sourceNode.kind, willBeWireEdge);
-    if (!isObserver && outCap !== undefined && relevantOutputEdges(sourceNode.kind, ownOutputs(sourceNodeId), willBeWireEdge).length >= outCap) {
+    if (!isSideLink(sourceNode.kind, targetNode.kind) && outCap !== undefined && relevantOutputEdges(sourceNode.kind, ownOutputs(sourceNodeId), willBeWireEdge).length >= outCap) {
       flashMessage(`Can't convert \u2014 a ${sourceNode.kind} can only have ${outCap}${willBeWireEdge ? ' wire' : ''} output${outCap === 1 ? '' : 's'}.`);
       return;
     }
@@ -3331,7 +3349,7 @@ export function App() {
       }
       const targetCap = getPortCapacity(targetNode.kind);
       const outCap = applicableOutputCap(sourceNode.kind, willBeWireEdge);
-      if (!isObserver && outCap !== undefined && relevantOutputEdges(sourceNode.kind, ownOutputs(sourceNodeId), willBeWireEdge).length >= outCap) {
+      if (!isSideLink(sourceNode.kind, targetNode.kind) && outCap !== undefined && relevantOutputEdges(sourceNode.kind, ownOutputs(sourceNodeId), willBeWireEdge).length >= outCap) {
         skippedPortFull++;
         continue;
       }

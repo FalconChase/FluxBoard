@@ -84,8 +84,8 @@ export const COMPOUND_NODE_KINDS: NodeKind[] = ['transform', 'mixer'];
 /** Economics category (Falcon, 2026-10-24): nodes that model money.
  * Salary first; Allocator/Expense/Savings are planned. */
 export const ECONOMICS_NODE_KINDS: NodeKind[] = ['salary', 'allocator', 'deductive', 'account', 'yield', 'price', 'debt'];
-/** Charts / Market: the Order Book and Progress charts, and the traders. */
-export const MARKET_NODE_KINDS: NodeKind[] = ['orderbook', 'progress', 'agent'];
+/** Charts / Market: the Order Book and Progress charts, the traders and their desk. */
+export const MARKET_NODE_KINDS: NodeKind[] = ['orderbook', 'progress', 'agent', 'desk'];
 /** Full flat list, both categories concatenated -- kept for any future
  * caller that just needs "every node kind" without caring which
  * category it's in (nothing in this file needs that today; the two

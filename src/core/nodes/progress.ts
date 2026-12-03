@@ -97,11 +97,6 @@ export function trackingEdges(inputEdges: EdgeDef[]): EdgeDef[] {
   return inputEdges.filter((e) => e.active && e.edgeKind === 'signal').slice(0, MAX_TRACKED);
 }
 
-/** An observer link takes none of the tracked node's output slots. */
-export function isObserverEdge(edge: EdgeDef, getNode: (id: NodeId) => NodeDef | undefined): boolean {
-  return getNode(edge.target)?.kind === 'progress';
-}
-
 /** Why `source` may not be wired to `target`, if either is a graph. */
 export function progressWiringError(source: NodeDef, target: NodeDef, targetInputs: EdgeDef[]): string | undefined {
   if (source.kind === 'progress') return 'A Progress Graph only listens — draw the link from the node you want to track INTO the graph.';

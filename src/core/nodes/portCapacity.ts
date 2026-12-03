@@ -222,8 +222,12 @@ export const NATURAL_PORT_CAPACITY: Record<NodeKind, PortCapacity> = {
    * back out along the same wire (or one output wire instead). */
   debt: { maxInputs: 1, maxOutputs: 1 },
   /** Market Agent: money in (adds to its cash), one path out to a book. */
+  // One path to its Order Book; a repayment path to a Debt takes no slot
+  // (see isSideEdge).
   agent: { maxOutputs: 1 },
-  /** Order Book: orders, money, goods and signals in; nothing out. */
+  /** Trading Desk: Agents in, one path on to an Order Book. */
+  desk: { maxOutputs: 1 },
+  /** Order Book: orders from Agents and desks, and signals; nothing out. */
   orderbook: { maxOutputs: 0 },
   // Up to three observer links in (progress.ts's MAX_TRACKED), nothing out.
   progress: { maxInputs: 3, maxOutputs: 0 },

@@ -1,8 +1,11 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import type { GraphModel } from '../core/GraphModel';
-import type { NodeDef } from '../core/types';
-import { MARKET_UNITS, marketSettings, type MarketVerb } from '../core/market';
-import { AGENT_BEHAVIORS, AGENT_ROLES, agentSettings, sidesToRest } from '../core/nodes/agent';
+import type { NodeDef, NodeId } from '../core/types';
+import { COMPANIES, MARKET_UNITS, formatMarket, marketSettings, marketSymbol, type Market, type MarketVerb } from '../core/market';
+import { formatLeverage, maintenancePct, marginView, type Liquidation } from '../core/nodes/margin';
+import type { RuntimeState } from '../core/NodeRuntimeState';
+import { AGENT_BEHAVIORS, AGENT_ROLES, agentSettings, isShockRole, sidesToRest } from '../core/nodes/agent';
+import { marketRoute } from '../core/nodes/desk';
 import { itemShockUnits, shockUnits } from '../core/nodes/orderbook';
 import { CARD_LIMITS, cardSideOf } from '../skin/marketSkin';
 import { theme } from './theme';
@@ -15,19 +18,25 @@ interface FieldsProps {
   onCommand: (verb: MarketVerb) => void;
 }
 
-export function AgentFields({ node, graph, onChange, onCommand }: FieldsProps) {
+export function AgentFields({ node, graph, getNodeState, onChange, onCommand }: FieldsProps & { getNodeState: (id: NodeId) => RuntimeState | undefined }) {
   const s = agentSettings(node.config);
   const role = AGENT_ROLES[s.role];
   const behavior = AGENT_BEHAVIORS.find((b) => b.value === s.behavior)!;
-  const book = graph.outputEdges(node.id).find((e) => e.active && graph.getNode(e.target)?.kind === 'orderbook');
+  const route = routeOf(graph, node.id);
   return (
     <div>
-      <p style={{ ...hintStyle, marginTop: 0, color: book ? theme.success : theme.danger }}>
-        {book ? `✓ Sends orders to ${book.target}.` : '⚠ Not connected — draw a path from this Agent to an Order Book.'}
+      <p style={{ ...hintStyle, marginTop: 0, color: route ? theme.success : theme.danger }}>
+        {route ? `✓ Sends orders to ${route.book.id}${route.edge.target === route.book.id ? '' : ` through ${route.edge.target}`}.` : '⚠ Not connected — draw a path from this Agent to an Order Book, or to a Trading Desk wired to one.'}
       </p>
       <Row label="Role">
         {/* A new role brings its own amounts and style. */}
-        <select aria-label="Role" value={s.role} style={inputStyle} onChange={(e) => onChange({ role: e.target.value, ...ROLE_RESET })}>
+        <select
+          aria-label="Role"
+          value={s.role}
+          style={inputStyle}
+          // A shock role is preprogrammed, so it starts on Automated.
+          onChange={(e) => onChange({ role: e.target.value, ...ROLE_RESET, ...(isShockRole(e.target.value) ? { mode: 'auto' } : isShockRole(s.role) ? { mode: 'manual' } : {}) })}
+        >
           {Object.entries(AGENT_ROLES).map(([value, r]) => (
             <option key={value} value={value}>
               {r.label}
@@ -78,6 +87,10 @@ export function AgentFields({ node, graph, onChange, onCommand }: FieldsProps) {
         <Num label="Auto: every … ticks" value={s.periodTicks} min={1} onCommit={(v) => onChange({ periodTicks: Math.round(v) })} />
       </div>
       <div style={pairStyle}>
+        <Num label="Auto: first move at tick" value={s.startAfter} onCommit={(v) => onChange({ startAfter: Math.round(v) })} />
+        <Num label="Auto: moves (0 = no limit)" value={s.maxTurns} onCommit={(v) => onChange({ maxTurns: Math.round(v) })} />
+      </div>
+      <div style={pairStyle}>
         <Num label="Resting levels" value={s.restLevels} max={6} onCommit={(v) => onChange({ restLevels: Math.round(v) })} />
         <Num label="Resting spread %" value={s.spreadPct} min={0.1} onCommit={(v) => onChange({ spreadPct: v })} />
       </div>
@@ -94,6 +107,8 @@ export function AgentFields({ node, graph, onChange, onCommand }: FieldsProps) {
         already waiting stay until they trade; press Reset to clear them.
       </p>
 
+      <MarginFields node={node} graph={graph} getNodeState={getNodeState} onChange={onChange} />
+
       <div style={headingStyle}>Holdings</div>
       <div style={pairStyle}>
         <Num label="Starting cash" value={s.startCash / 100} onCommit={(v) => onChange({ startCash: v })} />
@@ -102,6 +117,52 @@ export function AgentFields({ node, graph, onChange, onCommand }: FieldsProps) {
       <p style={hintStyle}>Starting amounts apply from Day 1 (press Reset). Money wired into the Agent is added to its cash. Prices are shown in the Order Book's unit.</p>
       <Check label="Show holdings on the board" checked={node.config.hideBadge !== true} onChange={(on) => onChange({ hideBadge: !on })} />
     </div>
+  );
+}
+
+/** Borrowed money: what is owed, the leverage and where a margin call hits. */
+function MarginFields({ node, graph, getNodeState, onChange }: Pick<FieldsProps, 'node' | 'graph' | 'onChange'> & { getNodeState: (id: NodeId) => RuntimeState | undefined }) {
+  // The figures keep up with a running simulation.
+  const [, setBeat] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setBeat((n) => n + 1), 500);
+    return () => window.clearInterval(id);
+  }, []);
+  const book = routeOf(graph, node.id)?.book;
+  const wired = [...graph.inputEdges(node.id).map((e) => e.source), ...graph.outputEdges(node.id).map((e) => e.target)].some((id) => graph.getNode(id)?.kind === 'debt');
+  const state = getNodeState(node.id) ?? {};
+  const market = book ? (getNodeState(book.id)?.market as Market | undefined) : undefined;
+  const view = marginView(node, state, market, (id) => graph.getNode(id), getNodeState);
+  const liq = state.liquidation as Liquidation | undefined;
+  const sym = book ? marketSymbol(book.config) : '';
+  const money = (cents: number): string => formatMarket(cents, sym);
+  const line = (label: string, value: string): ReactNode => (
+    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: theme.text1, marginBottom: 3 }}>
+      <span style={{ color: theme.text3 }}>{label}</span>
+      <strong>{value}</strong>
+    </div>
+  );
+  return (
+    <>
+      <div style={headingStyle}>Margin</div>
+      <Num label="Maintenance margin %" value={maintenancePct(node.config)} max={95} onCommit={(v) => onChange({ maintenancePct: v })} />
+      {view.borrowed > 0 || liq ? (
+        <div style={{ marginBottom: 10 }}>
+          {line('Borrowed', money(view.borrowed))}
+          {line('Own equity', money(view.equity))}
+          {line('Position', `${view.shares} sh · ${money(view.position)}`)}
+          {line('Effective leverage', formatLeverage(view.leverage))}
+          {line('Liquidation price', view.liqPrice === undefined ? 'none' : money(view.liqPrice))}
+          {liq && line('Margin call', liq.stage === 'closed' ? (liq.shortfall > 0 ? `closed, ${money(liq.shortfall)} unpaid` : 'closed, loan repaid') : liq.stage === 'selling' ? 'force selling' : 'repaying')}
+          {liq && line('Sent to lender', money(liq.repaid))}
+        </div>
+      ) : (
+        <p style={hintStyle}>
+          {wired ? 'Debt wired. Press Send loan on it (or tick its Day 1 option); leverage shows once the money arrives.' : 'Draw a path from a Debt node into this Agent to trade on borrowed money.'}
+        </p>
+      )}
+      <p style={hintStyle}>A margin call hits when own equity falls to this share of the position: the Agent sells everything and repays the Debt. It then stops trading until Reset or a new loan.</p>
+    </>
   );
 }
 
@@ -114,7 +175,32 @@ const ROLE_RESET = {
   periodTicks: undefined,
   restLevels: undefined,
   spreadPct: undefined,
+  startAfter: undefined,
+  maxTurns: undefined,
 };
+
+const routeOf = (graph: GraphModel, id: NodeId) => marketRoute(graph.outputEdges(id), (n) => graph.getNode(n), (n) => graph.outputEdges(n));
+
+const agentsInto = (graph: GraphModel, id: NodeId): number =>
+  graph.inputEdges(id).reduce((sum, e) => {
+    const kind = graph.getNode(e.source)?.kind;
+    return sum + (kind === 'agent' ? 1 : kind === 'desk' ? agentsInto(graph, e.source) : 0);
+  }, 0);
+
+/** A Trading Desk has nothing to set: it only shows what is plugged in. */
+export function DeskFields({ node, graph }: Pick<FieldsProps, 'node' | 'graph'>) {
+  const book = graph.outputEdges(node.id).map((e) => graph.getNode(e.target)).find((n) => n?.kind === 'orderbook');
+  const agents = agentsInto(graph, node.id);
+  return (
+    <div>
+      <p style={{ ...hintStyle, marginTop: 0, color: book ? theme.success : theme.danger }}>
+        {book ? `✓ Passes orders on to ${book.id}.` : '⚠ Not connected — draw a path from this desk to an Order Book.'}
+      </p>
+      <p style={hintStyle}>{agents === 0 ? 'No Agents plugged in.' : `${agents} Agent${agents === 1 ? '' : 's'} plugged in.`}</p>
+      <p style={hintStyle}>An extension of the Order Book: wire up to 7 Market Agents into it, and use more desks for more traders. The extra path adds a little travel time to each order.</p>
+    </div>
+  );
+}
 
 function TriggerButtons({ onCommand, all = '' }: { onCommand: FieldsProps['onCommand']; all?: string }) {
   return (
@@ -148,13 +234,37 @@ function Toggle({ label, active, onClick }: { label: string; active: boolean; on
 export function OrderBookFields({ node, graph, onChange, onCommand }: FieldsProps) {
   const s = marketSettings(node.config);
   const inputs = graph.inputEdges(node.id);
-  const agents = inputs.filter((e) => graph.getNode(e.source)?.kind === 'agent').length;
+  const agents = agentsInto(graph, node.id);
+  // Only boards from before the Agents-only rule have anything else wired in.
+  const objects = inputs.some((e) => e.edgeKind !== 'signal' && !['agent', 'desk'].includes(graph.getNode(e.source)?.kind ?? ''));
   const unit = MARKET_UNITS.find((u) => u.value === node.config.currencyLabel)?.value ?? 'none';
   const symbol = typeof node.config.symbol === 'string' ? node.config.symbol : 'ACME';
   const width = typeof node.config.cardWidth === 'number' ? node.config.cardWidth : CARD_LIMITS.defaultW;
   const height = typeof node.config.cardHeight === 'number' ? node.config.cardHeight : CARD_LIMITS.defaultH;
   return (
     <div>
+      <Row label="Company">
+        <select
+          aria-label="Company"
+          value={COMPANIES.some((c) => c.symbol === symbol) ? symbol : ''}
+          style={inputStyle}
+          onChange={(e) => {
+            const company = COMPANIES.find((c) => c.symbol === e.target.value);
+            if (company) onChange({ ...company });
+          }}
+        >
+          {!COMPANIES.some((c) => c.symbol === symbol) && <option value="">Own name</option>}
+          {COMPANIES.map((c) => {
+            const listed = graph.getAllNodes().some((n) => n.id !== node.id && n.kind === 'orderbook' && n.config.symbol === c.symbol);
+            return (
+              <option key={c.symbol} value={c.symbol} disabled={listed}>
+                {c.symbol} (starts at {c.startPrice}){listed ? ' — on another book' : ''}
+              </option>
+            );
+          })}
+        </select>
+      </Row>
+      <p style={hintStyle}>A board holds up to {COMPANIES.length} Order Books, one per company. A new starting price applies from Day 1 (press Reset).</p>
       <Row label="Name on the chart">
         <input aria-label="Name on the chart" value={symbol} maxLength={16} style={inputStyle} onChange={(e) => onChange({ symbol: e.target.value })} />
       </Row>
@@ -231,7 +341,10 @@ export function OrderBookFields({ node, graph, onChange, onCommand }: FieldsProp
       <p style={hintStyle}>The same seed replays the same chart. Starting price and seed apply from Day 1 (press Reset).</p>
 
       <div style={headingStyle}>Shocks</div>
-      <p style={hintStyle}>Money wired in buys at market (demand). Any other object sells (supply). A Command set to Price shock fires the signal shock.</p>
+      <p style={hintStyle}>
+        A Command set to Price shock fires the signal shock. To show who is selling or buying, wire in an Agent with a Shock role instead.
+        {objects ? ' On this board, money wired in also buys at market and any other object sells.' : ''}
+      </p>
       <Row label="Signal shock">
         <select aria-label="Signal shock" value={node.config.signalShock === 'supply' ? 'supply' : 'demand'} style={inputStyle} onChange={(e) => onChange({ signalShock: e.target.value })}>
           <option value="demand">Demand (sudden buying)</option>
@@ -240,7 +353,7 @@ export function OrderBookFields({ node, graph, onChange, onCommand }: FieldsProp
       </Row>
       <div style={pairStyle}>
         <Num label="Signal shock units" value={shockUnits(node.config)} onCommit={(v) => onChange({ shockUnits: Math.round(v) })} />
-        <Num label="Units per object" value={itemShockUnits(node.config)} onCommit={(v) => onChange({ itemUnits: Math.round(v) })} />
+        {objects && <Num label="Units per object" value={itemShockUnits(node.config)} onCommit={(v) => onChange({ itemUnits: Math.round(v) })} />}
       </div>
     </div>
   );

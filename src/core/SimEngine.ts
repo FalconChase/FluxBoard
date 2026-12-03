@@ -3,7 +3,7 @@ import { NodeRuntimeStateStore } from './NodeRuntimeState';
 import { withMarketCommand, type MarketVerb } from './market';
 import { nodeHandlers, type Action, type NodeTickContext } from './nodes/index';
 import type { EdgeDef, EdgeId, Item, NodeDef } from './types';
-import { returnHandling, stuckReturnedOf, type StuckReturnedToken } from './returnHandling';
+import { returnHandlingFor, stuckReturnedOf, type StuckReturnedToken } from './returnHandling';
 
 /**
  * SimEngine — runs ticks over a GraphModel, owns trigger logic, emits
@@ -445,7 +445,7 @@ export class SimEngine {
         continue;
       }
       const st = this.runtime.get(parent.id) ?? {};
-      const handling = returnHandling(parent);
+      const handling = returnHandlingFor(parent, inFlight.item);
       if (handling === 'hold') {
         const held = Array.isArray(st.returned) ? (st.returned as Item[]) : [];
         this.runtime.set(parent.id, { ...st, returned: [...held, inFlight.item] });

@@ -69,11 +69,12 @@ export const nodeSkinDefaults: Record<NodeKind, NodeSkinDefaults> = {
   debt: { fill: '#b91c1c', stroke: '#7f1d1d', icon: nodeIcons.debt },
   // Market: a trader navy and the exchange's near-black.
   agent: { fill: '#1d4ed8', stroke: '#172554', icon: nodeIcons.agent },
+  desk: { fill: '#334155', stroke: '#94a3b8', icon: nodeIcons.desk },
   orderbook: { fill: '#0f172a', stroke: '#64748b', icon: nodeIcons.orderbook },
   progress: { fill: '#115e59', stroke: '#5eead4', icon: nodeIcons.progress },
 };
 
-const KIND_LABELS: Partial<Record<NodeKind, string>> = { orderbook: 'order book', progress: 'progress graph' };
+const KIND_LABELS: Partial<Record<NodeKind, string>> = { orderbook: 'order book', progress: 'progress graph', desk: 'trading desk' };
 
 /** A kind's name as the editor shows it. */
 export const nodeKindLabel = (kind: NodeKind): string => KIND_LABELS[kind] ?? kind;
