@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AUDIO_TAIL_SEC, createExportAudio, planAudio, recordingEnd } from '../exportAudio';
+import { AUDIO_TAIL_SEC, createExportAudio, draggedEndSec, planAudio, recordingEnd } from '../exportAudio';
 import { OverlayClock } from '../overlayClock';
 import { DEFAULT_EXPORT_SETTINGS, estimateSizeMb, h264Level, recorderCandidates, takeFrame } from '../videoExport';
 
@@ -32,6 +32,14 @@ describe('recordingEnd', () => {
   it('lets a typed end win', () => {
     expect(recordingEnd(10, 12, 5)).toEqual({ endSec: 5, reason: 'set' });
     expect(recordingEnd(10, 0, 0)).toEqual({ endSec: 10, reason: 'content' });
+  });
+});
+
+describe('dragged end marker', () => {
+  it('moves in tenths and never reaches 0, which would mean auto', () => {
+    expect(draggedEndSec(25.8, 1.234)).toBe(27);
+    expect(draggedEndSec(6.5, -0.76)).toBe(5.7);
+    expect(draggedEndSec(3, -10)).toBe(0.1);
   });
 });
 

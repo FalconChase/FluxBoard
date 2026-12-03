@@ -779,7 +779,7 @@ export function Ribbon({
                     disabled={isRecordingVideo}
                     placeholder="auto"
                     onChange={(e) => onRecordEndTextChange(e.target.value)}
-                    title="Where Record from Start stops. Leave empty to stop after the last scene, caption or audio."
+                    title="Where playback and Record from Start stop. Leave empty to stop after the last scene, caption or audio. You can also drag the END flag on the Timeline."
                     style={{ width: 46, fontSize: 11, padding: '2px 4px', borderRadius: 4, border: `1px solid ${theme.borderStrong}`, background: theme.bgPanel, color: theme.text1 }}
                   />
                 </label>

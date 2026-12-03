@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import type { OverlayClock } from './overlayClock';
+import { draggedEndSec, type RecordingEnd } from './exportAudio';
 import { GUIDE_PEAKS_PER_SEC, type GuideAudio, type GuideClip } from './guideAudio';
 import { timingMode, type AnnotationLayer } from './annotationLayer';
 import { CameraScene, cameraSceneTimings } from './cameraScenes';
@@ -39,6 +40,9 @@ import { clipLabel, computeClips, dragClip, type ClipDrag, type TextClip } from 
  * drag it to move it in time, drag an edge to change Start or End, click it
  * to select it on the canvas. Items that are always on the board stay off
  * the track unless asked for.
+ *
+ * The end marker shows where playback and Record from Start stop; the tracks
+ * past it are shaded. Drag its flag to set an End, double-click for auto.
  */
 
 const PIXELS_PER_SECOND = 40;
@@ -57,6 +61,7 @@ const MIN_TIMELINE_PANEL_HEIGHT = DEFAULT_TIMELINE_PANEL_HEIGHT;
 const MAX_TIMELINE_PANEL_HEIGHT = 480;
 const RESIZE_HANDLE_HEIGHT = 6;
 const TRACK_LABEL_WIDTH = 84;
+const END_COLOR = '#f59e0b';
 /** Text / Captions track rows (one row per overlapping clip). */
 const TEXT_LANE_HEIGHT = 20;
 const TEXT_LANE_GAP = 2;
@@ -83,6 +88,9 @@ export function TimelinePanel({
   onTogglePlay,
   onSeekEnd,
   guideAudio,
+  getPlannedEnd,
+  onSetEnd,
+  endLocked,
   onImportGuideAudio,
   onRelinkGuideClip,
 }: {
@@ -107,9 +115,16 @@ export function TimelinePanel({
   onTogglePlay: () => void;
   /** Called once a seek (ruler click/drag release, or typing a time) is done, so playback in App can re-align the running scenes to the playhead. */
   onSeekEnd: () => void;
-  /** Guide audio (2026-10-28): one reference audio line holding any number
-   * of non-overlapping blocks; never exported. */
+  /** Guide audio (2026-10-28): one audio line holding any number of
+   * non-overlapping blocks; export can mix it into the video. */
   guideAudio: GuideAudio;
+  /** Where playback and Record from Start stop. Asked on every render, so
+   * the marker follows clips as they are dragged. */
+  getPlannedEnd: () => RecordingEnd;
+  /** Sets the End by hand; null goes back to automatic. */
+  onSetEnd: (sec: number | null) => void;
+  /** True while recording: the end can't be moved. */
+  endLocked: boolean;
   onImportGuideAudio: () => void;
   onRelinkGuideClip: (id: string) => void;
 }) {
@@ -185,13 +200,12 @@ export function TimelinePanel({
 
   const guideClips = guideAudio.getClips();
   const guideDurationSec = guideAudio.getEndSec();
-  const viewDurationSec = Math.max(MIN_VIEW_DURATION_SEC, lastSceneEndSec + 5, lastClipSec + 5, guideDurationSec + 2);
+  const end = getPlannedEnd();
+  const viewDurationSec = Math.max(MIN_VIEW_DURATION_SEC, lastSceneEndSec + 5, lastClipSec + 5, guideDurationSec + 2, end.endSec + 5);
   const contentWidth = viewDurationSec * PIXELS_PER_SECOND;
 
-  // The actual "end of content" (unlike viewDurationSec, no padding/
-  // 30s floor) -- what "reaching the last time block" means for the
-  // auto-pause above.
-  const contentEndSec = timelineContentEndSec(cameraScenes, annotationLayer.getAll(), guideDurationSec);
+  // Where App's end-of-timeline stop pauses playback.
+  const stopSec = end.endSec || timelineContentEndSec(cameraScenes, annotationLayer.getAll(), guideDurationSec);
 
   const playing = overlayClock.isPlaying();
 
@@ -201,10 +215,35 @@ export function TimelinePanel({
    * very next frame, making Play look broken right after a full
    * playthrough. Mirrors ordinary media-player "replay" behavior. */
   function handlePlayPauseClick(): void {
-    if (!playing && contentEndSec > 0 && overlayClock.getElapsedSec() >= contentEndSec) {
+    if (!playing && stopSec > 0 && overlayClock.getElapsedSec() >= stopSec) {
       overlayClock.seekSec(0);
     }
     onTogglePlay();
+  }
+
+  /** Dragging the end flag sets an End, from where it was grabbed. A press
+   * that doesn't travel sets nothing, so a double-click can reset. */
+  function handleEndPointerDown(e: ReactPointerEvent<HTMLDivElement>): void {
+    e.stopPropagation();
+    e.preventDefault();
+    if (endLocked) return;
+    const originClientX = e.clientX;
+    const originSec = end.endSec;
+    let dragging = false;
+    function onMove(ev: PointerEvent) {
+      const deltaPx = ev.clientX - originClientX;
+      if (!dragging && Math.abs(deltaPx) < CLIP_DRAG_PX) return;
+      dragging = true;
+      onSetEnd(draggedEndSec(originSec, deltaPx / PIXELS_PER_SECOND));
+    }
+    function onUp() {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    }
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   }
 
   /** Shared by clicking the ruler/track background (jump-to-click) and
@@ -345,7 +384,7 @@ export function TimelinePanel({
               })}
             </div>
 
-            {/* Guide audio line: blocks never overlap; reference only, never exported */}
+            {/* Guide audio line: blocks never overlap */}
             <div style={{ position: 'relative', height: TRACK_HEIGHT, borderBottom: `1px solid ${theme.borderSoft}` }}>
               {guideClips.map((clip) => (
                 <GuideBlock key={clip.id} clip={clip} guideAudio={guideAudio} onRelink={onRelinkGuideClip} />
@@ -415,6 +454,8 @@ export function TimelinePanel({
                 ))}
             </div>
 
+            {end.endSec > 0 && <EndMarker end={end} locked={endLocked} onPointerDown={handleEndPointerDown} onReset={() => onSetEnd(null)} />}
+
             <Playhead overlayClock={overlayClock} maxSec={viewDurationSec} />
           </div>
         </div>
@@ -438,6 +479,63 @@ export function TimelinePanel({
         </div>
       </div>
     </div>
+  );
+}
+
+/** The dashed line and "END" flag where playback and Record from Start
+ * stop, with everything after it shaded. Only the flag takes the pointer,
+ * so clips under the line and the shading stay usable. */
+function EndMarker({
+  end,
+  locked,
+  onPointerDown,
+  onReset,
+}: {
+  end: RecordingEnd;
+  locked: boolean;
+  onPointerDown: (e: ReactPointerEvent<HTMLDivElement>) => void;
+  onReset: () => void;
+}) {
+  const left = end.endSec * PIXELS_PER_SECOND;
+  const set = end.reason === 'set';
+  const why = set ? 'set by you' : end.reason === 'audio' ? 'just after the audio' : 'after the last scene or caption';
+  return (
+    <>
+      <div style={{ position: 'absolute', left, right: 0, top: RULER_HEIGHT, bottom: 0, background: 'rgba(0, 0, 0, 0.38)', pointerEvents: 'none' }} />
+      <div style={{ position: 'absolute', left, top: 0, bottom: 0, borderLeft: `1px dashed ${END_COLOR}`, pointerEvents: 'none' }} />
+      <div
+        data-end-marker={end.reason}
+        onPointerDown={onPointerDown}
+        onDoubleClick={onReset}
+        title={
+          locked
+            ? `Playback and the recording stop here (${why})`
+            : `Playback and Record from Start stop here (${why}). Drag to set the End; double-click for auto.`
+        }
+        style={{
+          position: 'absolute',
+          left,
+          top: 3,
+          height: RULER_HEIGHT - 6,
+          padding: '0 5px',
+          borderRadius: '0 8px 8px 0',
+          border: `1px solid ${END_COLOR}`,
+          // A solid flag is an End set by hand; an outlined one is automatic.
+          background: set ? END_COLOR : theme.bgPanel,
+          color: set ? '#1f1300' : END_COLOR,
+          fontSize: 9,
+          fontWeight: 700,
+          lineHeight: `${RULER_HEIGHT - 8}px`,
+          whiteSpace: 'nowrap',
+          cursor: locked ? 'default' : 'ew-resize',
+          userSelect: 'none',
+          touchAction: 'none',
+          zIndex: 1,
+        }}
+      >
+        END {end.endSec.toFixed(1)}s
+      </div>
+    </>
   );
 }
 

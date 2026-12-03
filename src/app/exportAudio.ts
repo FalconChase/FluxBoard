@@ -45,6 +45,12 @@ export function recordingEnd(contentEndSec: number, audioEndSec: number, setSec:
   return { endSec: contentEndSec, reason: 'content' };
 }
 
+/** The End a drag of the Timeline's end marker sets: tenths of a second,
+ * never zero (which would mean "auto"). */
+export function draggedEndSec(originSec: number, deltaSec: number): number {
+  return Math.max(0.1, Math.round((originSec + deltaSec) * 10) / 10);
+}
+
 /** A seek or stall bigger than this reschedules the audio. */
 const RESYNC_SEC = 0.15;
 

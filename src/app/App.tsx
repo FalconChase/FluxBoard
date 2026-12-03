@@ -822,22 +822,28 @@ export function App() {
   const [cameraScenes, setCameraScenes] = useState<CameraScene[]>([]);
 
   // End-of-timeline stop that doesn't depend on the Timeline panel being
-  // open/mounted: whenever the clock plays past the end of all timed
-  // content, park it exactly on the end and pause. (The panel keeps its own
-  // identical check for the visual playhead.)
+  // open/mounted: whenever the clock plays past the end marker, park it
+  // exactly there and pause.
   const cameraScenesLatestRef = useRef(cameraScenes);
   cameraScenesLatestRef.current = cameraScenes;
   /** Where the running "Record from Start" ends; null at all other times. */
   const recordEndRef = useRef<number | null>(null);
+  /** plannedRecordingEnd of the latest render, for the interval below. */
+  const plannedEndRef = useRef<() => number>(() => 0);
   useEffect(() => {
     const id = window.setInterval(() => {
       if (!overlayClock.isPlaying()) return;
-      const end = recordEndRef.current ?? timelineContentEndSec(cameraScenesLatestRef.current, annotationLayer.getAll(), guideAudio.getEndSec());
+      // With nothing to record, guide audio alone can still be listened to.
+      const end =
+        recordEndRef.current ?? (plannedEndRef.current() || timelineContentEndSec(cameraScenesLatestRef.current, annotationLayer.getAll(), guideAudio.getEndSec()));
       if (end > 0 && overlayClock.getElapsedSec() >= end) {
         // Pause first, so the playhead rests exactly on the end and a clip
         // ending there still counts as on.
         overlayClock.pause();
         overlayClock.seekSec(end);
+        // An end set before the last scene stops the scenes too. (A recording
+        // is wound up by handleCanvasFrame.)
+        if (recordEndRef.current === null) stopSceneAnimation();
       }
     }, 100);
     return () => window.clearInterval(id);
@@ -1387,6 +1393,8 @@ export function App() {
     const typed = recordEndText.trim() === '' ? undefined : Number(recordEndText);
     return recordingEnd(content, audioEnd, Number.isFinite(typed) ? typed : undefined);
   }
+
+  plannedEndRef.current = () => plannedRecordingEnd().endSec;
 
   // What the ribbon shows about the next export. Captions and audio change
   // without re-rendering App, so it is polled.
@@ -3568,6 +3576,9 @@ export function App() {
           onTogglePlay={handleToggleTimelinePlayback}
           onSeekEnd={handleTimelineSeekEnd}
           guideAudio={guideAudio}
+          getPlannedEnd={plannedRecordingEnd}
+          onSetEnd={(sec) => setRecordEndText(sec === null ? '' : String(sec))}
+          endLocked={isRecordingVideo}
           onImportGuideAudio={handleImportGuideAudio}
           onRelinkGuideClip={handleRelinkGuideClip}
         />
