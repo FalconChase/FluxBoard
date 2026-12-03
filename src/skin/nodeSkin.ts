@@ -67,7 +67,15 @@ export const nodeSkinDefaults: Record<NodeKind, NodeSkinDefaults> = {
   deductive: { fill: '#0369a1', stroke: '#0c4a6e', icon: nodeIcons.deductive },
   // Debt (Economics, 2026-10-28) -- red: money owed.
   debt: { fill: '#b91c1c', stroke: '#7f1d1d', icon: nodeIcons.debt },
+  // Market: a trader navy and the exchange's near-black.
+  agent: { fill: '#1d4ed8', stroke: '#172554', icon: nodeIcons.agent },
+  orderbook: { fill: '#0f172a', stroke: '#64748b', icon: nodeIcons.orderbook },
 };
+
+const KIND_LABELS: Partial<Record<NodeKind, string>> = { orderbook: 'order book' };
+
+/** A kind's name as the editor shows it. */
+export const nodeKindLabel = (kind: NodeKind): string => KIND_LABELS[kind] ?? kind;
 
 /**
  * A badge only makes sense on a node that actually HOLDS something —

@@ -1,3 +1,4 @@
+import type { MarketVerb } from '../market';
 import type { Item, NodeDef, EdgeDef, NodeId, EdgeId } from '../types';
 import type { RuntimeState } from '../NodeRuntimeState';
 
@@ -86,7 +87,9 @@ export type Action =
   | { type: 'consume'; item: Item }
   | { type: 'signal'; edgeId: string; value: boolean }
   | { type: 'pulse'; edgeId: string }
-  | { type: 'resetSignal'; edgeId: string; value: boolean };
+  | { type: 'resetSignal'; edgeId: string; value: boolean }
+  /** A one-shot instruction to a Market Agent or Order Book. */
+  | { type: 'command'; edgeId: string; verb: MarketVerb };
 
 export interface OnItemArrivalResult {
   newState: RuntimeState;

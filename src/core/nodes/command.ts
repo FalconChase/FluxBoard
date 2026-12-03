@@ -1,4 +1,5 @@
 import type { NodeDef } from '../types';
+import { isMarketVerb } from '../market';
 import type { Action, NodeBehavior, PerTickHook } from './contract';
 
 /**
@@ -82,6 +83,8 @@ import type { Action, NodeBehavior, PerTickHook } from './contract';
 export function defaultVerbForTargetKind(kind: NodeDef['kind'] | undefined): string {
   if (kind === 'gate') return 'open';
   if (kind === 'source') return 'activate';
+  if (kind === 'orderbook') return 'shock';
+  if (kind === 'agent') return 'trigger';
   return 'reset';
 }
 
@@ -107,6 +110,14 @@ const evaluateSignals: PerTickHook = (node, state, outputEdges, _dt, _makeItemId
   }
 
   const verb = typeof node.config.verb === 'string' ? node.config.verb : defaultVerbForTargetKind(targetKind);
+
+  // Market instructions are one-shot: sent on each rising edge, whatever the
+  // duration setting says.
+  if (targetKind === 'agent' || (targetKind === 'orderbook' && isMarketVerb(verb))) {
+    const rising = sensorLevel && state.lastCommandedOn !== true;
+    const actions: Action[] = out && rising ? [{ type: 'command', edgeId: out.id, verb: isMarketVerb(verb) ? verb : 'trigger' }] : [];
+    return { newState: { ...state, lastCommandedOn: sensorLevel }, actions };
+  }
 
   // Source's 'reset' verb (2026-09-11 follow-up, this file's own
   // header comment has the full rationale): same "duration doesn't

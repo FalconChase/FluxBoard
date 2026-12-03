@@ -1,0 +1,351 @@
+/**
+ * Drawing for the market nodes: the Order Book's chart card (candles or
+ * line, optional depth ladder), the Agent's balance readout and the order
+ * tokens on their paths. A view of the Logic layer's state only.
+ */
+import type { NodeDef } from '../core/types';
+import type { RuntimeState } from '../core/NodeRuntimeState';
+import { createMarket, depthLevels, formatMarket, marketSettings, marketSymbol, type Candle, type Market } from '../core/market';
+import { AGENT_ROLES, agentHoldings, agentIsAuto, agentRoleOf } from '../core/nodes/agent';
+import { NODE_RADIUS } from '../floor/floorLayout';
+import type { Point } from '../floor/bezier';
+import { roundRectPath } from './canvasUtil';
+
+export type CardSide = 'above' | 'below' | 'left' | 'right';
+export type ChartStyle = 'candles' | 'line';
+
+export const CARD_LIMITS = { minW: 240, maxW: 900, minH: 150, maxH: 600, defaultW: 380, defaultH: 230 } as const;
+const CARD_GAP = NODE_RADIUS + 14;
+
+export interface CardRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const clamp = (v: unknown, lo: number, hi: number, fallback: number): number =>
+  Math.min(hi, Math.max(lo, typeof v === 'number' && Number.isFinite(v) ? v : fallback));
+
+export function cardSideOf(config: Record<string, unknown>): CardSide {
+  const side = config.cardSide;
+  return side === 'below' || side === 'left' || side === 'right' ? side : 'above';
+}
+
+/** The chart card's place in world units, beside its node. */
+export function marketCardRect(node: Point, config: Record<string, unknown>): CardRect {
+  const w = clamp(config.cardWidth, CARD_LIMITS.minW, CARD_LIMITS.maxW, CARD_LIMITS.defaultW);
+  const h = clamp(config.cardHeight, CARD_LIMITS.minH, CARD_LIMITS.maxH, CARD_LIMITS.defaultH);
+  switch (cardSideOf(config)) {
+    case 'above':
+      return { x: node.x - w / 2, y: node.y - CARD_GAP - h, w, h };
+    case 'below':
+      return { x: node.x - w / 2, y: node.y + CARD_GAP, w, h };
+    case 'left':
+      return { x: node.x - CARD_GAP - w, y: node.y - h / 2, w, h };
+    case 'right':
+      return { x: node.x + CARD_GAP, y: node.y - h / 2, w, h };
+  }
+}
+
+/** The corner that is dragged to resize: the one furthest from the node. */
+export function cardHandlePoint(node: Point, config: Record<string, unknown>): Point {
+  const r = marketCardRect(node, config);
+  const side = cardSideOf(config);
+  return { x: side === 'left' ? r.x : r.x + r.w, y: side === 'above' ? r.y : r.y + r.h };
+}
+
+/** The card size that puts the resize corner at `point`. */
+export function cardSizeFor(node: Point, config: Record<string, unknown>, point: Point): { cardWidth: number; cardHeight: number } {
+  const side = cardSideOf(config);
+  // Centred cards grow both ways; side cards grow away from the node.
+  const w = side === 'above' || side === 'below' ? Math.abs(point.x - node.x) * 2 : Math.abs(point.x - node.x) - CARD_GAP;
+  const h = side === 'above' ? node.y - CARD_GAP - point.y : side === 'below' ? point.y - node.y - CARD_GAP : Math.abs(point.y - node.y) * 2;
+  return {
+    cardWidth: Math.round(clamp(w, CARD_LIMITS.minW, CARD_LIMITS.maxW, CARD_LIMITS.defaultW)),
+    cardHeight: Math.round(clamp(h, CARD_LIMITS.minH, CARD_LIMITS.maxH, CARD_LIMITS.defaultH)),
+  };
+}
+
+export function marketOf(node: NodeDef, state: RuntimeState): Market {
+  return (state.market as Market | undefined) ?? createMarket(marketSettings(node.config), node.id);
+}
+
+const UP = '#22c55e';
+const DOWN = '#ef4444';
+const TEXT = '#e2e8f0';
+const DIM = '#94a3b8';
+const GRID = 'rgba(148, 163, 184, 0.16)';
+const FONT = 'system-ui, sans-serif';
+
+function text(ctx: CanvasRenderingContext2D, value: string, x: number, y: number, size: number, color: string, align: CanvasTextAlign = 'left', weight = 500): void {
+  ctx.font = `${weight} ${size}px ${FONT}`;
+  ctx.fillStyle = color;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'middle';
+  ctx.fillText(value, x, y);
+}
+
+/** Draws the card at `topLeft` (screen pixels), `zoom` screen pixels per
+ * world unit; everything inside is laid out in world units. */
+export function drawMarketCard(ctx: CanvasRenderingContext2D, node: NodeDef, state: RuntimeState, topLeft: Point, zoom: number, w: number, h: number): void {
+  const m = marketOf(node, state);
+  const config = node.config;
+  const sym = marketSymbol(config);
+  const money = (cents: number): string => formatMarket(cents, sym);
+  const symbol = typeof config.symbol === 'string' && config.symbol.trim() ? config.symbol.trim() : 'ACME';
+  const showDepth = config.showDepth !== false;
+  const style: ChartStyle = config.chartStyle === 'line' ? 'line' : 'candles';
+
+  ctx.save();
+  ctx.translate(topLeft.x, topLeft.y);
+  ctx.scale(zoom, zoom);
+  roundRectPath(ctx, 0, 0, w, h, 10);
+  ctx.fillStyle = '#0b1220';
+  ctx.fill();
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = '#334155';
+  ctx.stroke();
+  ctx.clip();
+
+  const ladderW = showDepth ? Math.min(112, Math.round(w * 0.3)) : 0;
+  const axisW = 46;
+  const plot = { x: 10, y: 52, w: w - 10 - axisW - ladderW - 4, h: h - 52 - 10 };
+  const slot = 8;
+  const count = Math.max(2, Math.floor(plot.w / slot));
+  const candles: Candle[] = m.candles.slice(-count);
+  const first = candles[0]!;
+  const open = m.open ?? first.o;
+  const change = open > 0 ? ((m.last - open) / open) * 100 : 0;
+  const changeColor = change >= 0 ? UP : DOWN;
+
+  // Header: name and current price, then the change since Day 1 and the
+  // units traded since Day 1.
+  text(ctx, symbol, 10, 17, 13, TEXT, 'left', 700);
+  const nameW = ctx.measureText(symbol).width;
+  text(ctx, money(m.last), 18 + nameW, 17, 18, changeColor, 'left', 800);
+  const sign = m.last >= open ? '+' : '-';
+  const delta = `${m.last >= open ? '▲' : '▼'} ${sign}${money(Math.abs(m.last - open))} (${sign}${Math.abs(change).toFixed(2)}%)`;
+  text(ctx, delta, 10, 37, 11, changeColor, 'left', 700);
+  const deltaW = ctx.measureText(delta).width;
+  text(ctx, `Vol ${m.volume.toLocaleString('en-US')}`, 22 + deltaW, 37, 11, TEXT, 'left', 600);
+  if (config.simulator === true) text(ctx, 'SIMULATOR', w - 10, 17, 8, DIM, 'right', 700);
+
+  let hi = Math.max(...candles.map((c) => c.h));
+  let lo = Math.min(...candles.map((c) => c.l));
+  const pad = Math.max((hi - lo) * 0.12, hi * 0.005, 1);
+  hi += pad;
+  lo -= pad;
+  const volumeH = plot.h * 0.16;
+  const priceH = plot.h - volumeH - 4;
+  const yOf = (p: number): number => plot.y + ((hi - p) / (hi - lo)) * priceH;
+  const xOf = (i: number): number => plot.x + (count - candles.length + i) * (plot.w / count) + plot.w / count / 2;
+
+  ctx.lineWidth = 1;
+  for (let i = 0; i <= 3; i++) {
+    const p = hi - ((hi - lo) * i) / 3;
+    const y = yOf(p);
+    ctx.strokeStyle = GRID;
+    ctx.beginPath();
+    ctx.moveTo(plot.x, y);
+    ctx.lineTo(plot.x + plot.w, y);
+    ctx.stroke();
+    text(ctx, money(Math.round(p)), plot.x + plot.w + 4, y, 9, DIM);
+  }
+
+  const maxVol = Math.max(1, ...candles.map((c) => c.v));
+  const body = Math.max(2, plot.w / count - 2.5);
+  candles.forEach((c, i) => {
+    const x = xOf(i);
+    const color = c.c >= c.o ? UP : DOWN;
+    const vh = (c.v / maxVol) * volumeH;
+    ctx.fillStyle = c.c >= c.o ? 'rgba(34, 197, 94, 0.35)' : 'rgba(239, 68, 68, 0.35)';
+    ctx.fillRect(x - body / 2, plot.y + plot.h - vh, body, vh);
+    if (style !== 'candles') return;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(x, yOf(c.h));
+    ctx.lineTo(x, yOf(c.l));
+    ctx.stroke();
+    ctx.fillStyle = color;
+    const top = yOf(Math.max(c.o, c.c));
+    ctx.fillRect(x - body / 2, top, body, Math.max(1.2, yOf(Math.min(c.o, c.c)) - top));
+  });
+
+  if (style === 'line') {
+    const points = candles.map((c, i) => ({ x: xOf(i), y: yOf(c.c) }));
+    const trace = (): void => {
+      ctx.beginPath();
+      points.forEach((p, i) => {
+        if (i === 0) return ctx.moveTo(p.x, p.y);
+        const before = points[i - 1]!;
+        const mid = (before.x + p.x) / 2;
+        ctx.bezierCurveTo(mid, before.y, mid, p.y, p.x, p.y);
+      });
+    };
+    if (points.length > 1) {
+      const fill = ctx.createLinearGradient(0, plot.y, 0, plot.y + priceH);
+      fill.addColorStop(0, change >= 0 ? 'rgba(34, 197, 94, 0.35)' : 'rgba(239, 68, 68, 0.35)');
+      fill.addColorStop(1, 'rgba(15, 23, 42, 0)');
+      trace();
+      ctx.lineTo(points[points.length - 1]!.x, plot.y + priceH);
+      ctx.lineTo(points[0]!.x, plot.y + priceH);
+      ctx.closePath();
+      ctx.fillStyle = fill;
+      ctx.fill();
+      trace();
+      ctx.strokeStyle = changeColor;
+      ctx.lineWidth = 2;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+    }
+  }
+
+  // Last price marker.
+  const lastY = yOf(m.last);
+  ctx.setLineDash([3, 3]);
+  ctx.strokeStyle = changeColor;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(plot.x, lastY);
+  ctx.lineTo(plot.x + plot.w, lastY);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  roundRectPath(ctx, plot.x + plot.w + 1, lastY - 7, axisW - 2, 14, 3);
+  ctx.fillStyle = changeColor;
+  ctx.fill();
+  text(ctx, money(m.last), plot.x + plot.w + 4, lastY + 0.5, 9, '#0b1220', 'left', 700);
+
+  if (m.volume === 0 && config.simulator !== true) {
+    const waiting = m.bids.length + m.asks.length === 0 ? 'Waiting for orders' : 'No trades yet';
+    text(ctx, waiting, plot.x + plot.w / 2, plot.y + priceH / 2 - 14, 12, DIM, 'center', 600);
+  }
+
+  if (showDepth) drawLadder(ctx, m, { x: w - ladderW, y: 48, w: ladderW, h: h - 48 }, money);
+  ctx.restore();
+}
+
+function drawLadder(ctx: CanvasRenderingContext2D, m: Market, box: CardRect, money: (cents: number) => string): void {
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(box.x, box.y);
+  ctx.lineTo(box.x, box.y + box.h);
+  ctx.stroke();
+  const rows = Math.max(2, Math.min(6, Math.floor((box.h - 34) / 28)));
+  const asks = depthLevels(m.asks, rows);
+  const bids = depthLevels(m.bids, rows);
+  const max = Math.max(1, ...asks.map((l) => l.qty), ...bids.map((l) => l.qty));
+  const rowH = Math.min(15, (box.h - 34) / (rows * 2));
+  const middle = box.y + 14 + rows * rowH + 7;
+  text(ctx, 'PRICE', box.x + 7, box.y + 6, 8, DIM, 'left', 700);
+  text(ctx, 'SIZE', box.x + box.w - 7, box.y + 6, 8, DIM, 'right', 700);
+  const row = (level: { price: number; qty: number }, y: number, color: string, tint: string): void => {
+    const width = (level.qty / max) * (box.w - 8);
+    ctx.fillStyle = tint;
+    ctx.fillRect(box.x + box.w - 4 - width, y - rowH / 2 + 1, width, rowH - 2);
+    text(ctx, money(level.price), box.x + 7, y, 9, color, 'left', 600);
+    text(ctx, String(level.qty), box.x + box.w - 7, y, 9, TEXT, 'right');
+  };
+  asks.forEach((l, i) => row(l, middle - 7 - (i + 0.5) * rowH, DOWN, 'rgba(239, 68, 68, 0.22)'));
+  bids.forEach((l, i) => row(l, middle + 7 + (i + 0.5) * rowH, UP, 'rgba(34, 197, 94, 0.22)'));
+  const spread = asks[0] && bids[0] ? `spread ${money(asks[0].price - bids[0].price)}` : 'no spread';
+  text(ctx, spread, box.x + box.w / 2, middle, 8.5, DIM, 'center', 600);
+}
+
+/** The resize grip, shown while the Order Book is selected. */
+export function drawCardHandle(ctx: CanvasRenderingContext2D, at: Point, zoom: number): void {
+  const r = Math.max(4, 6 * zoom);
+  ctx.save();
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = '#2563eb';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.rect(at.x - r, at.y - r, r * 2, r * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+const ACTION_BADGE: Record<string, { label: string; color: string }> = {
+  buy: { label: 'BUY', color: '#16a34a' },
+  sell: { label: 'SELL', color: '#dc2626' },
+  post: { label: 'LIMIT ORDERS', color: '#4f46e5' },
+  wait: { label: 'WAIT', color: '#64748b' },
+};
+
+function pill(ctx: CanvasRenderingContext2D, value: string, x: number, y: number, size: number, fill: string, color: string, stroke?: string): void {
+  ctx.font = `700 ${size}px ${FONT}`;
+  const w = ctx.measureText(value).width + size;
+  const h = size * 1.55;
+  roundRectPath(ctx, x - w / 2, y - h / 2, w, h, h / 2);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  if (stroke) {
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+  }
+  text(ctx, value, x, y + 0.5, size, color, 'center', 700);
+}
+
+/** What the Agent owns under it (in its Order Book's unit), its role and mode
+ * below that, and its latest move above it. */
+export function drawAgentReadout(
+  ctx: CanvasRenderingContext2D,
+  node: NodeDef,
+  state: RuntimeState,
+  book: { node: NodeDef; state: RuntimeState } | undefined,
+  center: Point,
+  radius: number,
+  zoom: number,
+): void {
+  if (zoom < 0.35 || node.config.hideBadge === true) return;
+  const held = agentHoldings(node.id, node.config, state, book?.state.market as Market | undefined);
+  const sym = book ? marketSymbol(book.node.config) : '';
+  const size = Math.max(8, 10.5 * zoom);
+  const auto = agentIsAuto(node.config, state);
+  ctx.save();
+  pill(ctx, `${formatMarket(held.cash, sym)} · ${held.shares} sh`, center.x, center.y + radius + size * 1.2, size, '#ffffff', '#0f172a', '#334155');
+  pill(ctx, `${AGENT_ROLES[agentRoleOf(node.config)].label} · ${auto ? 'AUTO' : 'MANUAL'}`, center.x, center.y + radius + size * 3, size * 0.85, 'rgba(15, 23, 42, 0.8)', '#e2e8f0');
+  const badge = !book ? { label: 'NO BOOK', color: '#b45309' } : ACTION_BADGE[String(state.action)];
+  if (badge) pill(ctx, badge.label, center.x, center.y - radius - size, size * 0.9, badge.color, '#ffffff');
+  ctx.restore();
+}
+
+export const ORDER_COLORS: Record<string, string> = { 'order-buy': '#16a34a', 'order-sell': '#dc2626', 'order-post': '#4f46e5' };
+const ORDER_LABELS: Record<string, string> = { 'order-buy': 'BUY', 'order-sell': 'SELL', 'order-post': 'LIMIT' };
+
+export const isOrderType = (type: string): boolean => type in ORDER_COLORS;
+
+/** An order on its way: a pulsing BUY, SELL or LIMIT label. */
+export function drawOrderToken(ctx: CanvasRenderingContext2D, at: Point, zoom: number, type: string, elapsedMs: number): void {
+  const color = ORDER_COLORS[type] ?? '#4f46e5';
+  const label = ORDER_LABELS[type] ?? 'ORDER';
+  // Resting orders are quieter than ones that are about to trade.
+  const resting = type === 'order-post';
+  const size = Math.max(7, (resting ? 8 : 10.5) * zoom);
+  const beat = (elapsedMs % 700) / 700;
+  ctx.save();
+  ctx.font = `800 ${size}px ${FONT}`;
+  const w = ctx.measureText(label).width + size * 1.2;
+  const h = size * 1.7;
+  if (!resting) {
+    const grow = h * 0.4 * beat;
+    ctx.globalAlpha = 0.6 * (1 - beat);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(1, 2 * zoom);
+    roundRectPath(ctx, at.x - w / 2 - grow, at.y - h / 2 - grow, w + grow * 2, h + grow * 2, h / 2 + grow);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+  roundRectPath(ctx, at.x - w / 2, at.y - h / 2, w, h, h / 2);
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = Math.max(1, 1.4 * zoom);
+  ctx.stroke();
+  text(ctx, label, at.x, at.y + 0.5, size, '#ffffff', 'center', 800);
+  ctx.restore();
+}

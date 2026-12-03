@@ -1,0 +1,66 @@
+import type { RuntimeState } from '../NodeRuntimeState';
+import type { NodeDef } from '../types';
+import { RESTING_TTL, SHOCK_OWNER, SIM_OWNER, applyShock, cancelOrders, cloneMarket, createMarket, marketSettings, submitOrder, tickMarket, type Market } from '../market';
+import type { NodeBehavior, OnItemArrival, PerTickHook } from './contract';
+
+/**
+ * Order Book & Chart: keeps the book and price history (market.ts) in
+ * `state.market`. Three things arrive on its inputs:
+ *  - an order from an Agent: matched or left resting;
+ *  - money: a demand shock, bought at market for what it's worth;
+ *  - any other object: a supply shock, `config.itemUnits` sold at market.
+ * A signal wire (from a Command) fires a shock of `config.shockUnits` on
+ * each rising edge or pulse, `config.signalShock` 'demand' | 'supply'; its
+ * other verbs are relayed to every wired Agent (they read `state.command`).
+ * The built-in simulator (`config.simulator`, off by default) trades on its
+ * own, so the chart can also move with nothing wired to it.
+ */
+
+function number(v: unknown, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+
+export const shockUnits = (config: Record<string, unknown>): number => Math.max(0, Math.round(number(config.shockUnits, 200)));
+export const itemShockUnits = (config: Record<string, unknown>): number => Math.max(0, Math.round(number(config.itemUnits, 50)));
+
+/** The node's market, as a copy that may be changed. */
+function market(node: NodeDef, state: RuntimeState): Market {
+  const current = state.market as Market | undefined;
+  return current ? cloneMarket(current) : createMarket(marketSettings(node.config), node.id);
+}
+
+const onItemArrival: OnItemArrival = (item, node, state) => {
+  const m = market(node, state);
+  if (item.order) {
+    const { agentId, legs, ttl } = item.order;
+    m.received[agentId] = (m.received[agentId] ?? 0) + 1;
+    for (const leg of legs) {
+      submitOrder(m, { owner: agentId, side: leg.side, qty: leg.qty, limit: leg.limit, post: leg.post, ttl: leg.post ? RESTING_TTL : ttl });
+    }
+  } else if (typeof item.value === 'number') {
+    applyShock(m, 'buy', item.value > 0 ? Math.max(1, Math.floor(item.value / m.last)) : 0);
+  } else {
+    applyShock(m, 'sell', itemShockUnits(node.config));
+  }
+  return { newState: { ...state, market: m }, actions: [{ type: 'consume', item }] };
+};
+
+const onTick: PerTickHook = (node, state, _outputEdges, _dt, _makeItemId, ctx) => {
+  const m = market(node, state);
+  // A deleted Agent takes its resting orders with it.
+  if (ctx) {
+    for (const owner of new Set([...m.bids, ...m.asks].map((o) => o.owner))) {
+      if (owner !== SIM_OWNER && owner !== SHOCK_OWNER && !ctx.getNode(owner)) cancelOrders(m, owner);
+    }
+  }
+  const open = state.open === true;
+  const pulses = number(state.pulseSeq, 0);
+  let fired = Math.max(0, pulses - number(state.shockPulseSeq, 0));
+  if (open && state.shockOpen !== true) fired += 1;
+  const side = node.config.signalShock === 'supply' ? 'sell' : 'buy';
+  for (let i = 0; i < fired; i++) applyShock(m, side, shockUnits(node.config));
+  tickMarket(m, marketSettings(node.config));
+  return { newState: { ...state, market: m, shockOpen: open, shockPulseSeq: pulses }, actions: [] };
+};
+
+export const orderBookBehavior: NodeBehavior = { onItemArrival, onTick };

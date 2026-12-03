@@ -24,6 +24,24 @@ export interface Item {
   currency?: 'peso' | 'dollar';
   /** true = don't draw this item's value on its token. */
   hideValue?: boolean;
+  /** An order travelling from a Market Agent to an Order Book. */
+  order?: OrderTicket;
+}
+
+export interface OrderLeg {
+  side: 'buy' | 'sell';
+  qty: number;
+  /** Integer centavos. */
+  limit: number;
+  /** A resting position: waits in the book instead of trading. */
+  post?: boolean;
+}
+
+export interface OrderTicket {
+  agentId: NodeId;
+  legs: OrderLeg[];
+  /** Ticks an unfilled triggered order stays in the book. */
+  ttl: number;
 }
 
 export type NodeKind =
@@ -143,7 +161,13 @@ export type NodeKind =
   /** Debt (Economics, 2026-10-28): a loan with interest and terms; one
    * port, repayments in, the loan and any change back along the same
    * path. See debt.ts. */
-  | 'debt';
+  | 'debt'
+  /** Market Agent: a trader with its own cash and units that sends buy and
+   * sell orders to an Order Book. See agent.ts. */
+  | 'agent'
+  /** Order Book & Chart: matches orders and keeps the price history it
+   * draws as a chart card. See orderbook.ts. */
+  | 'orderbook';
 
 /** Pure topology + static config for one node. No runtime state here. */
 export interface NodeDef {

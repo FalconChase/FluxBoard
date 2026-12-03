@@ -221,6 +221,10 @@ export const NATURAL_PORT_CAPACITY: Record<NodeKind, PortCapacity> = {
   /** Debt (2026-10-28): ONE port -- repayments in and the loan/change
    * back out along the same wire (or one output wire instead). */
   debt: { maxInputs: 1, maxOutputs: 1 },
+  /** Market Agent: money in (adds to its cash), one path out to a book. */
+  agent: { maxOutputs: 1 },
+  /** Order Book: orders, money, goods and signals in; nothing out. */
+  orderbook: { maxOutputs: 0 },
   /** Operation (build prompt, 2026-09-17): exactly 2 signal-in ports
    * (Input A, Input B — build prompt's own explicit "no more than two
    * inputs per node" non-goal), no real item port at all. 3 outputs,

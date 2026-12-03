@@ -6,6 +6,8 @@ import { advancePlayback, sceneIndexAt } from './scenePlayback';
 import { createAutosave } from './autosave';
 import { createCommitScheduler } from './commitScheduler';
 import { ProjectsHub, type HubTab } from './ProjectsHub';
+import { nodeKindLabel } from '../skin/nodeSkin';
+import { MARKET_VERBS, type MarketVerb } from '../core/market';
 import { NameProjectDialog, SaveTemplateDialog } from './TemplateDialogs';
 import { aspectLabel, cloneFromTemplate, saveTemplate, templateData, type Template, type TemplateCamera } from './templates';
 import { CursorStore } from './cursorStore';
@@ -290,9 +292,24 @@ function defaultConfigFor(kind: NodeKind): Record<string, unknown> {
     // months until set; nothing is lent until Send loan is pressed.
     case 'debt':
       return { rateInput: 'annual', rate: 12, termMonths: 12, loanAmount: 10000, itemType: 'money' };
+    // Amounts and trade style come from the role until edited.
+    case 'agent':
+      return { role: 'retail', mode: 'manual' };
+    // The simulator starts off: the chart only moves with real orders.
+    case 'orderbook':
+      return { symbol: 'ACME', startPrice: 100, candleTicks: 4, simulator: false, chartStyle: 'candles', showDepth: true, cardSide: 'above', currencyLabel: 'dollar' };
     default:
       return {};
   }
+}
+
+/** Market wiring: Agents only talk to an Order Book, which only listens. A
+ * message when the pair can't be connected. */
+function marketWiringError(source: NodeKind, target: NodeKind): string | undefined {
+  if (source === 'orderbook') return 'An Order Book has no outputs — wire Agents, money or a Command into it.';
+  if (source === 'agent' && target !== 'orderbook') return 'A Market Agent only sends orders to an Order Book.';
+  if (source === 'sensor' && (target === 'orderbook' || target === 'agent')) return "A Sensor can't drive the market directly — wire it through a Command node.";
+  return undefined;
 }
 
 /** Copper-path wiring rule (design doc §5.5, 2026-09-09 follow-up):
@@ -483,7 +500,7 @@ function sensorMustRouteThroughCommand(targetKind: NodeKind): boolean {
  * doc comment), so it can't answer "is this a valid Command partner"
  * on its own either. */
 function isCommandCompatible(kind: NodeKind): boolean {
-  return kind === 'sensor' || kind === 'source' || kind === 'counter' || kind === 'gate' || kind === 'time';
+  return kind === 'sensor' || kind === 'source' || kind === 'counter' || kind === 'gate' || kind === 'time' || kind === 'orderbook' || kind === 'agent';
 }
 
 /** Docking (design doc §5.6, 2026-09-09 — "attaching the node without
@@ -2274,6 +2291,11 @@ export function App() {
     const sourceNode = graph.getNode(sourceNodeId);
     const targetNode = graph.getNode(targetNodeId);
     if (!sourceNode || !targetNode) return;
+    const marketError = marketWiringError(sourceNode.kind, targetNode.kind);
+    if (marketError) {
+      flashMessage(marketError);
+      return;
+    }
 
     // Copper-path wiring rule (design doc §5.5, 2026-09-09 follow-up):
     // checked BEFORE the generic port-capacity caps below, since it's
@@ -2362,6 +2384,9 @@ export function App() {
     // ignored which physical side the wire was drawn from. The anchor
     // checks above already guarantee this succeeds.
     floorLayout.setEdgeCurve(id, sourceNodeId, targetNodeId, 0, explicitAnchors);
+    // New wiring is circuit-board (PCB) routed by default; the properties
+    // panel's Route style switches a path back to a Bezier curve.
+    floorLayout.setEdgeRouteKind(id, 'pcb');
     const pickedAnchors = floorLayout.getEdgeAnchors(id);
     graph.addEdge({
       id,
@@ -2389,11 +2414,12 @@ export function App() {
       // drag-to-create gesture passes the armed style straight through
       // here, tagged onto the same new edge in one call, then disarms
       // -- the same one-shot arm-then-act convention placement/sketch/
-      // apply-style-to-an-existing-edge all already follow. A plain
-      // Shift+drag with nothing armed never passes a style, so this is
-      // a no-op for that path.
+      // apply-style-to-an-existing-edge all already follow.
       skinConfig.setEdgeSkin(id, { style });
       setArmedEdgeStyle(null);
+    } else {
+      // A plain Shift+drag draws a visible circuit-board trace.
+      skinConfig.setEdgeSkin(id, { style: 'trace' });
     }
     updateSelection({ type: 'edge', id });
   }
@@ -3097,6 +3123,11 @@ export function App() {
     const sourceNode = graph.getNode(sourceNodeId);
     const targetNode = graph.getNode(targetNodeId);
     if (!sourceNode || !targetNode) return;
+    const marketError = marketWiringError(sourceNode.kind, targetNode.kind);
+    if (marketError) {
+      flashMessage(`Can't convert — ${marketError}`);
+      return;
+    }
 
     // Copper-path wiring rule (design doc \u00a75.5) \u2014 same check as
     // handleCreateEdge, applied here too so a sketch can't route
@@ -3239,6 +3270,10 @@ export function App() {
         skippedNotPinned++;
         continue;
       }
+      if (marketWiringError(sourceNode.kind, targetNode.kind)) {
+        skippedIncompatible++;
+        continue;
+      }
       // Copper-path wiring rule (design doc §5.5) — same check as the
       // single-sketch conversion above.
       const touchesSensor = sourceNode.kind === 'sensor' || targetNode.kind === 'sensor';
@@ -3378,6 +3413,14 @@ export function App() {
     });
   }
 
+  /** A trigger or Auto switch pressed in Properties. Runtime only, so Reset
+   * and Record From Start don't replay it (a Command wire does). */
+  function handleMarketCommand(nodeId: NodeId, verb: MarketVerb): void {
+    fluxCanvasRef.current?.commandNode(nodeId, verb);
+    const label = MARKET_VERBS.find((v) => v.value === verb)!.label;
+    flashMessage(isRunningRef.current ? `${label} sent` : `${label} queued — it fires when you press Play`);
+  }
+
   function requestResetSimulation(): void {
     setConfirmRequest({
       title: 'Reset to Day 1?',
@@ -3404,7 +3447,7 @@ export function App() {
   const instructionText = transientMessage
     ? transientMessage
     : placementKind
-    ? `Click the canvas to place a ${placementKind}.`
+    ? `Click the canvas to place: ${nodeKindLabel(placementKind)}.`
     : armedEdgeStyle
       ? `Click a path to restyle it, or drag to draw a new ${armedEdgeStyle} path — falls back to a sketch if it doesn't land on a port.`
       : sketchArmed
@@ -3665,6 +3708,7 @@ export function App() {
           onUpdateCameraSceneTransition={handleUpdateCameraSceneTransition}
           onUpdateCameraSceneDelay={handleUpdateCameraSceneDelay}
           onDeleteCameraScene={handleDeleteCameraScene}
+          onMarketCommand={handleMarketCommand}
         />
         </div>
       </div>

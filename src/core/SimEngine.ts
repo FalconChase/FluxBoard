@@ -1,5 +1,6 @@
 import { GraphModel } from './GraphModel';
 import { NodeRuntimeStateStore } from './NodeRuntimeState';
+import { withMarketCommand, type MarketVerb } from './market';
 import { nodeHandlers, type Action, type NodeTickContext } from './nodes/index';
 import type { EdgeDef, EdgeId, Item, NodeDef } from './types';
 import { returnHandling, stuckReturnedOf, type StuckReturnedToken } from './returnHandling';
@@ -195,6 +196,12 @@ export class SimEngine {
    * or freshly spawning.
    */
   /** Current day of the shared calendar (1-based) -- display only (Calendar asset). */
+  /** Tells a Market Agent or Order Book to do something; it acts on the next
+   * tick. Held in runtime state, so Reset forgets it. */
+  commandNode(nodeId: string, verb: MarketVerb): void {
+    this.runtime.set(nodeId, withMarketCommand(this.runtime.get(nodeId) ?? {}, verb));
+  }
+
   getDay(): number {
     return Math.max(1, Math.floor(this.dayProgress - 1e-9) + 1);
   }
@@ -705,6 +712,11 @@ export class SimEngine {
         const targetState = this.runtime.get(edge.target) ?? {};
         const pulseSeq = typeof targetState.pulseSeq === 'number' ? targetState.pulseSeq : 0;
         this.runtime.set(edge.target, { ...targetState, pulseSeq: pulseSeq + 1 });
+        this.events.push({ kind: 'pulsed', itemId: '', nodeId: edge.target, edgeId: action.edgeId });
+      } else if (action.type === 'command') {
+        const edge = this.graph.getEdge(action.edgeId);
+        if (!edge) continue;
+        this.commandNode(edge.target, action.verb);
         this.events.push({ kind: 'pulsed', itemId: '', nodeId: edge.target, edgeId: action.edgeId });
       } else if (action.type === 'resetSignal') {
         // 2026-09-11 follow-up (contract.ts's own doc comment has the

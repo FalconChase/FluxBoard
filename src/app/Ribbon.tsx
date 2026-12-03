@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { NodeKind } from '../core/types';
-import { nodeSkinDefaults } from '../skin/nodeSkin';
+import { nodeKindLabel, nodeSkinDefaults } from '../skin/nodeSkin';
 import { octagonVertices, traceClosedPath } from '../skin/octagon';
 import { COPPER_IDLE_COLOR, type EdgeStyle } from '../skin/pathSkin';
 import type { SketchStyle } from './FluxCanvas';
@@ -84,11 +84,13 @@ export const COMPOUND_NODE_KINDS: NodeKind[] = ['transform', 'mixer'];
 /** Economics category (Falcon, 2026-10-24): nodes that model money.
  * Salary first; Allocator/Expense/Savings are planned. */
 export const ECONOMICS_NODE_KINDS: NodeKind[] = ['salary', 'allocator', 'deductive', 'account', 'yield', 'price', 'debt'];
+/** Charts / Market: the Order Book chart and the traders that feed it. */
+export const MARKET_NODE_KINDS: NodeKind[] = ['orderbook', 'agent'];
 /** Full flat list, both categories concatenated -- kept for any future
  * caller that just needs "every node kind" without caring which
  * category it's in (nothing in this file needs that today; the two
  * lists above are what NodesOverflowPanel actually renders). */
-export const NODE_KINDS: NodeKind[] = [...BASIC_NODE_KINDS, ...COMPOUND_NODE_KINDS, ...ECONOMICS_NODE_KINDS];
+export const NODE_KINDS: NodeKind[] = [...BASIC_NODE_KINDS, ...COMPOUND_NODE_KINDS, ...ECONOMICS_NODE_KINDS, ...MARKET_NODE_KINDS];
 /** Falcon, 2026-09-09 ("only show 4 icons... more or all will be
  * shown on the side panel", extended to Nodes/Paths/Modify "for
  * uniformity"): the 4 most-used node kinds shown in the ribbon row
@@ -689,6 +691,16 @@ export function Ribbon({
         {activeTab === 'insert' && (
           <>
             <RibbonGroup
+              title="Charts / Market"
+              info="Draw a path from Market Agents to an Order Book: they post resting orders, and trade when you trigger them or switch them to Automated."
+            >
+              <div style={{ display: 'flex', gap: 4 }}>
+                {MARKET_NODE_KINDS.map((kind) => (
+                  <NodeSwatchButton key={kind} kind={kind} armed={armedKind === kind} onClick={() => onArmKind(armedKind === kind ? null : kind)} />
+                ))}
+              </div>
+            </RibbonGroup>
+            <RibbonGroup
               title="Icons"
               info='Drag an icon onto the canvas to drop a free-floating annotation there (no simulation meaning) — select it afterward to type a label or move it. Click "More" for the full set.'
             >
@@ -1214,6 +1226,17 @@ export function NodesOverflowPanel({
         />
       ))}
       <CalendarAssetRow />
+      <div style={overflowSectionLabelStyle}>Charts / Market</div>
+      {MARKET_NODE_KINDS.map((kind) => (
+        <OverflowRowButton
+          key={kind}
+          preview={<NodeIconPreview kind={kind} size={24} />}
+          label={nodeKindLabel(kind)}
+          title={`Place: ${nodeKindLabel(kind)}`}
+          active={armedKind === kind}
+          onClick={() => onArmKind(armedKind === kind ? null : kind)}
+        />
+      ))}
     </div>
   );
 }
@@ -1496,9 +1519,9 @@ export function NodeIconPreview({ kind, size = 28 }: { kind: NodeKind; size?: nu
  * for the ribbon. */
 export function NodeSwatchButton({ kind, armed, onClick }: { kind: NodeKind; armed: boolean; onClick: () => void }) {
   return (
-    <button type="button" onClick={onClick} title={`Place a ${kind}`} style={swatchButtonStyle(armed)}>
+    <button type="button" onClick={onClick} title={`Place: ${nodeKindLabel(kind)}`} style={swatchButtonStyle(armed)}>
       <NodeIconPreview kind={kind} />
-      <span style={swatchLabelStyle}>{kind}</span>
+      <span style={swatchLabelStyle}>{nodeKindLabel(kind)}</span>
     </button>
   );
 }

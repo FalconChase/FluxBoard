@@ -17,6 +17,7 @@ import {
   type CaptionLayout,
 } from './screenCaption';
 import { GraphModel } from '../core/GraphModel';
+import type { MarketVerb } from '../core/market';
 import { SimEngine, type SimSnapshot } from '../core/SimEngine';
 import type { EdgeDef, EdgeId, ItemType, NodeDef, NodeId, NodeKind } from '../core/types';
 import { curveBetween, BezierPath, shapeCenter, translatePoints, rotatePoints, type Point } from '../floor/bezier';
@@ -24,6 +25,17 @@ import type { SkinConfig } from '../skin/SkinConfig';
 import type { ObjectRegistry } from '../skin/ObjectRegistry';
 import { darkenHex } from '../skin/canvasUtil';
 import { drawNode, drawNodeLockBadge, drawNodeSelectionRing } from '../skin/nodeSkin';
+import {
+  ORDER_COLORS,
+  cardHandlePoint,
+  cardSizeFor,
+  drawAgentReadout,
+  drawCardHandle,
+  drawMarketCard,
+  drawOrderToken,
+  isOrderType,
+  marketCardRect,
+} from '../skin/marketSkin';
 import {
   drawPathUnder,
   drawPathOver,
@@ -336,6 +348,8 @@ export interface FluxCanvasHandle {
   getSimState: () => SimSnapshot | null;
   /** Restore a saved simulation; undefined = reset to day 1. */
   setSimState: (state: SimSnapshot | undefined) => void;
+  /** Tells a Market Agent or Order Book to do something on the next tick. */
+  commandNode: (nodeId: NodeId, verb: MarketVerb) => void;
   getCameraSnapshot: () => { x: number; y: number; zoom: number; viewW: number; viewH: number } | null;
   /** The drawing canvas itself (for video export). */
   getCanvas: () => HTMLCanvasElement | null;
@@ -737,7 +751,10 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       driverRef.current?.resync();
     }
   }
-  useImperativeHandle(ref, () => ({ getSimState, setSimState, toggleRunning, getCameraSnapshot, jumpToCamera, setCapture, getCanvas: () => canvasRef.current }));
+  function commandNode(nodeId: NodeId, verb: MarketVerb): void {
+    engineRef.current?.commandNode(nodeId, verb);
+  }
+  useImperativeHandle(ref, () => ({ commandNode, getSimState, setSimState, toggleRunning, getCameraSnapshot, jumpToCamera, setCapture, getCanvas: () => canvasRef.current }));
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -883,7 +900,24 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       for (const { n, pos } of candidates) {
         if (isPointInOctagon(worldPoint, octagonVertices(pos, NODE_RADIUS))) return n.id;
       }
+      // An Order Book's chart card is part of the node.
+      for (const { n, pos } of candidates) {
+        if (n.kind !== 'orderbook') continue;
+        const card = marketCardRect(pos, n.config);
+        if (worldPoint.x >= card.x && worldPoint.x <= card.x + card.w && worldPoint.y >= card.y && worldPoint.y <= card.y + card.h) return n.id;
+      }
       return undefined;
+    }
+
+    /** The selected Order Book, if `worldPoint` is on its card's resize grip. */
+    function hitTestCardHandle(worldPoint: Point): NodeId | undefined {
+      const sel = selectionRef.current;
+      if (sel?.type !== 'node') return undefined;
+      const node = graph.getNode(sel.id);
+      const pos = floorLayout.getNodePosition(sel.id);
+      if (node?.kind !== 'orderbook' || !pos) return undefined;
+      const handle = cardHandlePoint(pos, node.config);
+      return Math.hypot(worldPoint.x - handle.x, worldPoint.y - handle.y) <= 11 / camera.zoom ? node.id : undefined;
     }
 
     function hitTestEdge(worldPoint: Point): string | undefined {
@@ -1549,6 +1583,22 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         drawPathUnder(ctx!, curve, camera, viewport, skin, beltPhase, copperTriggered);
       }
 
+      // Order Book chart cards: over the paths, under the nodes and tokens.
+      const orderBooks = graph
+        .getAllNodes()
+        .filter((n) => n.kind === 'orderbook')
+        .sort((a, b) => skinConfig.getNodeZIndex(a.id) - skinConfig.getNodeZIndex(b.id));
+      for (const node of orderBooks) {
+        const pos = floorLayout.getNodePosition(node.id);
+        if (!pos) continue;
+        const card = marketCardRect(pos, node.config);
+        if (card.x > bounds.maxX || card.x + card.w < bounds.minX || card.y > bounds.maxY || card.y + card.h < bounds.minY) continue;
+        drawMarketCard(ctx!, node, engine.getNodeState(node.id) ?? {}, camera.worldToScreen({ x: card.x, y: card.y }, viewport), camera.zoom, card.w, card.h);
+        if (sel?.type === 'node' && sel.id === node.id) {
+          drawCardHandle(ctx!, camera.worldToScreen(cardHandlePoint(pos, node.config), viewport), camera.zoom);
+        }
+      }
+
       for (const renderItem of driver.getRenderItems()) {
         const curve = floorLayout.getEdgeCurve(renderItem.edgeId);
         if (!curve) continue;
@@ -1576,6 +1626,10 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const skin = skinConfig.getEdgeSkin(renderItem.edgeId);
         const rotation = getItemRotation(skin.itemOrientation, curve, renderItem.progress, elapsedMs, skin.spinSpeed);
         const screen = camera.worldToScreen(worldPoint, viewport);
+        if (isOrderType(renderItem.type)) {
+          drawOrderToken(ctx!, screen, camera.zoom, renderItem.type, elapsedMs);
+          continue;
+        }
         const objectType = objectRegistry.resolve(renderItem.type);
         drawItemToken(
           ctx!,
@@ -1750,6 +1804,11 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         if (!clean && skinConfig.getNodeLocked(node.id)) {
           drawNodeLockBadge(ctx!, screen, r, camera.zoom);
         }
+        if (node.kind === 'agent') {
+          const wire = graph.outputEdges(node.id).find((e) => e.active && e.edgeKind !== 'signal' && graph.getNode(e.target)?.kind === 'orderbook');
+          const book = wire ? graph.getNode(wire.target) : undefined;
+          drawAgentReadout(ctx!, node, state, book && { node: book, state: engine.getNodeState(book.id) ?? {} }, screen, r, camera.zoom);
+        }
         // Account (2026-10-24): "reveal obligations" -- a pill beside
         // each wired output port with what that port must pay, red
         // when the balance can't cover it right now, plus the
@@ -1863,7 +1922,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       for (const pulse of driver.getArrivalPulses()) {
         const pos = floorLayout.getNodePosition(pulse.nodeId);
         if (!pos) continue;
-        drawArrivalPulse(ctx!, camera.worldToScreen(pos, viewport), NODE_RADIUS * camera.zoom, pulse.age, objectRegistry.resolve(pulse.type).color);
+        drawArrivalPulse(ctx!, camera.worldToScreen(pos, viewport), NODE_RADIUS * camera.zoom, pulse.age, ORDER_COLORS[pulse.type] ?? objectRegistry.resolve(pulse.type).color);
       }
 
       // --- Annotations (INSERT tab, Falcon 2026-09-09): free-
@@ -2200,8 +2259,10 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       | 'sketch-draw'
       | 'marquee'
       | 'reshape'
-      | 'measure-draw';
+      | 'measure-draw'
+      | 'card-resize';
     let pointerMode: PointerMode = 'idle';
+    let resizeCardId: NodeId | undefined;
     let dragOriginScreen: { x: number; y: number } | null = null;
     let dragLastScreen: { x: number; y: number } | null = null;
     let pendingNodeHitId: NodeId | undefined;
@@ -2495,6 +2556,13 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         return;
       }
 
+      const resizeId = multiSelectArmedRef.current ? undefined : hitTestCardHandle(worldPoint);
+      if (resizeId) {
+        pointerMode = 'card-resize';
+        resizeCardId = resizeId;
+        return;
+      }
+
       const nodeId = hitTestNode(worldPoint);
       if (nodeId) {
         pointerMode = 'node-down';
@@ -2565,6 +2633,13 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const dy = e.clientY - dragLastScreen.y;
         dragLastScreen = { x: e.clientX, y: e.clientY };
         camera.pan(dx, dy);
+        return;
+      }
+
+      if (pointerMode === 'card-resize' && resizeCardId) {
+        const node = graph.getNode(resizeCardId);
+        const pos = floorLayout.getNodePosition(resizeCardId);
+        if (node && pos) graph.updateNodeConfig(resizeCardId, cardSizeFor(pos, node.config, toWorld(e.clientX, e.clientY)));
         return;
       }
 

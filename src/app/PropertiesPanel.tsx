@@ -30,6 +30,9 @@ import {
   type AnnotationIconKind,
 } from '../skin/annotationIcons';
 import { theme } from './theme';
+import { MARKET_VERBS, type MarketVerb } from '../core/market';
+import { AgentFields, OrderBookFields } from './MarketFields';
+import { nodeKindLabel } from '../skin/nodeSkin';
 
 interface PropertiesPanelProps {
   /** Falcon, 2026-09-04 (comparing the real port against the approved
@@ -46,6 +49,8 @@ interface PropertiesPanelProps {
    * icon+label markers, no simulation meaning. */
   annotationLayer: AnnotationLayer;
   cameraScenes: CameraScene[];
+  /** Triggers a Market Agent (or every Agent on an Order Book) right now. */
+  onMarketCommand: (nodeId: string, verb: MarketVerb) => void;
   /** Edits an annotation's free-text label in place. */
   onUpdateAnnotationLabel: (id: string, label: string) => void;
   /** Custom icon library (2026-09-09) — only read here to show a
@@ -195,6 +200,7 @@ export function PropertiesPanel({
   onUpdateCameraSceneDelay,
   onUpdateCameraSceneTransition,
   onDeleteCameraScene,
+  onMarketCommand,
 }: PropertiesPanelProps) {
   // Keys just the selection-editing block, not the whole panel — so
   // every field inside NodeProperties/EdgeProperties can hold plain
@@ -264,6 +270,7 @@ export function PropertiesPanel({
             objectRegistry={objectRegistry}
             onDelete={onDelete}
             onDuplicate={onDuplicate}
+            onMarketCommand={onMarketCommand}
           />
         )}
         {selection?.type === 'multi' && (
@@ -489,6 +496,7 @@ function NodeProperties({
   objectRegistry,
   onDelete,
   onDuplicate,
+  onMarketCommand,
 }: {
   nodeId: string;
   graph: GraphModel;
@@ -497,17 +505,22 @@ function NodeProperties({
   objectRegistry: ObjectRegistry;
   onDelete: () => void;
   onDuplicate: () => void;
+  onMarketCommand: (nodeId: string, verb: MarketVerb) => void;
 }) {
+  // The graph is mutated in place, so a config edit has to ask for a redraw
+  // or the controls below keep showing the old value.
+  const [, setRevision] = useState(0);
   const node = graph.getNode(nodeId);
   if (!node) return <p style={{ fontSize: 12, color: theme.danger }}>Node no longer exists.</p>;
 
   function patch(fields: Record<string, unknown>): void {
     graph.updateNodeConfig(nodeId, fields);
+    setRevision((n) => n + 1);
   }
 
   return (
     <div>
-      <div style={{ fontSize: 13, fontWeight: 700, textTransform: 'capitalize', marginBottom: 2 }}>{node.kind}</div>
+      <div style={{ fontSize: 13, fontWeight: 700, textTransform: 'capitalize', marginBottom: 2 }}>{nodeKindLabel(node.kind)}</div>
       <div style={{ fontSize: 11, color: theme.text3, marginBottom: 4 }}>{node.id}</div>
 
       {node.kind === 'source' && <SourceFields node={node} graph={graph} onChange={patch} objectRegistry={objectRegistry} />}
@@ -567,6 +580,8 @@ function NodeProperties({
       {node.kind === 'yield' && <YieldFields node={node} onChange={patch} graph={graph} objectRegistry={objectRegistry} />}
       {node.kind === 'debt' && <DebtFields node={node} onChange={patch} graph={graph} objectRegistry={objectRegistry} />}
       {node.kind === 'account' && <AccountFields node={node} onChange={patch} graph={graph} objectRegistry={objectRegistry} />}
+      {node.kind === 'agent' && <AgentFields node={node} onChange={patch} graph={graph} onCommand={(verb) => onMarketCommand(nodeId, verb)} />}
+      {node.kind === 'orderbook' && <OrderBookFields node={node} onChange={patch} graph={graph} onCommand={(verb) => onMarketCommand(nodeId, verb)} />}
 
       <SingleOutputSidePicker nodeId={nodeId} kind={node.kind} graph={graph} floorLayout={floorLayout} />
 
@@ -2146,6 +2161,8 @@ const COMMAND_VERB_OPTIONS: Partial<Record<NodeDef['kind'], { value: string; lab
     { value: 'deactivate', label: 'Deactivate' },
     { value: 'reset', label: 'Reset spawn count' },
   ],
+  agent: [...MARKET_VERBS],
+  orderbook: [{ value: 'shock', label: 'Price shock' }, ...MARKET_VERBS],
 };
 
 /** Command (2026-09-10 follow-up — Falcon: "sensor node only senses
@@ -2193,10 +2210,13 @@ function CommandFields({
   const targetNode = attachedEdge ? graph.getNode(attachedEdge.target) : undefined;
   const targetKind = targetNode?.kind;
 
-  const verb = typeof node.config.verb === 'string' ? node.config.verb : defaultVerbForTargetKind(targetKind);
+  const verbOptions = targetKind ? COMMAND_VERB_OPTIONS[targetKind] : undefined;
+  const stored = typeof node.config.verb === 'string' ? node.config.verb : undefined;
+  // A verb left over from a previous target falls back to the default.
+  const verb = stored && verbOptions?.some((o) => o.value === stored) ? stored : defaultVerbForTargetKind(targetKind);
   const duration = node.config.duration === 'pulse' ? 'pulse' : 'latch';
   const inverted = verb === 'close' || verb === 'deactivate';
-  const verbOptions = targetKind ? COMMAND_VERB_OPTIONS[targetKind] : undefined;
+  const isMarket = targetKind === 'agent' || targetKind === 'orderbook';
   // Source's "Reset spawn count" verb (2026-09-11 follow-up): a
   // separate momentary action, same "duration doesn't apply" shape as
   // Counter/Time below — no Duration dropdown to show for it.
@@ -2224,7 +2244,7 @@ function CommandFields({
         </p>
       ) : (
         <p style={{ fontSize: 11, color: theme.danger, marginBottom: 8 }}>
-          ⚠ Not attached to a Gate, Source, Counter, or Time node — this Command has nothing to act on.
+          ⚠ Not attached to a Gate, Source, Counter, Time, Order Book, or Market Agent node — this Command has nothing to act on.
         </p>
       )}
       {verbOptions ? (
@@ -2239,7 +2259,13 @@ function CommandFields({
               ))}
             </select>
           </div>
-          {isSourceReset ? (
+          {isMarket ? (
+            <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4 }}>
+              {verb === 'shock'
+                ? "Fires the Order Book's signal shock each time the Sensor's condition turns true. Set its size and direction on the Order Book."
+                : `Sent once each time the Sensor's condition turns true${targetKind === 'orderbook' ? ', to every Agent wired to this Order Book' : ''}.`}
+            </p>
+          ) : isSourceReset ? (
             <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4 }}>
               Resets this Source's spawn count to 0 on every rising edge of the Sensor's condition — a separate,
               momentary action, same as Counter/Time's reset. No Duration to configure. Wire this Command to its own
@@ -4931,7 +4957,7 @@ function EdgeLogicFields({
         </div>
       </div>
       <div style={rowStyle}>
-        <label style={labelStyle}>Edge kind (design doc \u00a75.5)</label>
+        <label style={labelStyle}>Edge kind</label>
         <select
           value={edgeKind}
           style={inputStyle}
@@ -4942,12 +4968,12 @@ function EdgeLogicFields({
           }}
         >
           <option value="item">Item (physical, default)</option>
-          <option value="signal">Signal (Sensor \u2192 Gate pulse)</option>
+          <option value="signal">Signal (Sensor → Gate pulse)</option>
         </select>
       </div>
       {edgeKind === 'signal' ? (
         <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4, marginBottom: 10 }}>
-          A signal edge carries a Sensor's on/off condition, not a physical item \u2014 speed/flow rate don't apply.
+          A signal edge carries a Sensor's on/off condition, not a physical item — speed/flow rate don't apply.
           Only "Active" below still matters: an inactive signal edge is skipped entirely, same as a real Sensor
           connection that doesn't exist.
         </p>

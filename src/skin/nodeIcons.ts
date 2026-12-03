@@ -436,6 +436,34 @@ const debtIcon: IconDrawFn = (ctx, cx, cy, size) => {
   ctx.stroke();
 };
 
+const agentIcon: IconDrawFn = (ctx, cx, cy, size) => {
+  const s = size * 0.5;
+  ctx.beginPath();
+  ctx.arc(cx, cy - s * 0.38, s * 0.34, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(cx, cy + s * 0.72, s * 0.66, Math.PI, Math.PI * 2);
+  ctx.closePath();
+  ctx.fill();
+};
+
+/** Three candlesticks. */
+const orderBookIcon: IconDrawFn = (ctx, cx, cy, size) => {
+  const s = size * 0.5;
+  ctx.lineWidth = Math.max(1, size * 0.07);
+  for (const [dx, top, bottom] of [
+    [-0.55, -0.1, 0.6],
+    [0, -0.55, 0.25],
+    [0.55, -0.75, -0.05],
+  ] as const) {
+    ctx.beginPath();
+    ctx.moveTo(cx + dx * s, cy + (top - 0.18) * s);
+    ctx.lineTo(cx + dx * s, cy + (bottom + 0.18) * s);
+    ctx.stroke();
+    ctx.fillRect(cx + (dx - 0.16) * s, cy + top * s, 0.32 * s, (bottom - top) * s);
+  }
+};
+
 export const nodeIcons = {
   source,
   sink,
@@ -458,4 +486,6 @@ export const nodeIcons = {
   price: priceIcon,
   deductive: deductiveIcon,
   debt: debtIcon,
+  agent: agentIcon,
+  orderbook: orderBookIcon,
 } as const;
