@@ -50,7 +50,7 @@ export function IconLibraryPanel({ onBack }: IconLibraryPanelProps) {
       }}
     >
       <button type="button" onClick={onBack} style={overflowBackButtonStyle}>
-        ← Back to Projects
+        ✕ Close panel
       </button>
       <div style={overflowSectionLabelStyle}>All icons</div>
       <p style={{ fontSize: 10, color: theme.text3, lineHeight: 1.4, margin: '0 0 2px', padding: '0 2px' }}>

@@ -139,6 +139,8 @@ interface RibbonProps {
    * function the project-switch/create flow already calls before
    * swapping projects. */
   onSaveNow: () => void;
+  /** Opens the Projects & Templates hub. */
+  onOpenHub: () => void;
   /** Export video (2026-10-24): click to start recording the canvas,
    * click again to stop and save (MP4, WebM fallback). */
   videoFormat: VideoFormat;
@@ -282,6 +284,8 @@ interface RibbonProps {
    * the one entry point into it, same role onShowMoreNodes etc. play
    * for their own overflow views. */
   onShowCameraScenes: () => void;
+  onNewFromTemplate: () => void;
+  onSaveAsTemplate: () => void;
   /** Animate Scenes (Falcon, third pass: "Animations section on the
    * MANAGE tab with the Animate tab on it beside the scenes section
    * ... this ANIMATE SCENES button will allow to continuously play or
@@ -342,6 +346,7 @@ function RecordingTimer() {
 export function Ribbon({
   projectName,
   onSaveNow,
+  onOpenHub,
   videoFormat,
   exportSettings,
   onExportSettingsChange,
@@ -415,6 +420,8 @@ export function Ribbon({
   onShowMorePaths,
   onShowMoreModify,
   onShowCameraScenes,
+  onNewFromTemplate,
+  onSaveAsTemplate,
   isAnimatingScenes,
   canAnimateScenes,
   onToggleSceneAnimation,
@@ -441,6 +448,7 @@ export function Ribbon({
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 1 }}>
+          <QatIconButton title="Projects & Templates (Ctrl+O)" onClick={onOpenHub} icon={<FolderIcon />} />
           <QatIconButton title="Save now" onClick={onSaveNow} icon={<SaveIcon />} />
           <QatIconButton
             title={isRecordingVideo ? 'Stop recording and save the video' : 'Export video — records the canvas (MP4)'}
@@ -795,6 +803,15 @@ export function Ribbon({
                   withAudio={includeAudio && hasGuideAudio}
                 />
               </div>
+            </div>
+          </RibbonGroup>
+        )}
+
+        {activeTab === 'manage' && (
+          <RibbonGroup title="Templates" info="Save a board as a reusable starter, or begin a new project from one. Opening a template works on a copy.">
+            <div style={{ display: 'flex', gap: 4, marginRight: 18 }}>
+              <RibbonIconButton label="New From" title="New project from a template" onClick={onNewFromTemplate} icon={<TimelineIcon />} />
+              <RibbonIconButton label="Save As" title="Save this board as a template" onClick={onSaveAsTemplate} icon={<SaveIcon />} />
             </div>
           </RibbonGroup>
         )}
@@ -1161,7 +1178,7 @@ export function NodesOverflowPanel({
   return (
     <div style={overflowPanelListStyle}>
       <button type="button" onClick={onBack} style={overflowBackButtonStyle}>
-        ← Back to Projects
+        ✕ Close panel
       </button>
       <div style={overflowSectionLabelStyle}>Basic nodes</div>
       {BASIC_NODE_KINDS.map((kind) => (
@@ -1244,7 +1261,7 @@ export function PathsOverflowPanel({
   return (
     <div style={overflowPanelListStyle}>
       <button type="button" onClick={onBack} style={overflowBackButtonStyle}>
-        ← Back to Projects
+        ✕ Close panel
       </button>
       <div style={overflowSectionLabelStyle}>All paths</div>
       {EDGE_STYLES.map(({ style, label, color }) => (
@@ -1319,7 +1336,7 @@ export function ModifyOverflowPanel({
   return (
     <div style={overflowPanelListStyle}>
       <button type="button" onClick={onBack} style={overflowBackButtonStyle}>
-        ← Back to Projects
+        ✕ Close panel
       </button>
       <div style={overflowSectionLabelStyle}>All modify actions</div>
       <OverflowRowButton
@@ -2244,6 +2261,14 @@ function QatIconButton({
     >
       {icon}
     </button>
+  );
+}
+
+function FolderIcon() {
+  return (
+    <svg {...iconProps(14)}>
+      <path d="M1.5 12.5v-9h4.5l1.5 2h7v7z" />
+    </svg>
   );
 }
 

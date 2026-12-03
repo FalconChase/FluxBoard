@@ -54,6 +54,8 @@ export interface ProjectMeta {
   id: string;
   name: string;
   lastOpenedAt: number;
+  /** Made from a template and not named yet: the next Save asks for a name. */
+  needsName?: boolean;
 }
 
 export interface ProjectsManifest {
@@ -690,6 +692,11 @@ export async function saveProjectFile(id: string, saved: SavedFile): Promise<boo
  * the same SavedFile autosave writes. */
 const FBD_FORMAT = 'fluxboard-project';
 
+/** The text of a `.fbd` file; `extra` adds fields other readers ignore. */
+export function fbdText(name: string, saved: SavedFile, extra: Record<string, unknown> = {}): string {
+  return JSON.stringify({ format: FBD_FORMAT, name, saved, ...extra });
+}
+
 /** "Save as…": asks where to put `<name>.fbd` and writes it there.
  * Returns the chosen path, or undefined if cancelled/unavailable. */
 export async function exportProjectToFile(name: string, saved: SavedFile): Promise<string | undefined> {
@@ -703,7 +710,7 @@ export async function exportProjectToFile(name: string, saved: SavedFile): Promi
       filters: [{ name: 'FluxBoard project', extensions: ['fbd'] }],
     });
     if (!path) return undefined;
-    await fs.writeTextFile(path, JSON.stringify({ format: FBD_FORMAT, name, saved }));
+    await fs.writeTextFile(path, fbdText(name, saved));
     return path;
   } catch (err) {
     console.error('FluxBoard: exporting .fbd failed', err);
@@ -745,6 +752,72 @@ export async function importProjectFromFile(): Promise<{ name: string; saved: Sa
   } catch (err) {
     console.error('FluxBoard: opening .fbd failed', err);
     return undefined;
+  }
+}
+
+/* Custom templates (templates.ts): one `.fbd` each in AppData/templates.
+ * A plain browser tab (`npm run dev`) has no files, so they are kept in
+ * localStorage there. */
+const TEMPLATES_DIR_NAME = 'templates';
+const TEMPLATE_KEY_PREFIX = 'fluxboard-template:';
+const templateFilePath = (id: string): string => `${TEMPLATES_DIR_NAME}/${id}.fbd`;
+
+export async function listTemplateFiles(): Promise<{ id: string; text: string }[]> {
+  try {
+    if (!isTauri()) {
+      return Object.keys(localStorage)
+        .filter((k) => k.startsWith(TEMPLATE_KEY_PREFIX))
+        .map((k) => ({ id: k.slice(TEMPLATE_KEY_PREFIX.length), text: localStorage.getItem(k) ?? '' }));
+    }
+    const fs = await import('@tauri-apps/plugin-fs');
+    const baseDir = fs.BaseDirectory.AppData;
+    if (!(await fs.exists(TEMPLATES_DIR_NAME, { baseDir }))) return [];
+    const found: { id: string; text: string }[] = [];
+    for (const entry of await fs.readDir(TEMPLATES_DIR_NAME, { baseDir })) {
+      if (!entry.isFile || !entry.name.endsWith('.fbd')) continue;
+      const id = entry.name.slice(0, -'.fbd'.length);
+      try {
+        found.push({ id, text: await fs.readTextFile(templateFilePath(id), { baseDir }) });
+      } catch (err) {
+        console.error(`FluxBoard: reading template "${id}" failed`, err);
+      }
+    }
+    return found;
+  } catch (err) {
+    console.error('FluxBoard: listing templates failed', err);
+    return [];
+  }
+}
+
+/** Resolves true only when the template was really written. */
+export async function writeTemplateFile(id: string, text: string): Promise<boolean> {
+  try {
+    if (!isTauri()) {
+      localStorage.setItem(TEMPLATE_KEY_PREFIX + id, text);
+      return true;
+    }
+    const fs = await readyFs();
+    await fs.mkdir(TEMPLATES_DIR_NAME, { baseDir: fs.BaseDirectory.AppData, recursive: true });
+    await fs.writeTextFile(templateFilePath(id), text, { baseDir: fs.BaseDirectory.AppData });
+    return true;
+  } catch (err) {
+    console.error(`FluxBoard: saving template "${id}" failed`, err);
+    return false;
+  }
+}
+
+export async function deleteTemplateFile(id: string): Promise<boolean> {
+  try {
+    if (!isTauri()) {
+      localStorage.removeItem(TEMPLATE_KEY_PREFIX + id);
+      return true;
+    }
+    const fs = await import('@tauri-apps/plugin-fs');
+    await fs.remove(templateFilePath(id), { baseDir: fs.BaseDirectory.AppData });
+    return true;
+  } catch (err) {
+    console.error(`FluxBoard: deleting template "${id}" failed`, err);
+    return false;
   }
 }
 

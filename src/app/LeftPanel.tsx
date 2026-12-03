@@ -1,5 +1,3 @@
-import type { ProjectMeta } from './persistence';
-import { FileTab } from './FileTab';
 import { IconLibraryPanel } from './IconLibraryPanel';
 import { NodesOverflowPanel, PathsOverflowPanel, ModifyOverflowPanel, type QuickSelectKind } from './Ribbon';
 import { CameraScenesPanel } from './CameraScenesPanel';
@@ -7,47 +5,20 @@ import type { CameraScene } from './cameraScenes';
 import type { NodeKind } from '../core/types';
 import type { EdgeStyle } from '../skin/pathSkin';
 import type { SketchStyle } from './FluxCanvas';
+import { overflowBackButtonStyle } from './overflowRowStyle';
 import { theme } from './theme';
 
 interface LeftPanelProps {
-  /** Projects (Falcon, 2026-09-03: "the file tab... on the top"; then
-   * 2026-09-04, approving the ribbon-shell mockup: "MODIFY group...
-   * ribbon = quick actions, left rail = just Projects now" -- NODES/
-   * PATHS/OBJECTS moved fully into the Ribbon's HOME tab, so this
-   * rail's only remaining job is project switching). State and the
-   * actual disk I/O both live in App.tsx (persistence.ts); this panel
-   * is purely a view over it, same as before. */
-  projects: ProjectMeta[];
-  activeProjectId: string | null;
-  onSwitchProject: (id: string) => void;
-  onCreateProject: (name: string) => void;
-  onRenameProject: (id: string, name: string) => void;
-  onDeleteProject: (id: string) => void;
-  onExportProject: () => void;
-  onOpenProjectFile: () => void;
-  /** Falcon, 2026-09-09 ("i want the icons to be in the left side
-   * pannel never to collapse the ribbon in order to not scroll
-   * sideward"): this rail now swaps between the Projects list and the
-   * full built-in icon library (IconLibraryPanel) -- 'icons' only
-   * when the INSERT tab's "More" tile was clicked (App.tsx owns
-   * `leftPanelView` and resets it back to 'projects' on tab change). */
-  /** Falcon, 2026-09-09 ("the same from nodes sections, paths and
-   * modify... for uniformity"): each HOME-tab group's own "More" tile
-   * now swaps this rail to its own full-list view, same mechanism the
-   * Icons view already established.
-   *
-   * 'cameraScenes' (2026-09-15, second pass) — MANAGE tab's "Scenes"
-   * tile; 'none' — every tab with nothing of its own to show here yet
-   * (VIEW, TOOLS) now that 'projects' is HOME-only (Falcon: "i want it
-   * the projects list only visible only when i go to home tab") —
-   * `view === 'none'` matches none of the branches below, so the rail
-   * just renders empty rather than needing its own no-op branch. */
-  view: 'projects' | 'icons' | 'nodes' | 'paths' | 'modify' | 'cameraScenes' | 'none';
-  onBackToProjects: () => void;
+  /** Which tool list shows: the full icon library (INSERT's "More"), a
+   * HOME group's full list, or Camera Scenes (MANAGE's "Scenes"). The
+   * rail is only mounted while one is open (App.tsx owns the state), so
+   * the canvas otherwise reaches the window's left edge. Projects live
+   * in ProjectsHub. */
+  view: 'icons' | 'nodes' | 'paths' | 'modify' | 'cameraScenes';
+  onClose: () => void;
 
   /** Camera Scenes (2026-09-15, second pass, cameraScenes.ts) — the
-   * 'cameraScenes' view's data/handlers. `activeCameraSceneId` mirrors
-   * `activeProjectId`'s highlight role in the Projects list above. */
+   * 'cameraScenes' view's data/handlers. */
   cameraScenes: CameraScene[];
   activeCameraSceneId: string | null;
   onSaveCameraScene: (name: string) => void;
@@ -85,33 +56,11 @@ interface LeftPanelProps {
   onUngroupSelection: () => void;
 }
 
-/**
- * Left-docked rail -- the panel Falcon has called "the options panel"
- * since 2026-09-09 ("i cant scroll the options panel"; see also
- * overflowRowStyle.ts's own doc comment). Used to be a 4-way NODES/
- * PATHS/OBJECTS/FILE tab switcher (SES026); the ribbon port (Falcon,
- * 2026-09-04) absorbed NODES/PATHS/OBJECTS into the Ribbon's HOME tab,
- * leaving just the Projects list -- until 2026-09-09, when Falcon
- * asked for the full built-in icon set to live here too (rather than
- * the ribbon's INSERT tab needing horizontal scroll), reachable via a
- * "More" tile there. `view` picks which shows; App.tsx owns that
- * state, resetting it on every ribbon tab change (HOME -> 'projects',
- * MANAGE -> handled by its own "Scenes" tile via `onSelectCameraScene`'s
- * sibling `onShowCameraScenes` prop on Ribbon, everything else ->
- * 'none') per Falcon, 2026-09-15: "i want it the projects list only
- * visible only when i go to home tab".
- */
+/** Left-docked rail for the full tool lists (Falcon, 2026-09-09: "i want
+ * the icons to be in the left side pannel never to collapse the ribbon"). */
 export function LeftPanel({
-  projects,
-  activeProjectId,
-  onSwitchProject,
-  onExportProject,
-  onOpenProjectFile,
-  onCreateProject,
-  onRenameProject,
-  onDeleteProject,
   view,
-  onBackToProjects,
+  onClose,
   cameraScenes,
   activeCameraSceneId,
   onSaveCameraScene,
@@ -163,8 +112,8 @@ export function LeftPanel({
         borderRight: `1px solid ${theme.border}`,
       }}
     >
-      {view === 'icons' && <IconLibraryPanel onBack={onBackToProjects} />}
-      {view === 'nodes' && <NodesOverflowPanel armedKind={armedKind} onArmKind={onArmKind} onBack={onBackToProjects} />}
+      {view === 'icons' && <IconLibraryPanel onBack={onClose} />}
+      {view === 'nodes' && <NodesOverflowPanel armedKind={armedKind} onArmKind={onArmKind} onBack={onClose} />}
       {view === 'paths' && (
         <PathsOverflowPanel
           armedEdgeStyle={armedEdgeStyle}
@@ -173,7 +122,7 @@ export function LeftPanel({
           onArmSketch={onArmSketch}
           sketchStyle={sketchStyle}
           onSketchStyleChange={onSketchStyleChange}
-          onBack={onBackToProjects}
+          onBack={onClose}
         />
       )}
       {view === 'modify' && (
@@ -195,29 +144,22 @@ export function LeftPanel({
           onGroupSelection={onGroupSelection}
           canUngroup={canUngroup}
           onUngroupSelection={onUngroupSelection}
-          onBack={onBackToProjects}
+          onBack={onClose}
         />
       )}
       {view === 'cameraScenes' && (
-        <CameraScenesPanel
-          scenes={cameraScenes}
-          activeSceneId={activeCameraSceneId}
-          onSave={onSaveCameraScene}
-          onSelect={onSelectCameraScene}
-          onMove={onMoveCameraScene}
-        />
-      )}
-      {view === 'projects' && (
-        <FileTab
-          projects={projects}
-          activeProjectId={activeProjectId}
-          onSwitch={onSwitchProject}
-          onCreate={onCreateProject}
-          onRename={onRenameProject}
-          onDelete={onDeleteProject}
-          onExport={onExportProject}
-          onOpenFile={onOpenProjectFile}
-        />
+        <>
+          <button type="button" onClick={onClose} style={{ ...overflowBackButtonStyle, margin: '10px 10px 0' }}>
+            ✕ Close panel
+          </button>
+          <CameraScenesPanel
+            scenes={cameraScenes}
+            activeSceneId={activeCameraSceneId}
+            onSave={onSaveCameraScene}
+            onSelect={onSelectCameraScene}
+            onMove={onMoveCameraScene}
+          />
+        </>
       )}
     </div>
   );

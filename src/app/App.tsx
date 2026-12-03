@@ -5,6 +5,9 @@ import { FluxCanvas, type FluxCanvasHandle, type SketchStyle } from './FluxCanva
 import { advancePlayback, sceneIndexAt } from './scenePlayback';
 import { createAutosave } from './autosave';
 import { createCommitScheduler } from './commitScheduler';
+import { ProjectsHub, type HubTab } from './ProjectsHub';
+import { NameProjectDialog, SaveTemplateDialog } from './TemplateDialogs';
+import { aspectLabel, cloneFromTemplate, saveTemplate, templateData, type Template, type TemplateCamera } from './templates';
 import { CursorStore } from './cursorStore';
 import { createExportAudio, recordingEnd, type ExportAudio, type RecordingEnd } from './exportAudio';
 import {
@@ -747,22 +750,10 @@ export function App() {
   const [timelinePanelHeight, setTimelinePanelHeight] = useState(DEFAULT_TIMELINE_PANEL_HEIGHT);
   // Falcon, 2026-09-09 ("i want the icons to be in the left side
   // pannel never to collapse the ribbon in order to not scroll
-  // sideward"): LeftPanel (Falcon's "options panel") now swaps between
-  // the Projects list and the full built-in icon library depending on
-  // this.
-  //
-  // Revised 2026-09-15 (second pass): the previous reset rule here
-  // ("any tab that isn't INSERT resets to 'projects'") didn't actually
-  // match the "projects will only show when home tab was clicked" it
-  // claimed to implement -- MANAGE/VIEW/TOOLS all fell through to
-  // 'projects' too. Fixed for real this time in onTabChange below:
-  // HOME -> 'projects', MANAGE -> 'cameraScenes' via its own "Scenes"
-  // tile (onShowCameraScenes), INSERT left alone (its own "More" tile
-  // is the only thing that changes it), everything else -> 'none'
-  // (matches nothing below, so the rail just renders empty).
-  const [leftPanelView, setLeftPanelView] = useState<'projects' | 'icons' | 'nodes' | 'paths' | 'modify' | 'cameraScenes' | 'none'>(
-    'projects',
-  );
+  // sideward"): LeftPanel shows a full tool list when a "More" (or
+  // "Scenes") tile asks for it. 'none' = no rail, the canvas gets the
+  // width. Changing ribbon tab closes it, except onto INSERT.
+  const [leftPanelView, setLeftPanelView] = useState<'icons' | 'nodes' | 'paths' | 'modify' | 'cameraScenes' | 'none'>('none');
   const [armedEdgeStyle, setArmedEdgeStyle] = useState<EdgeStyle | null>(null);
   // Planning sketches (Falcon, 2026-09-03): pure visual scratch lines,
   // no simulation meaning, not tied to any node — sketchArmed mirrors
@@ -935,6 +926,8 @@ export function App() {
   const presentingRef = useRef(presenting);
   presentingRef.current = presenting;
   const modalOpenRef = useRef(false);
+  const templateDialogOpenRef = useRef(false);
+  const openHubRef = useRef<() => void>(() => {});
 
   // Move/delete/snap feature set: Delete/Backspace removes whatever is
   // selected, F8 toggles snap-to-grid. Both are window-level so they
@@ -950,6 +943,17 @@ export function App() {
     }
 
     function onKeyDown(e: KeyboardEvent): void {
+      // Ctrl/Cmd+O: the projects hub. Always swallowed, so the webview's
+      // own "open file" never appears.
+      const openKey = (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'o' || e.key === 'O');
+      if (openKey) e.preventDefault();
+      // The hub or a project dialog owns the keyboard: nothing behind it
+      // is edited.
+      if (templateDialogOpenRef.current) return;
+      if (openKey) {
+        if (!e.repeat && !modalOpenRef.current && !presentingRef.current && !isEditableTarget(e.target)) openHubRef.current();
+        return;
+      }
       // Presentation preview: Tab or H toggles it, Esc leaves. While it
       // is on, nothing else edits the board.
       const toggle = (e.key === 'Tab' || e.key === 'h' || e.key === 'H') && !e.ctrlKey && !e.metaKey && !e.altKey;
@@ -1316,9 +1320,8 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /** One full write of the active project; autosave.ts decides when. */
-  async function writeActiveProject(): Promise<boolean> {
-    if (!activeProjectIdRef.current) return false;
+  /** Everything a project file holds, as the board is right now. */
+  function projectSnapshot(): SavedFile {
     const settings: CanvasSettings = {
       gridSpacing: gridSpacingRef.current,
       tickIntervalMs: tickIntervalMsRef.current,
@@ -1327,7 +1330,13 @@ export function App() {
           showGrid: showGridRef.current,
     };
     const saved = serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings);
-    return saveProjectFile(activeProjectIdRef.current, { ...saved, cameraScenes: cameraScenesRef.current, guideClips: guideAudio.getSaveInfo(), simState: fluxCanvasRef.current?.getSimState() ?? undefined });
+    return { ...saved, cameraScenes: cameraScenesRef.current, guideClips: guideAudio.getSaveInfo(), simState: fluxCanvasRef.current?.getSimState() ?? undefined };
+  }
+
+  /** One full write of the active project; autosave.ts decides when. */
+  async function writeActiveProject(): Promise<boolean> {
+    if (!activeProjectIdRef.current) return false;
+    return saveProjectFile(activeProjectIdRef.current, projectSnapshot());
   }
   writeProjectRef.current = writeActiveProject;
 
@@ -1338,9 +1347,19 @@ export function App() {
     return activeProjectIdRef.current ? autosave.saveNow() : Promise.resolve(false);
   }
 
-  /** Save icon: writes now and tells the user whether it really worked. */
+  /** Save icon: writes now and tells the user whether it really worked. A
+   * project fresh from a template is named first. */
   async function handleSaveNow(): Promise<void> {
-    const name = projects.find((p) => p.id === activeProjectIdRef.current)?.name ?? 'project';
+    const meta = projects.find((p) => p.id === activeProjectIdRef.current);
+    if (meta?.needsName) {
+      updateSelection(null);
+      setTemplateDialog({ kind: 'name', projectId: meta.id, defaultName: meta.name });
+      return;
+    }
+    await saveAndReport(meta?.name ?? 'project');
+  }
+
+  async function saveAndReport(name: string): Promise<void> {
     const ok = await flushActiveProjectSave();
     const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     showSaveToast(ok ? { ok: true, text: `Saved "${name}" at ${time}` } : { ok: false, text: 'Save failed — your changes were NOT saved (works only in the desktop app)' });
@@ -1629,7 +1648,7 @@ export function App() {
     })();
   }, [activeProjectId]);
 
-  /** Left rail: switch to a different existing project. Flushes the
+  /** Hub: switch to a different existing project. Flushes the
    * outgoing project's save first (so a switch never loses recent
    * work), then clears/repopulates the SAME live store instances from
    * the target project's data — identical in spirit to the mount
@@ -1683,25 +1702,17 @@ export function App() {
     persistManifest(id, nextProjects);
   }
 
-  /** File tab: "Save as .fbd" -- writes the CURRENT project to a
+  /** Hub: "Save Current as .fbd" -- writes the CURRENT project to a
    * standalone `<project name>.fbd` the user picks a place for. */
   async function handleExportProject(): Promise<void> {
     const id = activeProjectIdRef.current;
     const meta = projects.find((p) => p.id === id);
     if (!id || !meta) return;
-    const settings: CanvasSettings = {
-      gridSpacing: gridSpacingRef.current,
-      tickIntervalMs: tickIntervalMsRef.current,
-      canvasBackground: canvasBackgroundRef.current,
-      secondsPerDay: secondsPerDayRef.current,
-      showGrid: showGridRef.current,
-    };
-    const saved = serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings);
-    const path = await exportProjectToFile(meta.name, { ...saved, cameraScenes: cameraScenesRef.current, guideClips: guideAudio.getSaveInfo(), simState: fluxCanvasRef.current?.getSimState() ?? undefined });
+    const path = await exportProjectToFile(meta.name, projectSnapshot());
     flashMessage(path ? `Saved ${path}` : 'Save as .fbd cancelled');
   }
 
-  /** File tab: "Open .fbd" -- the chosen file becomes a NEW project in
+  /** Hub: "Open .fbd" -- the chosen file becomes a NEW project in
    * the list (a copy; the file itself is never touched afterward) and
    * is opened right away. */
   async function handleOpenProjectFile(): Promise<void> {
@@ -1725,7 +1736,7 @@ export function App() {
     flashMessage(`Opened "${picked.name}"`);
   }
 
-  /** Left rail: "+ New project" — flushes the outgoing project, then
+  /** Hub: "+ Blank Project" — flushes the outgoing project, then
    * clears the canvas down to a genuinely blank one (no demo content)
    * for the new project, using today's grid-spacing/snap/background
    * defaults (SES025, then the ribbon port) rather than whatever the
@@ -1757,17 +1768,128 @@ export function App() {
     persistManifest(id, [...projects, { id, name, lastOpenedAt: Date.now() }]);
   }
 
-  /** Left rail: rename — manifest-only, doesn't touch the project's
+  type TemplateDialog =
+    | { kind: 'hub'; tab: HubTab }
+    | { kind: 'save'; defaultName: string; thumbnail: string; format: VideoFormat; camera: TemplateCamera | undefined }
+    | { kind: 'name'; projectId: string; defaultName: string };
+  const [templateDialog, setTemplateDialog] = useState<TemplateDialog | null>(null);
+
+  function recordingBlocks(what: string): boolean {
+    if (!recordingRef.current && !recordingBusyRef.current) return false;
+    flashMessage(`Finish the recording before ${what}`);
+    return true;
+  }
+
+  /** A small picture of the export frame, drawn without editing aids. */
+  async function captureThumbnail(): Promise<string> {
+    try {
+      await prepareCapture();
+      const canvas = fluxCanvasRef.current?.getCanvas();
+      if (!canvas) return '';
+      const scale = 320 / Math.max(canvas.width, canvas.height);
+      const small = document.createElement('canvas');
+      small.width = Math.max(1, Math.round(canvas.width * scale));
+      small.height = Math.max(1, Math.round(canvas.height * scale));
+      const ctx = small.getContext('2d');
+      if (!ctx) return '';
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(canvas, 0, 0, small.width, small.height);
+      return small.toDataURL('image/jpeg', 0.82);
+    } catch (err) {
+      console.error('FluxBoard: taking the template thumbnail failed', err);
+      return '';
+    } finally {
+      fluxCanvasRef.current?.setCapture(null);
+    }
+  }
+
+  async function handleSaveAsTemplate(): Promise<void> {
+    if (recordingBlocks('saving a template')) return;
+    const defaultName = projects.find((p) => p.id === activeProjectIdRef.current)?.name ?? 'My template';
+    const camera = fluxCanvasRef.current?.getCameraSnapshot() ?? undefined;
+    updateSelection(null);
+    const thumbnail = await captureThumbnail();
+    setTemplateDialog({ kind: 'save', defaultName, thumbnail, format: videoFormat, camera });
+  }
+
+  async function confirmSaveTemplate(from: Extract<TemplateDialog, { kind: 'save' }>, name: string, description: string): Promise<void> {
+    setTemplateDialog(null);
+    const ready = new Set(guideAudio.getClips().flatMap((c) => (c.status === 'ready' && c.path !== undefined ? [c.path] : [])));
+    const info = { description, format: from.format, thumbnail: from.thumbnail, createdAt: Date.now(), ...(from.camera ? { camera: from.camera } : {}) };
+    const ok = await saveTemplate(name, info, templateData(projectSnapshot(), ready));
+    showSaveToast(ok ? { ok: true, text: `Saved template "${name}"` } : { ok: false, text: 'The template could not be saved' });
+  }
+
+  function openHub(tab: HubTab = 'projects'): void {
+    if (recordingBlocks('opening projects')) return;
+    setTemplateDialog({ kind: 'hub', tab });
+  }
+  openHubRef.current = () => openHub();
+
+  /** Hub: copies a project into the list without leaving the open one.
+   * Resolves with a message if it could not. */
+  async function handleDuplicateProject(id: string): Promise<string | undefined> {
+    const activeId = activeProjectIdRef.current;
+    const meta = projects.find((p) => p.id === id);
+    if (!activeId || !meta) return 'That project is no longer there';
+    await flushActiveProjectSave();
+    const data = id === activeId ? projectSnapshot() : await loadProjectFile(id);
+    if (!data) return `Could not read "${meta.name}", so it was not duplicated`;
+    const copyId = newProjectId();
+    const written = await saveProjectFile(copyId, data);
+    if (!written && '__TAURI_INTERNALS__' in window) return `Could not write the copy of "${meta.name}"`;
+    persistManifest(activeId, [...projects, { id: copyId, name: `${meta.name} copy`, lastOpenedAt: Date.now() }]);
+    return undefined;
+  }
+
+  /** Hub actions that leave it: close first, then do the work. */
+  function leaveHub(then: () => void): void {
+    setTemplateDialog(null);
+    then();
+  }
+
+  /** Opens a copy of the template as a new project at Day 1. It autosaves
+   * like any project; the template file is never written to. */
+  async function handleUseTemplate(template: Template): Promise<void> {
+    setTemplateDialog(null);
+    if (recordingBlocks('opening a template')) return;
+    await flushActiveProjectSave();
+    const id = newProjectId();
+    const data = cloneFromTemplate(template.saved);
+    await saveProjectFile(id, data);
+    applyLoadedProject(id, data, [...projects, { id, name: template.name, lastOpenedAt: Date.now(), needsName: true }]);
+    setVideoFormat(template.info.format);
+    flashMessage(`New project from "${template.name}" — press Save to name it`);
+    // The camera is framed against the new format and canvas, so wait for them.
+    await nextFrame();
+    await nextFrame();
+    const camera = template.info.camera;
+    if (camera && activeProjectIdRef.current === id) {
+      fluxCanvasRef.current?.jumpToCamera(camera.x, camera.y, camera.zoom, undefined, { w: camera.viewW, h: camera.viewH });
+    }
+  }
+
+  function confirmProjectName(projectId: string, name: string): void {
+    setTemplateDialog(null);
+    if (activeProjectIdRef.current !== projectId) return;
+    persistManifest(
+      projectId,
+      projects.map((p) => (p.id === projectId ? { id: p.id, name, lastOpenedAt: p.lastOpenedAt } : p)),
+    );
+    void saveAndReport(name);
+  }
+
+  /** Hub: rename — manifest-only, doesn't touch the project's
    * own saved graph data at all. */
   function handleRenameProject(id: string, name: string): void {
     if (!activeProjectIdRef.current) return;
     persistManifest(
       activeProjectIdRef.current,
-      projects.map((p) => (p.id === id ? { ...p, name } : p)),
+      projects.map((p) => (p.id === id ? { id: p.id, name, lastOpenedAt: p.lastOpenedAt } : p)),
     );
   }
 
-  /** Left rail: delete — the panel itself disables this for whichever
+  /** Hub: delete — the hub itself disables this for whichever
    * project is currently active, so there's never a question of what
    * replaces the open canvas as a result of this call. */
   async function handleDeleteProject(id: string): Promise<void> {
@@ -3273,7 +3395,8 @@ export function App() {
     fluxCanvasRef.current?.toggleRunning();
   }
 
-  modalOpenRef.current = objectsManagerOpen || confirmRequest !== null;
+  modalOpenRef.current = objectsManagerOpen || confirmRequest !== null || templateDialog !== null;
+  templateDialogOpenRef.current = templateDialog !== null;
   /** Hidden rather than unmounted, so panels keep their state (and guide
    * audio keeps playing) across a preview. */
   const editorChrome: CSSProperties = { display: presenting ? 'none' : 'contents' };
@@ -3330,6 +3453,9 @@ export function App() {
         projectName={projects.find((p) => p.id === activeProjectId)?.name ?? null}
         onSaveNow={() => void handleSaveNow()}
         videoFormat={videoFormat}
+        onOpenHub={() => openHub()}
+        onNewFromTemplate={() => openHub('templates')}
+        onSaveAsTemplate={() => void handleSaveAsTemplate()}
         exportSettings={exportSettings}
         onExportSettingsChange={setExportSettings}
         onVideoFormatChange={setVideoFormat}
@@ -3350,19 +3476,7 @@ export function App() {
         activeTab={activeRibbonTab}
         onTabChange={(tab) => {
           setActiveRibbonTab(tab);
-          // Falcon, 2026-09-15 (second pass -- the previous version of
-          // this check didn't actually implement the rule its own
-          // comment claimed): "i want it the projects list only
-          // visible only when i go to home tab". Every tab starts
-          // blank ('none') except HOME ('projects'); leaving INSERT is
-          // the one exception (keeps whatever it was showing -- its
-          // own "More" tile is the only thing that changes it).
-          // Landing on MANAGE is deliberately blank too, not an
-          // automatic 'cameraScenes' -- its own "Scenes" tile
-          // (onShowCameraScenes below) is what shows that list, same
-          // "click to see it" gesture as every other "More" tile.
-          if (tab === 'home') setLeftPanelView('projects');
-          else if (tab !== 'insert') setLeftPanelView('none');
+          if (tab !== 'insert') setLeftPanelView('none');
         }}
         armedKind={placementKind}
         onArmKind={handleArmNodeKind}
@@ -3430,18 +3544,11 @@ export function App() {
       />
       </div>
       <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
+        {leftPanelView !== 'none' && (
         <div style={editorChrome}>
         <LeftPanel
-          projects={projects}
-          activeProjectId={activeProjectId}
-          onSwitchProject={handleSwitchProject}
-          onCreateProject={handleCreateProject}
-          onRenameProject={handleRenameProject}
-          onDeleteProject={requestDeleteProject}
-          onExportProject={() => void handleExportProject()}
-          onOpenProjectFile={() => void handleOpenProjectFile()}
           view={leftPanelView}
-          onBackToProjects={() => setLeftPanelView('projects')}
+          onClose={() => setLeftPanelView('none')}
           cameraScenes={cameraScenes}
           activeCameraSceneId={selectedCameraSceneId}
           onSaveCameraScene={handleSaveCameraScene}
@@ -3478,6 +3585,7 @@ export function App() {
           onUngroupSelection={handleUngroupSelection}
         />
         </div>
+        )}
         {/* minWidth 0: the canvas carries an explicit pixel width, which
             would otherwise stop this column shrinking when panels return. */}
         <div style={{ flex: 1, position: 'relative', minHeight: 0, minWidth: 0, overflow: 'hidden' }}>
@@ -3618,6 +3726,40 @@ export function App() {
             setConfirmRequest(null);
             act();
           }}
+        />
+      )}
+      {templateDialog?.kind === 'hub' && (
+        <ProjectsHub
+          initialTab={templateDialog.tab}
+          projects={projects}
+          activeProjectId={activeProjectId}
+          blocked={confirmRequest !== null}
+          onClose={() => setTemplateDialog(null)}
+          onOpenProject={(id) => leaveHub(() => void handleSwitchProject(id))}
+          onCreateProject={(name) => leaveHub(() => void handleCreateProject(name))}
+          onRenameProject={handleRenameProject}
+          onDuplicateProject={handleDuplicateProject}
+          onDeleteProject={requestDeleteProject}
+          onOpenFile={() => leaveHub(() => void handleOpenProjectFile())}
+          onSaveAsFile={() => leaveHub(() => void handleExportProject())}
+          onSaveAsTemplate={() => leaveHub(() => void handleSaveAsTemplate())}
+          onUseTemplate={(t) => void handleUseTemplate(t)}
+        />
+      )}
+      {templateDialog?.kind === 'save' && (
+        <SaveTemplateDialog
+          defaultName={templateDialog.defaultName}
+          thumbnail={templateDialog.thumbnail}
+          aspect={aspectLabel(templateDialog.format)}
+          onSave={(name, description) => void confirmSaveTemplate(templateDialog, name, description)}
+          onCancel={() => setTemplateDialog(null)}
+        />
+      )}
+      {templateDialog?.kind === 'name' && (
+        <NameProjectDialog
+          defaultName={templateDialog.defaultName}
+          onSave={(name) => confirmProjectName(templateDialog.projectId, name)}
+          onCancel={() => setTemplateDialog(null)}
         />
       )}
       <div style={editorChrome}>

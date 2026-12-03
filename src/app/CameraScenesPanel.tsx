@@ -33,15 +33,9 @@ interface CameraScenesPanelProps {
  * (App.tsx sets `leftPanelView('cameraScenes')`), same mechanism as
  * every other "More" overflow view.
  *
- * Deliberately modeled on FileTab.tsx's Projects list rather than
- * Ribbon.tsx's OverflowRowButton rows: a scene needs its own second
- * control per row (an OverflowRowButton is a single plain `<button>`,
- * no room for one), and FileTab already solved that exact shape for
- * Projects. No "back" button (unlike the Nodes/Paths/Modify/Icons
- * overflow panels) -- those are temporary detours FROM the Projects
- * view; this is MANAGE tab's own first-class content, and Projects no
- * longer shows outside HOME tab at all (Falcon: "i want it the
- * projects list only visible only when i go to home tab").
+ * Rows are the shared named-list rows (listRowStyles.tsx): a scene needs
+ * its own second control per row, which a single-button overflow row has
+ * no room for. LeftPanel adds the button that closes the rail.
  *
  * Third pass (Falcon: "i want to add rearranging features for scenes
  * like reordering... i only want up and down since the properties
