@@ -367,6 +367,8 @@ export function drawNode(
   anim?: IconAnimContext,
   /** Wiring dots are an editing aid; recordings turn them off. */
   showPorts = true,
+  /** A reactive character, drawn in place of the glyph or icon. */
+  art?: () => void,
 ): void {
   const skin = nodeSkinDefaults[node.kind];
 
@@ -396,7 +398,9 @@ export function drawNode(
   // Size/Badge/Badge-color shape the annotation Icon panel uses, so
   // there's nothing new to learn. Falls through to the kind default
   // whenever no override is set.
-  if (iconOverride) {
+  if (art) {
+    art();
+  } else if (iconOverride) {
     const iconSize = iconOverride.iconSize ?? NODE_ICON_DEFAULT_SIZE;
     const r = iconSize * zoom * 0.5;
     if (iconOverride.badge) {

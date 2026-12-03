@@ -7,6 +7,9 @@ import { salaryNextPayday, salaryFirstPayday, salaryPayDayInPeriod, salaryPeriod
 import { getPortCapacity } from '../core/nodes/portCapacity';
 import { scheduleMonthDays, scheduleAmounts } from '../core/nodes/account';
 import { hasSignalInput, watchedNodeIds, defaultVerbForTargetKind, resolveOperandEdges } from '../core/nodes/index';
+import { MOOD_VERBS, isMoodVerb } from '../core/nodes/mood';
+import { NodeCharacterFields, ReactiveFields, type ImportPicture } from './CharacterFields';
+import { findPicture, isMultiState, moodPicture } from '../skin/reactiveCharacter';
 import { compassLabel } from '../skin/octagon';
 import { returnHandling } from '../core/returnHandling';
 import type { FloorLayout } from '../floor/floorLayout';
@@ -60,6 +63,8 @@ interface PropertiesPanelProps {
    * 'custom'-kind annotation's icon name/preview; importing/deleting
    * lives in the Ribbon's INSERT tab, not this panel. */
   customIconLibrary: CustomIconLibrary;
+  /** Adds a picture to that library; returns its id. */
+  onImportCustomIcon: ImportPicture;
   /** Falcon, 2026-09-16 ("the text like overlays with timeframe"):
    * only read here for its current elapsed time, so AnnotationProperties'
    * "Set to now" buttons can stamp a timeframe bound from wherever the
@@ -205,6 +210,7 @@ export function PropertiesPanel({
   onDeleteCameraScene,
   onMarketCommand,
   getNodeState,
+  onImportCustomIcon,
 }: PropertiesPanelProps) {
   // Keys just the selection-editing block, not the whole panel — so
   // every field inside NodeProperties/EdgeProperties can hold plain
@@ -276,6 +282,8 @@ export function PropertiesPanel({
             onDuplicate={onDuplicate}
             onMarketCommand={onMarketCommand}
             getNodeState={getNodeState}
+            customIconLibrary={customIconLibrary}
+            onImportCustomIcon={onImportCustomIcon}
           />
         )}
         {selection?.type === 'multi' && (
@@ -320,6 +328,8 @@ export function PropertiesPanel({
             annotationLayer={annotationLayer}
             cameraScenes={cameraScenes}
             customIconLibrary={customIconLibrary}
+            graph={graph}
+            onImportCustomIcon={onImportCustomIcon}
             overlayClock={overlayClock}
             onUpdateLabel={onUpdateAnnotationLabel}
             onDelete={onDelete}
@@ -503,8 +513,12 @@ function NodeProperties({
   onDuplicate,
   onMarketCommand,
   getNodeState,
+  customIconLibrary,
+  onImportCustomIcon,
 }: {
   nodeId: string;
+  customIconLibrary: CustomIconLibrary;
+  onImportCustomIcon: ImportPicture;
   graph: GraphModel;
   skinConfig: SkinConfig;
   floorLayout: FloorLayout;
@@ -594,6 +608,9 @@ function NodeProperties({
       {node.kind === 'progress' && <ProgressFields node={node} graph={graph} skinConfig={skinConfig} getNodeState={getNodeState} onChange={patch} />}
 
       <SingleOutputSidePicker nodeId={nodeId} kind={node.kind} graph={graph} floorLayout={floorLayout} />
+
+      <div style={sectionTitleStyle}>Reactive character</div>
+      <NodeCharacterFields nodeId={nodeId} graph={graph} skinConfig={skinConfig} library={customIconLibrary} onImport={onImportCustomIcon} />
 
       <div style={sectionTitleStyle}>Icon</div>
       <NodeIconFields nodeId={nodeId} skinConfig={skinConfig} />
@@ -2166,14 +2183,20 @@ const COMMAND_VERB_OPTIONS: Partial<Record<NodeDef['kind'], { value: string; lab
   gate: [
     { value: 'open', label: 'Open' },
     { value: 'close', label: 'Close' },
+    ...MOOD_VERBS,
   ],
   source: [
     { value: 'activate', label: 'Activate' },
     { value: 'deactivate', label: 'Deactivate' },
     { value: 'reset', label: 'Reset spawn count' },
+    ...MOOD_VERBS,
   ],
-  agent: [...MARKET_VERBS],
-  orderbook: [{ value: 'shock', label: 'Price shock' }, ...MARKET_VERBS],
+  agent: [...MARKET_VERBS, ...MOOD_VERBS],
+  orderbook: [{ value: 'shock', label: 'Price shock' }, ...MARKET_VERBS, ...MOOD_VERBS],
+  account: [...MOOD_VERBS],
+  yield: [...MOOD_VERBS],
+  debt: [...MOOD_VERBS],
+  sink: [...MOOD_VERBS],
 };
 
 /** Command (2026-09-10 follow-up — Falcon: "sensor node only senses
@@ -2238,7 +2261,8 @@ function CommandFields({
       <p style={{ fontSize: 12, color: theme.text3, lineHeight: 1.5 }}>
         Command relays whatever its Sensor last told it, every tick, onto whatever it's attached to. A Gate or
         Source target gets a configurable Verb + Duration below; a Counter or Time target always just resets on the
-        signal's rising edge — nothing to configure for those two.
+        signal's rising edge — nothing to configure for those two. Wired to an Account, Yield, Debt or Sink, it sets the mood of a
+        reactive character.
       </p>
       {sensorConnected ? (
         <p style={{ fontSize: 11, color: theme.success, marginBottom: 2 }}>
@@ -2255,7 +2279,7 @@ function CommandFields({
         </p>
       ) : (
         <p style={{ fontSize: 11, color: theme.danger, marginBottom: 8 }}>
-          ⚠ Not attached to a Gate, Source, Counter, Time, Order Book, or Market Agent node — this Command has nothing to act on.
+          ⚠ Not attached to a Gate, Source, Counter, Time, Order Book, Market Agent, Account, Yield, Debt or Sink node — this Command has nothing to act on.
         </p>
       )}
       {verbOptions ? (
@@ -2270,7 +2294,23 @@ function CommandFields({
               ))}
             </select>
           </div>
-          {isMarket ? (
+          {isMoodVerb(verb) ? (
+            <>
+              {verb !== 'moodAuto' && (
+                <div style={rowStyle}>
+                  <label style={labelStyle}>Duration</label>
+                  <select value={duration} style={inputStyle} onChange={(e) => onChange({ duration: e.target.value })}>
+                    <option value="latch">Hold while the condition is true</option>
+                    <option value="pulse">Switch once and keep it</option>
+                  </select>
+                </div>
+              )}
+              <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4 }}>
+                Sets the mood of the character on this node, and of any character reacting to it. A mood picked by hand in
+                the character's own settings wins over a Command.
+              </p>
+            </>
+          ) : isMarket ? (
             <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4 }}>
               {verb === 'shock'
                 ? "Fires the Order Book's signal shock each time the Sensor's condition turns true. Set its size and direction on the Order Book."
@@ -4043,10 +4083,14 @@ function AnnotationProperties({
   annotationLayer,
   cameraScenes,
   customIconLibrary,
+  graph,
+  onImportCustomIcon,
   overlayClock,
   onUpdateLabel,
   onDelete,
 }: {
+  graph: GraphModel;
+  onImportCustomIcon: ImportPicture;
   annotationId: string;
   annotationLayer: AnnotationLayer;
   cameraScenes: CameraScene[];
@@ -4068,6 +4112,7 @@ function AnnotationProperties({
   const [iconSize, setIconSize] = useState(annotation?.iconSize ?? 18);
   const [badge, setBadge] = useState(annotation?.badge ?? false);
   const [badgeColor, setBadgeColor] = useState(annotation?.badgeColor ?? '#ffffff');
+  const [, setReactiveRevision] = useState(0);
 
   // Dragging and resizing on the canvas change these too.
   useEffect(() => {
@@ -4097,12 +4142,13 @@ function AnnotationProperties({
   const isText = annotation.kind === 'text';
   const isCustom = annotation.kind === 'custom';
   const isCalendar = annotation.kind === 'calendar';
-  const customEntry = isCustom && annotation.customIconId ? customIconLibrary.get(annotation.customIconId) : undefined;
+  const customEntry = isCustom && annotation.customIconId ? findPicture(customIconLibrary, annotation.customIconId) : undefined;
+  const isCharacter = !!customEntry && isMultiState(customIconLibrary, customEntry.id);
 
   return (
     <div>
       <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 2 }}>
-        {isCalendar ? 'Calendar' : isText ? 'Text box' : isCustom ? 'Custom icon' : 'Annotation'}
+        {isCalendar ? 'Calendar' : isText ? 'Text box' : isCharacter ? 'Reactive character' : isCustom ? 'Custom icon' : 'Annotation'}
       </div>
       <p style={{ fontSize: 12, color: theme.text3, lineHeight: 1.5 }}>
         {isCalendar
@@ -4118,8 +4164,26 @@ function AnnotationProperties({
 
       {isCustom && customEntry && (
         <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 10 }}>
-          <img src={customEntry.dataUrl} alt={customEntry.name} style={{ width: 48, height: 48, objectFit: 'contain' }} />
+          <img src={moodPicture(customIconLibrary, customEntry.id, undefined, 'neutral')} alt={customEntry.name} style={{ width: 48, height: 48, objectFit: 'contain' }} />
         </div>
+      )}
+
+      {isCustom && customEntry && (
+        <>
+          <div style={sectionTitleStyle}>Mood</div>
+          <ReactiveFields
+            character={customEntry.id}
+            settings={annotation.reactive ?? {}}
+            host={undefined}
+            graph={graph}
+            library={customIconLibrary}
+            onImport={onImportCustomIcon}
+            onChange={(patch) => {
+              annotationLayer.update(annotationId, { reactive: { ...annotationLayer.get(annotationId)?.reactive, ...patch } });
+              setReactiveRevision((n) => n + 1);
+            }}
+          />
+        </>
       )}
 
       {isCalendar && (

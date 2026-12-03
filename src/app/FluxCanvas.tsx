@@ -67,6 +67,16 @@ import type { CustomIconLibrary } from '../skin/customIconLibrary';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_DEFAULT_FONT_FAMILY } from '../skin/annotationIcons';
 import { isAnimatedIcon, setIconAnimContext, resetIconAnimContext } from '../skin/animatedIcons';
 import { NodeIconAnimator } from '../skin/iconAnimator';
+import {
+  CharacterDirector,
+  MOOD_BADGE,
+  NODE_CHARACTER_DEFAULT_SIZE,
+  drawCharacter,
+  findPicture,
+  isMultiState,
+  type CharacterFrame,
+  type CharacterSources,
+} from '../skin/reactiveCharacter';
 import { CANVAS_THEMES, type CanvasBackground } from './theme';
 import { formatPeso, currencySymbol, pesoToCentavos } from '../core/money';
 import { CAMERA_SCENE_TRANSITION_DURATIONS_MS, zoomForViewport, type CameraSceneTransitionKind, type CameraSceneTransitionSpeed } from './cameraScenes';
@@ -828,6 +838,16 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     // progress along the path.
     let animElapsedMs = 0;
     const iconAnimator = new NodeIconAnimator();
+    const characters = new CharacterDirector(customIconLibrary);
+
+    /** A node's reactive character, as drawNode's art. */
+    function nodeCharacterArt(nodeId: string, frames: Map<string, CharacterFrame>, screen: Point): (() => void) | undefined {
+      const c = skinConfig.getNodeCharacter(nodeId);
+      const frame = frames.get(nodeId);
+      if (!c || !frame) return undefined;
+      const size = (c.size ?? NODE_CHARACTER_DEFAULT_SIZE) * camera.zoom;
+      return () => drawCharacter(ctx!, frame, screen.x, screen.y, size, c.badge === false ? undefined : MOOD_BADGE[frame.mood]);
+    }
 
     function currentViewport(): Viewport {
       return { width: canvas!.clientWidth, height: canvas!.clientHeight };
@@ -1798,6 +1818,26 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
             }
           : null;
 
+      // Reactive characters: every one is read every frame, drawn or not.
+      const characterSources: CharacterSources = {
+        getNode: (id) => graph.getNode(id),
+        getState: (id) => engine.getNodeState(id),
+        getInputEdges: (id) => graph.inputEdges(id),
+        getOutputEdges: (id) => graph.outputEdges(id),
+        getEdge: (id) => graph.getEdge(id),
+      };
+      const moodClock = { tick: engine.getTick(), nowMs: elapsedMs, running: driver.isRunning() };
+      const nodeFrames = new Map<string, CharacterFrame>();
+      for (const node of graph.getAllNodes()) {
+        const c = skinConfig.getNodeCharacter(node.id);
+        if (c) nodeFrames.set(node.id, characters.frame(`n:${node.id}`, c.character, c, node.id, characterSources, moodClock));
+      }
+      const annotationFrames = new Map<string, CharacterFrame>();
+      for (const a of annotationLayer.getAll()) {
+        if (a.kind !== 'custom' || !a.customIconId || !(a.reactive || isMultiState(customIconLibrary, a.customIconId))) continue;
+        annotationFrames.set(a.id, characters.frame(`a:${a.id}`, a.customIconId, a.reactive ?? {}, undefined, characterSources, moodClock));
+      }
+
       for (const { node, pos } of visibleNodes) {
         const screen = camera.worldToScreen(pos, viewport);
         const r = NODE_RADIUS * camera.zoom;
@@ -1839,6 +1879,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           !clean && showNodeWarningsRef.current && node.config.showWarning !== false,
           iconAnim,
           !clean,
+          nodeCharacterArt(node.id, nodeFrames, screen),
         );
         if (!clean && skinConfig.getNodeLocked(node.id)) {
           drawNodeLockBadge(ctx!, screen, r, camera.zoom);
@@ -1990,7 +2031,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         if (
           clean &&
           ((annotation.kind === 'text' && !annotation.label) ||
-            (annotation.kind === 'custom' && !(annotation.customIconId && customIconLibrary.get(annotation.customIconId))))
+            (annotation.kind === 'custom' && !(annotation.customIconId && findPicture(customIconLibrary, annotation.customIconId))))
         ) {
           continue;
         }
@@ -2101,13 +2142,14 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         }
 
         if (annotation.kind === 'custom') {
-          const entry = annotation.customIconId ? customIconLibrary.get(annotation.customIconId) : undefined;
+          const entry = annotation.customIconId ? findPicture(customIconLibrary, annotation.customIconId) : undefined;
+          const character = annotationFrames.get(annotation.id);
           const r = (annotation.iconSize ?? ANNOTATION_ICON_SIZE) * zoom * 0.5;
           ctx!.save();
           // Falcon, 2026-09-09 ("toggle icon badge (off by default)"):
           // an opt-in filled circle behind the image, same idea as the
           // icon-kind badge below -- off unless the annotation says so.
-          if (annotation.badge) {
+          if (annotation.badge && !character) {
             const badgeColor = annotation.badgeColor ?? '#ffffff';
             ctx!.beginPath();
             ctx!.arc(screen.x, screen.y, r, 0, Math.PI * 2);
@@ -2117,7 +2159,11 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
             ctx!.lineWidth = 1.5;
             ctx!.stroke();
           }
-          if (entry) {
+          if (character) {
+            // The badge is tinted by mood unless a colour of its own was picked.
+            const tint = annotation.badge ? (annotation.badgeColor && annotation.badgeColor !== '#ffffff' ? annotation.badgeColor : MOOD_BADGE[character.mood]) : undefined;
+            drawCharacter(ctx!, character, screen.x, screen.y, r * 2, tint);
+          } else if (entry) {
             const img = getCustomIconImage(entry.id, entry.dataUrl);
             if (img.complete && img.naturalWidth > 0) {
               // Fit the image inside the same circular footprint an

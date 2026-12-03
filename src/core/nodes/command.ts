@@ -1,6 +1,7 @@
 import type { NodeDef } from '../types';
 import { isMarketVerb } from '../market';
 import type { Action, NodeBehavior, PerTickHook } from './contract';
+import { isMoodVerb, moodOfVerb, type Mood } from './mood';
 
 /**
  * Command (design doc §4.8 follow-up; upgraded 2026-09-11 from a plain
@@ -85,7 +86,13 @@ export function defaultVerbForTargetKind(kind: NodeDef['kind'] | undefined): str
   if (kind === 'source') return 'activate';
   if (kind === 'orderbook') return 'shock';
   if (kind === 'agent') return 'trigger';
+  if (isMoodOnlyTarget(kind)) return 'moodHappy';
   return 'reset';
+}
+
+/** Kinds a Command can only change the character mood of. */
+export function isMoodOnlyTarget(kind: NodeDef['kind'] | undefined): boolean {
+  return kind === 'account' || kind === 'yield' || kind === 'debt' || kind === 'sink';
 }
 
 const evaluateSignals: PerTickHook = (node, state, outputEdges, _dt, _makeItemId, ctx) => {
@@ -99,6 +106,23 @@ const evaluateSignals: PerTickHook = (node, state, outputEdges, _dt, _makeItemId
   const out = outputEdges.find((e) => e.active && e.edgeKind === 'signal');
   const targetKind = out ? ctx?.getNode(out.target)?.kind : undefined;
 
+  const chosen = typeof node.config.verb === 'string' ? node.config.verb : undefined;
+  // Moods: 'latch' holds the mood while the Sensor's condition is true;
+  // 'pulse' switches to it on each rising edge and leaves it there.
+  const moodVerb = isMoodVerb(chosen) ? chosen : isMoodOnlyTarget(targetKind) ? 'moodHappy' : undefined;
+  if (moodVerb) {
+    const mood = moodOfVerb(moodVerb);
+    const rising = sensorLevel && state.lastCommandedOn !== true;
+    if (node.config.duration === 'pulse' || mood === 'auto') {
+      const actions: Action[] = out && rising ? [{ type: 'mood', edgeId: out.id, mood }] : [];
+      return { newState: { ...state, lastCommandedOn: sensorLevel, sentMood: null }, actions };
+    }
+    const held: Mood | null = sensorLevel ? mood : null;
+    const before = (state.sentMood as Mood | null | undefined) ?? null;
+    const actions: Action[] = out && held !== before ? [{ type: 'mood', edgeId: out.id, mood: held }] : [];
+    return { newState: { ...state, lastCommandedOn: sensorLevel, sentMood: out ? held : before }, actions };
+  }
+
   // Counter/Time reset: unchanged from Command's original relay —
   // duration mode doesn't apply (see this file's own header comment),
   // so this always just mirrors the current sensor level; the target's
@@ -109,7 +133,7 @@ const evaluateSignals: PerTickHook = (node, state, outputEdges, _dt, _makeItemId
     return { newState: state, actions };
   }
 
-  const verb = typeof node.config.verb === 'string' ? node.config.verb : defaultVerbForTargetKind(targetKind);
+  const verb = chosen ?? defaultVerbForTargetKind(targetKind);
 
   // Market instructions are one-shot: sent on each rising edge, whatever the
   // duration setting says.

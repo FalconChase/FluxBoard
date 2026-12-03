@@ -1,6 +1,7 @@
 import { GraphModel } from './GraphModel';
 import { NodeRuntimeStateStore } from './NodeRuntimeState';
 import { withMarketCommand, type MarketVerb } from './market';
+import { withMood } from './nodes/mood';
 import { nodeHandlers, type Action, type NodeTickContext } from './nodes/index';
 import type { EdgeDef, EdgeId, Item, NodeDef } from './types';
 import { returnHandlingFor, stuckReturnedOf, type StuckReturnedToken } from './returnHandling';
@@ -723,6 +724,11 @@ export class SimEngine {
         const edge = this.graph.getEdge(action.edgeId);
         if (!edge) continue;
         this.commandNode(edge.target, action.verb);
+        this.events.push({ kind: 'pulsed', itemId: '', nodeId: edge.target, edgeId: action.edgeId });
+      } else if (action.type === 'mood') {
+        const edge = this.graph.getEdge(action.edgeId);
+        if (!edge) continue;
+        this.runtime.set(edge.target, withMood(this.runtime.get(edge.target) ?? {}, edge.id, action.mood));
         this.events.push({ kind: 'pulsed', itemId: '', nodeId: edge.target, edgeId: action.edgeId });
       } else if (action.type === 'resetSignal') {
         // 2026-09-11 follow-up (contract.ts's own doc comment has the

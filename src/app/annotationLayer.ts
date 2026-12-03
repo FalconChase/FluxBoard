@@ -1,5 +1,6 @@
 import type { Point } from '../floor/bezier';
 import type { AnnotationIconKind } from '../skin/annotationIcons';
+import type { ReactiveSettings } from '../skin/reactiveCharacter';
 
 /** Falcon, 2026-09-09: the INSERT tab's long-deferred "icon/label
  * overlays for explaining a flow" concept, scoped down to its first,
@@ -51,6 +52,9 @@ export interface Annotation {
    * silently vanishing or crashing (same "never render as nothing"
    * spirit as ObjectRegistry.resolve()'s fallback). */
   customIconId?: string;
+  /** 'custom' only: how a reactive character picks its mood. A multi-
+   * state picture reacts even without this (as 'auto'). */
+  reactive?: ReactiveSettings;
   /** Free text shown next to the icon (icon kind) or AS the whole
    * annotation (text kind) — optional for an icon annotation (an icon
    * alone is valid), effectively the whole point for a text one. */

@@ -2,6 +2,7 @@ import { GraphModel } from '../core/GraphModel';
 import { FloorLayout } from '../floor/floorLayout';
 import type { SimSnapshot } from '../core/SimEngine';
 import { SkinConfig, type NodeIconSkin } from '../skin/SkinConfig';
+import type { NodeCharacter } from '../skin/reactiveCharacter';
 import type { EdgeSkin } from '../skin/pathSkin';
 import { ObjectRegistry, type ObjectTypeDef } from '../skin/ObjectRegistry';
 import { GroupRegistry, type GroupDef } from '../skin/GroupRegistry';
@@ -104,6 +105,8 @@ interface NodeSkinEntry {
   locked: boolean;
   /** Node icon + badge (Properties panel); optional so old saves load. */
   icon?: NodeIconSkin;
+  /** Reactive character (Properties panel); optional likewise. */
+  character?: NodeCharacter;
 }
 
 export interface SavedFile {
@@ -182,7 +185,13 @@ export function serializeState(
     const pos = floorLayout.getNodePosition(node.id);
     if (pos) nodePositions[node.id] = pos;
     const nodeIcon = skinConfig.getNodeIcon(node.id);
-    nodeSkin[node.id] = { zIndex: skinConfig.getNodeZIndex(node.id), locked: skinConfig.getNodeLocked(node.id), ...(nodeIcon ? { icon: { ...nodeIcon } } : {}) };
+    const character = skinConfig.getNodeCharacter(node.id);
+    nodeSkin[node.id] = {
+      zIndex: skinConfig.getNodeZIndex(node.id),
+      locked: skinConfig.getNodeLocked(node.id),
+      ...(nodeIcon ? { icon: { ...nodeIcon } } : {}),
+      ...(character ? { character: { ...character } } : {}),
+    };
   }
 
   const edgeGeometry: Record<EdgeId, EdgeGeometry> = {};
@@ -431,6 +440,7 @@ export function populateState(
       skinConfig.setNodeZIndex(node.id, skin.zIndex);
       skinConfig.setNodeLocked(node.id, skin.locked);
       if (skin.icon) skinConfig.setNodeIcon(node.id, skin.icon);
+      if (skin.character) skinConfig.setNodeCharacter(node.id, skin.character);
     }
   }
 

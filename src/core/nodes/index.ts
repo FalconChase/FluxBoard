@@ -29,7 +29,7 @@ import { progressBehavior } from './progress';
 export * from './contract';
 export { hasSignalInput } from './gate';
 export { watchedNodeIds } from './sensor';
-export { defaultVerbForTargetKind } from './command';
+export { defaultVerbForTargetKind, isMoodOnlyTarget } from './command';
 export { resolveOperandEdges } from './operation';
 
 /**

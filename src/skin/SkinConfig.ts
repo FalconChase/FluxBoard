@@ -1,6 +1,7 @@
 import type { NodeId, EdgeId } from '../core/types';
 import { type EdgeSkin, defaultEdgeSkin } from './pathSkin';
 import type { AnnotationIconKind } from './annotationIcons';
+import type { NodeCharacter } from './reactiveCharacter';
 
 /** Falcon, 2026-09-09 ("add icon on the node properties with the
  * same configuration [as the annotation icon]"): an opt-in
@@ -52,6 +53,7 @@ export class SkinConfig {
   private nodeLocked = new Map<NodeId, boolean>();
   private edgeSkins = new Map<EdgeId, EdgeSkin>();
   private nodeIcons = new Map<NodeId, NodeIconSkin>();
+  private nodeCharacters = new Map<NodeId, NodeCharacter>();
 
   setNodeZIndex(nodeId: NodeId, zIndex: number): void {
     this.nodeZIndex.set(nodeId, zIndex);
@@ -95,6 +97,23 @@ export class SkinConfig {
     this.nodeIcons.delete(nodeId);
   }
 
+  /** A reactive character drawn on the node in place of its glyph or
+   * icon (reactiveCharacter.ts). Partial update; needs a `character`. */
+  setNodeCharacter(nodeId: NodeId, patch: Partial<NodeCharacter>): void {
+    const current = this.nodeCharacters.get(nodeId);
+    const character = patch.character ?? current?.character;
+    if (!character) return;
+    this.nodeCharacters.set(nodeId, { ...current, ...patch, character });
+  }
+
+  getNodeCharacter(nodeId: NodeId): NodeCharacter | undefined {
+    return this.nodeCharacters.get(nodeId);
+  }
+
+  removeNodeCharacter(nodeId: NodeId): void {
+    this.nodeCharacters.delete(nodeId);
+  }
+
   /** Partial update — only the given fields change, everything else
    * (or the shared default) is preserved. */
   setEdgeSkin(edgeId: EdgeId, skin: Partial<EdgeSkin>): void {
@@ -114,6 +133,7 @@ export class SkinConfig {
     this.nodeZIndex.delete(nodeId);
     this.nodeLocked.delete(nodeId);
     this.nodeIcons.delete(nodeId);
+    this.nodeCharacters.delete(nodeId);
   }
 
   removeEdge(edgeId: EdgeId): void {

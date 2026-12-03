@@ -30,6 +30,8 @@ import { SkinConfig } from '../skin/SkinConfig';
 import { getPortCapacity, isDockCompatible, applicableOutputCap, relevantOutputEdges } from '../core/nodes/portCapacity';
 import { progressWiringError } from '../core/nodes/progress';
 import { isSideEdge, isSideLink } from '../core/nodes/margin';
+import { isMoodOnlyTarget } from '../core/nodes/command';
+import { FREE_CHARACTER_SIZE, isMultiState } from '../skin/reactiveCharacter';
 import type { EdgeStyle } from '../skin/pathSkin';
 import { LeftPanel } from './LeftPanel';
 import { Ribbon, type RibbonTab } from './Ribbon';
@@ -308,6 +310,12 @@ function defaultConfigFor(kind: NodeKind): Record<string, unknown> {
   }
 }
 
+/** A Command wired in only to set a character's mood takes no input slot. */
+const isMoodWire = (source: NodeKind, target: NodeKind): boolean => source === 'command' && isMoodOnlyTarget(target);
+
+const inputSlotsTaken = (graph: GraphModel, id: NodeId): number =>
+  graph.inputEdges(id).filter((e) => !isMoodWire(graph.getNode(e.source)?.kind ?? 'sink', graph.getNode(id)!.kind)).length;
+
 /** Market wiring: Agents only talk to an Order Book, which only listens. A
  * message when the pair can't be connected. */
 function marketWiringError(source: NodeKind, target: NodeKind): string | undefined {
@@ -316,6 +324,7 @@ function marketWiringError(source: NodeKind, target: NodeKind): string | undefin
   if (source === 'agent' && target !== 'orderbook' && target !== 'desk' && target !== 'debt') return 'A Market Agent sends orders to an Order Book or Trading Desk, or repayments to a Debt.';
   if (target === 'desk' && source !== 'agent') return 'Only Market Agents plug into a Trading Desk.';
   if (target === 'orderbook' && source !== 'agent' && source !== 'desk' && source !== 'command') return 'An Order Book only takes Market Agents or a Trading Desk. For a sudden shock, add an Agent with a Shock role.';
+  if (isMoodOnlyTarget(source) && target === 'command') return 'Draw this wire from the Command to the node: there it sets the mood of its character.';
   if (source === 'sensor' && (target === 'orderbook' || target === 'agent')) return "A Sensor can't drive the market directly — wire it through a Command node.";
   return undefined;
 }
@@ -508,7 +517,7 @@ function sensorMustRouteThroughCommand(targetKind: NodeKind): boolean {
  * doc comment), so it can't answer "is this a valid Command partner"
  * on its own either. */
 function isCommandCompatible(kind: NodeKind): boolean {
-  return kind === 'sensor' || kind === 'source' || kind === 'counter' || kind === 'gate' || kind === 'time' || kind === 'orderbook' || kind === 'agent';
+  return isMoodOnlyTarget(kind) || kind === 'sensor' || kind === 'source' || kind === 'counter' || kind === 'gate' || kind === 'time' || kind === 'orderbook' || kind === 'agent';
 }
 
 /** Docking (design doc §5.6, 2026-09-09 — "attaching the node without
@@ -2345,7 +2354,7 @@ export function App() {
     if (touchesCommand) {
       const other = sourceNode.kind === 'command' ? targetNode : sourceNode;
       if (!isCommandCompatible(other.kind)) {
-        flashMessage('A Command node only connects to a Sensor, a Source, a Gate, a Counter, or a Time node.');
+        flashMessage('A Command node connects to a Sensor, and to a Source, Gate, Counter, Time, Order Book, Market Agent, Account, Yield, Debt or Sink.');
         return;
       }
     }
@@ -2391,7 +2400,7 @@ export function App() {
       );
       return;
     }
-    if (targetCap.maxInputs !== undefined && graph.inputEdges(targetNodeId).length >= targetCap.maxInputs) {
+    if (targetCap.maxInputs !== undefined && !isMoodWire(sourceNode.kind, targetNode.kind) && inputSlotsTaken(graph, targetNodeId) >= targetCap.maxInputs) {
       flashMessage(`A ${targetNode.kind} can only accept ${targetCap.maxInputs} input${targetCap.maxInputs === 1 ? '' : 's'}.`);
       return;
     }
@@ -2889,6 +2898,19 @@ export function App() {
       | { kind: 'custom'; customIconId: string },
     position: Point,
   ): void {
+    // A reactive character dropped on a node attaches to it.
+    const character = payload.kind === 'custom' && isMultiState(customIconLibrary, payload.customIconId) ? payload.customIconId : undefined;
+    if (character) {
+      const host = graph.getAllNodes().find((n) => {
+        const p = floorLayout.getNodePosition(n.id);
+        return p && Math.hypot(p.x - position.x, p.y - position.y) <= NODE_RADIUS * 1.4;
+      });
+      if (host) {
+        skinConfig.setNodeCharacter(host.id, { character });
+        updateSelection({ type: 'node', id: host.id });
+        return;
+      }
+    }
     const id = `annotation-${nextIdRef.current++}`;
     if (payload.kind === 'calendar') {
       annotationLayer.add({ id, position, kind: 'calendar' });
@@ -2896,7 +2918,7 @@ export function App() {
       // New text is a caption on the Timeline, starting at the playhead.
       annotationLayer.add({ id, position, kind: 'text', ...newTextTiming(overlayClock.getElapsedSec()) });
     } else if (payload.kind === 'custom') {
-      annotationLayer.add({ id, position, kind: 'custom', customIconId: payload.customIconId });
+      annotationLayer.add({ id, position, kind: 'custom', customIconId: payload.customIconId, ...(character ? { iconSize: FREE_CHARACTER_SIZE } : {}) });
     } else {
       annotationLayer.add({ id, position, kind: 'icon', icon: payload.icon });
     }
@@ -2912,10 +2934,13 @@ export function App() {
    * finished data URL. Saves the WHOLE library file immediately —
    * it's small and only changes on an explicit user action, not a
    * per-tick autosave. */
-  function handleImportCustomIcon(name: string, dataUrl: string): void {
-    const id = `custom-icon-${nextIdRef.current++}`;
+  function handleImportCustomIcon(name: string, dataUrl: string): string {
+    // The library outlives any one project, so a per-project counter alone
+    // could hand out an id another project already used.
+    const id = `custom-icon-${Date.now().toString(36)}-${nextIdRef.current++}`;
     customIconLibrary.add({ id, name, dataUrl });
     void saveCustomIconLibraryFile(customIconLibrary.getAll());
+    return id;
   }
 
   /** Deletion is NOT blocked by "is this still referenced" here —
@@ -3212,7 +3237,7 @@ export function App() {
       flashMessage(`Can't convert \u2014 a ${sourceNode.kind} can only have ${outCap}${willBeWireEdge ? ' wire' : ''} output${outCap === 1 ? '' : 's'}.`);
       return;
     }
-    if (targetCap.maxInputs !== undefined && graph.inputEdges(targetNodeId).length >= targetCap.maxInputs) {
+    if (targetCap.maxInputs !== undefined && !isMoodWire(sourceNode.kind, targetNode.kind) && inputSlotsTaken(graph, targetNodeId) >= targetCap.maxInputs) {
       flashMessage(`Can't convert \u2014 a ${targetNode.kind} can only accept ${targetCap.maxInputs} input${targetCap.maxInputs === 1 ? '' : 's'}.`);
       return;
     }
@@ -3353,7 +3378,7 @@ export function App() {
         skippedPortFull++;
         continue;
       }
-      if (targetCap.maxInputs !== undefined && graph.inputEdges(targetNodeId).length >= targetCap.maxInputs) {
+      if (targetCap.maxInputs !== undefined && !isMoodWire(sourceNode.kind, targetNode.kind) && inputSlotsTaken(graph, targetNodeId) >= targetCap.maxInputs) {
         skippedPortFull++;
         continue;
       }
@@ -3714,6 +3739,7 @@ export function App() {
         </div>
         <div style={editorChrome}>
         <PropertiesPanel
+          onImportCustomIcon={handleImportCustomIcon}
           selection={selection}
           graph={graph}
           skinConfig={skinConfig}

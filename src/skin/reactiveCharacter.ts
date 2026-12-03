@@ -1,0 +1,166 @@
+import { MoodTracker, commandedMood, moodSubject, readMood, MOODS, type Mood, type MoodDeps, type MoodSetting } from '../core/nodes/mood';
+import type { EdgeId, NodeId } from '../core/types';
+import { BUILTIN_CHARACTERS, isBuiltinCharacter } from './characters';
+import type { CustomIconDef, CustomIconLibrary } from './customIconLibrary';
+import { moodMotion, STILL, type MoodMotion } from './moodMotion';
+import { imageStates, moodImageUrl } from './reactiveSvg';
+import { darkenHex } from './canvasUtil';
+
+/**
+ * Reactive characters: which picture shows for which mood, and drawing it.
+ */
+
+/** How a character decides its mood and which pictures it uses. */
+export interface ReactiveSettings {
+  /** Unset = 'auto'. */
+  mood?: MoodSetting;
+  /** A separate library picture for a mood, instead of the main file's. */
+  slots?: Partial<Record<Mood, string>>;
+  /** The node it reacts to. Unset: a node's character uses its own node
+   * (or one wired to it); a free-standing one follows nothing. */
+  follow?: NodeId;
+  /** False holds it still. */
+  motion?: boolean;
+  /** Balance in pesos at which an Account or Yield counts as there. */
+  goal?: number;
+}
+
+/** A character attached to a node (SkinConfig). */
+export interface NodeCharacter extends ReactiveSettings {
+  character: string;
+  /** Diameter in world units. */
+  size?: number;
+  badge?: boolean;
+}
+
+export const NODE_CHARACTER_DEFAULT_SIZE = 64;
+/** The size a character dropped on empty canvas starts at. */
+export const FREE_CHARACTER_SIZE = 90;
+
+export const MOOD_BADGE: Record<Mood, string> = { neutral: '#ffffff', happy: '#dcfce7', worried: '#fef3c7', sad: '#fee2e2' };
+
+export function findPicture(library: CustomIconLibrary, id: string): CustomIconDef | undefined {
+  return BUILTIN_CHARACTERS.find((c) => c.id === id) ?? library.get(id);
+}
+
+/** Whether a library picture changes with mood by itself. */
+export function isMultiState(library: CustomIconLibrary, id: string): boolean {
+  if (isBuiltinCharacter(id)) return true;
+  const entry = library.get(id);
+  return !!entry && imageStates(entry.dataUrl).length > 0;
+}
+
+/** What to load for a mood: that mood's own slot, else the main file. */
+export function moodPicture(library: CustomIconLibrary, id: string, slots: ReactiveSettings['slots'], mood: Mood): string | undefined {
+  const slot = slots?.[mood];
+  const entry = (slot ? findPicture(library, slot) : undefined) ?? findPicture(library, id);
+  return entry && moodImageUrl(entry.dataUrl, mood);
+}
+
+export interface CharacterFrame {
+  mood: Mood;
+  image: HTMLImageElement | undefined;
+  motion: MoodMotion;
+}
+
+export interface MoodClock {
+  tick: number;
+  nowMs: number;
+  running: boolean;
+}
+
+export interface CharacterSources extends MoodDeps {
+  getEdge: (id: EdgeId) => { active: boolean } | undefined;
+}
+
+const hash = (s: string): number => {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+  return Math.abs(h);
+};
+
+/** One per canvas: remembers moods and keeps the pictures loaded. */
+export class CharacterDirector {
+  private tracker = new MoodTracker();
+  private images = new Map<string, HTMLImageElement>();
+
+  constructor(private library: CustomIconLibrary) {}
+
+  private image(url: string): HTMLImageElement {
+    let img = this.images.get(url);
+    if (!img) {
+      img = new Image();
+      img.src = url;
+      this.images.set(url, img);
+    }
+    return img;
+  }
+
+  /** The mood to show: set by hand, else by a Command, else read from the
+   * money it watches. `host` is the node it sits on, if any. */
+  mood(key: string, settings: ReactiveSettings, host: NodeId | undefined, src: CharacterSources, clock: MoodClock): Mood {
+    const watched = settings.follow && src.getNode(settings.follow) ? settings.follow : host;
+    const subject = watched === undefined ? undefined : moodSubject(watched, src);
+    // Read even when overridden, so letting go picks up where things stand.
+    const auto = this.tracker.auto(key, subject === undefined ? {} : readMood(subject, src, settings.goal), clock.tick, clock.nowMs);
+    if (settings.mood && settings.mood !== 'auto') return settings.mood;
+    const live = (edge: EdgeId): boolean => src.getEdge(edge)?.active === true;
+    for (const id of [host, watched, subject]) {
+      const commanded = id === undefined ? undefined : commandedMood(src.getState(id) ?? {}, live);
+      if (commanded) return commanded;
+    }
+    return auto;
+  }
+
+  /** Call once a frame for every character, on screen or not, so none
+   * misses what happened to the money it watches. */
+  frame(key: string, character: string, settings: ReactiveSettings, host: NodeId | undefined, src: CharacterSources, clock: MoodClock): CharacterFrame {
+    const mood = this.mood(key, settings, host, src, clock);
+    const since = this.tracker.since(key, mood, clock.tick, clock.nowMs, clock.running);
+    // Load every mood up front, so a switch never flashes empty mid-recording.
+    for (const m of MOODS) {
+      const url = moodPicture(this.library, character, settings.slots, m);
+      if (url) this.image(url);
+    }
+    const url = moodPicture(this.library, character, settings.slots, mood);
+    const motion = settings.motion === false ? STILL : moodMotion(mood, clock.nowMs, since, hash(key) % 1500);
+    return { mood, image: url ? this.image(url) : undefined, motion };
+  }
+}
+
+/** Draws the character into a `size` box centred on (x, y), moving about
+ * the middle of its bottom edge. `badge` is the circle's colour. */
+export function drawCharacter(ctx: CanvasRenderingContext2D, frame: CharacterFrame, x: number, y: number, size: number, badge?: string): void {
+  ctx.save();
+  if (badge) {
+    ctx.beginPath();
+    ctx.arc(x, y, size / 2, 0, Math.PI * 2);
+    ctx.fillStyle = badge;
+    ctx.fill();
+    ctx.strokeStyle = darkenHex(badge, 0.25);
+    ctx.lineWidth = Math.max(1, size / 40);
+    ctx.stroke();
+  }
+  const img = frame.image;
+  if (img && img.complete && img.naturalWidth > 0) {
+    const box = badge ? size * 0.82 : size;
+    const aspect = img.naturalWidth / img.naturalHeight;
+    const w = aspect >= 1 ? box : box * aspect;
+    const h = aspect >= 1 ? box / aspect : box;
+    const { dx, dy, rot, sx, sy } = frame.motion;
+    ctx.translate(x + dx * size, y + h / 2 + dy * size);
+    ctx.rotate(rot);
+    ctx.scale(sx, sy);
+    ctx.drawImage(img, -w / 2, -h, w, h);
+  } else {
+    // Still loading, or the picture was removed from the library.
+    ctx.beginPath();
+    ctx.arc(x, y, size * 0.3, 0, Math.PI * 2);
+    ctx.strokeStyle = '#9aa1ab';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([3, 3]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.restore();
+}

@@ -20,6 +20,8 @@ import {
 import { hexWithAlpha } from '../skin/canvasUtil';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_ICON_LABEL, ANNOTATION_ICON_ORDER } from '../skin/annotationIcons';
 import type { AnnotationIconKind } from './annotationLayer';
+import { BUILTIN_CHARACTERS } from '../skin/characters';
+import { moodImageUrl } from '../skin/reactiveSvg';
 import type { CustomIconDef, CustomIconLibrary } from '../skin/customIconLibrary';
 import { InfoTooltip } from './InfoTooltip';
 import { overflowRowStyle, overflowRowLabelStyle, overflowPanelListStyle, overflowBackButtonStyle, overflowSectionLabelStyle } from './overflowRowStyle';
@@ -264,7 +266,7 @@ interface RibbonProps {
    * the shared, app-wide custom icon library — listed as draggable
    * swatches alongside the built-in icons on the INSERT tab. */
   customIconLibrary: CustomIconLibrary;
-  onImportCustomIcon: (name: string, dataUrl: string) => void;
+  onImportCustomIcon: (name: string, dataUrl: string) => unknown;
   onDeleteCustomIcon: (id: string) => void;
   /** Falcon, 2026-09-09 ("i want the icons to be in the left side
    * pannel never to collapse the ribbon in order to not scroll
@@ -713,6 +715,13 @@ export function Ribbon({
             </RibbonGroup>
             <RibbonGroup title="Text" info="Drag onto the canvas to drop a plain text box — no icon, no simulation meaning.">
               <TextBoxSwatchButton />
+            </RibbonGroup>
+            <RibbonGroup title="Characters" info="Drag onto a node to attach it, or onto empty canvas to place it. Its mood follows the money it watches; set it by hand in Properties or with a Sensor → Command wire.">
+              <div style={{ display: 'flex', gap: 4, alignItems: 'flex-start' }}>
+                {BUILTIN_CHARACTERS.map((icon) => (
+                  <CustomIconSwatchButton key={icon.id} icon={icon} />
+                ))}
+              </div>
             </RibbonGroup>
             <RibbonGroup
               title="Custom (shared)"
@@ -1647,7 +1656,7 @@ function TextBoxSwatchButton() {
  * raster import). A small "×" appears on hover to delete it from the
  * shared library — no confirmation dialog (matches this app's other
  * single-click destructive actions, e.g. Delete node/edge/sketch). */
-function CustomIconSwatchButton({ icon, onDelete }: { icon: CustomIconDef; onDelete: () => void }) {
+function CustomIconSwatchButton({ icon, onDelete }: { icon: CustomIconDef; onDelete?: () => void }) {
   const [hovered, setHovered] = useState(false);
   return (
     <div
@@ -1665,12 +1674,12 @@ function CustomIconSwatchButton({ icon, onDelete }: { icon: CustomIconDef; onDel
         title={`Drag onto the canvas to place "${icon.name}"`}
         style={swatchButtonStyle(false)}
       >
-        <img src={icon.dataUrl} alt={icon.name} style={{ width: 28, height: 28, objectFit: 'contain' }} />
+        <img src={moodImageUrl(icon.dataUrl, 'neutral')} alt={icon.name} style={{ width: 28, height: 28, objectFit: 'contain' }} />
         <span style={{ ...swatchLabelStyle, maxWidth: 44, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {icon.name}
         </span>
       </button>
-      {hovered && (
+      {hovered && onDelete && (
         <button
           type="button"
           title={`Remove "${icon.name}" from the shared library`}
