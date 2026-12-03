@@ -31,6 +31,8 @@ import {
 } from '../skin/annotationIcons';
 import { theme } from './theme';
 import { MARKET_VERBS, type MarketVerb } from '../core/market';
+import { isObserverEdge } from '../core/nodes/progress';
+import { ProgressFields } from './ProgressFields';
 import { AgentFields, OrderBookFields } from './MarketFields';
 import { nodeKindLabel } from '../skin/nodeSkin';
 
@@ -51,6 +53,7 @@ interface PropertiesPanelProps {
   cameraScenes: CameraScene[];
   /** Triggers a Market Agent (or every Agent on an Order Book) right now. */
   onMarketCommand: (nodeId: string, verb: MarketVerb) => void;
+  getNodeState: (nodeId: string) => Record<string, unknown> | undefined;
   /** Edits an annotation's free-text label in place. */
   onUpdateAnnotationLabel: (id: string, label: string) => void;
   /** Custom icon library (2026-09-09) — only read here to show a
@@ -201,6 +204,7 @@ export function PropertiesPanel({
   onUpdateCameraSceneTransition,
   onDeleteCameraScene,
   onMarketCommand,
+  getNodeState,
 }: PropertiesPanelProps) {
   // Keys just the selection-editing block, not the whole panel — so
   // every field inside NodeProperties/EdgeProperties can hold plain
@@ -271,6 +275,7 @@ export function PropertiesPanel({
             onDelete={onDelete}
             onDuplicate={onDuplicate}
             onMarketCommand={onMarketCommand}
+            getNodeState={getNodeState}
           />
         )}
         {selection?.type === 'multi' && (
@@ -497,6 +502,7 @@ function NodeProperties({
   onDelete,
   onDuplicate,
   onMarketCommand,
+  getNodeState,
 }: {
   nodeId: string;
   graph: GraphModel;
@@ -506,6 +512,7 @@ function NodeProperties({
   onDelete: () => void;
   onDuplicate: () => void;
   onMarketCommand: (nodeId: string, verb: MarketVerb) => void;
+  getNodeState: (nodeId: string) => Record<string, unknown> | undefined;
 }) {
   // The graph is mutated in place, so a config edit has to ask for a redraw
   // or the controls below keep showing the old value.
@@ -582,6 +589,8 @@ function NodeProperties({
       {node.kind === 'account' && <AccountFields node={node} onChange={patch} graph={graph} objectRegistry={objectRegistry} />}
       {node.kind === 'agent' && <AgentFields node={node} onChange={patch} graph={graph} onCommand={(verb) => onMarketCommand(nodeId, verb)} />}
       {node.kind === 'orderbook' && <OrderBookFields node={node} onChange={patch} graph={graph} onCommand={(verb) => onMarketCommand(nodeId, verb)} />}
+
+      {node.kind === 'progress' && <ProgressFields node={node} graph={graph} skinConfig={skinConfig} getNodeState={getNodeState} onChange={patch} />}
 
       <SingleOutputSidePicker nodeId={nodeId} kind={node.kind} graph={graph} floorLayout={floorLayout} />
 
@@ -1052,7 +1061,8 @@ function SingleOutputSidePicker({
   floorLayout: FloorLayout;
 }) {
   const capacity = getPortCapacity(kind);
-  const outputEdges = graph.outputEdges(nodeId);
+  // Progress Graph links don't use up the node's one output.
+  const outputEdges = graph.outputEdges(nodeId).filter((e) => !isObserverEdge(e, (id) => graph.getNode(id)));
   const [, forceRender] = useState(0);
 
   if (capacity.maxOutputs !== 1 || outputEdges.length !== 1) return null;
@@ -4656,6 +4666,12 @@ function EdgeProperties({
         {edge.source} → {edge.target}
       </div>
 
+      {graph.getNode(edge.target)?.kind === 'progress' ? (
+        <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5 }}>
+          Tracking link: the Progress Graph reads {edge.source}; nothing travels along it. Its color is set on the graph.
+        </p>
+      ) : (
+        <>
       <div style={sectionTitleStyle}>Logic (design doc §5.4)</div>
       <EdgeLogicFields edge={edge} graph={graph} floorLayout={floorLayout} />
 
@@ -4671,6 +4687,9 @@ function EdgeProperties({
 
       <div style={sectionTitleStyle}>Skin (design doc §5.2, §5.3)</div>
       <EdgeSkinFields edgeId={edgeId} skinConfig={skinConfig} />
+
+        </>
+      )}
 
       <div style={sectionTitleStyle}>Danger zone</div>
       <button

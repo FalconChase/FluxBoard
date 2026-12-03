@@ -36,6 +36,8 @@ import {
   isOrderType,
   marketCardRect,
 } from '../skin/marketSkin';
+import { drawProgressCard, progressSeries, progressSymbol } from '../skin/progressSkin';
+import { progressHistory } from '../core/nodes/progress';
 import {
   drawPathUnder,
   drawPathOver,
@@ -350,6 +352,8 @@ export interface FluxCanvasHandle {
   setSimState: (state: SimSnapshot | undefined) => void;
   /** Tells a Market Agent or Order Book to do something on the next tick. */
   commandNode: (nodeId: NodeId, verb: MarketVerb) => void;
+  /** A node's live runtime state, for panels that read it out. */
+  getNodeState: (nodeId: NodeId) => Record<string, unknown> | undefined;
   getCameraSnapshot: () => { x: number; y: number; zoom: number; viewW: number; viewH: number } | null;
   /** The drawing canvas itself (for video export). */
   getCanvas: () => HTMLCanvasElement | null;
@@ -421,6 +425,8 @@ const ANNOTATION_HIT_RADIUS_PX = 16;
 /** World-space size an annotation's icon glyph renders at, before
  * camera.zoom scaling -- roughly matches a node's own icon size. */
 const ANNOTATION_ICON_SIZE = 18;
+/** Node kinds drawn with a resizable chart card beside them. */
+const hasChartCard = (kind: NodeKind): boolean => kind === 'orderbook' || kind === 'progress';
 /** Calendar asset (display-only month grid): default WORLD width, and
  * its height derived from the width (header + 5 rows of 7 columns). */
 const CALENDAR_DEFAULT_WIDTH = 160;
@@ -754,7 +760,11 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
   function commandNode(nodeId: NodeId, verb: MarketVerb): void {
     engineRef.current?.commandNode(nodeId, verb);
   }
-  useImperativeHandle(ref, () => ({ commandNode, getSimState, setSimState, toggleRunning, getCameraSnapshot, jumpToCamera, setCapture, getCanvas: () => canvasRef.current }));
+  function getNodeState(nodeId: NodeId) {
+    return engineRef.current?.getNodeState(nodeId);
+  }
+
+  useImperativeHandle(ref, () => ({ getNodeState, commandNode, getSimState, setSimState, toggleRunning, getCameraSnapshot, jumpToCamera, setCapture, getCanvas: () => canvasRef.current }));
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -900,22 +910,22 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       for (const { n, pos } of candidates) {
         if (isPointInOctagon(worldPoint, octagonVertices(pos, NODE_RADIUS))) return n.id;
       }
-      // An Order Book's chart card is part of the node.
+      // A chart card is part of its node.
       for (const { n, pos } of candidates) {
-        if (n.kind !== 'orderbook') continue;
+        if (!hasChartCard(n.kind)) continue;
         const card = marketCardRect(pos, n.config);
         if (worldPoint.x >= card.x && worldPoint.x <= card.x + card.w && worldPoint.y >= card.y && worldPoint.y <= card.y + card.h) return n.id;
       }
       return undefined;
     }
 
-    /** The selected Order Book, if `worldPoint` is on its card's resize grip. */
+    /** The selected chart node, if `worldPoint` is on its card's resize grip. */
     function hitTestCardHandle(worldPoint: Point): NodeId | undefined {
       const sel = selectionRef.current;
       if (sel?.type !== 'node') return undefined;
       const node = graph.getNode(sel.id);
       const pos = floorLayout.getNodePosition(sel.id);
-      if (node?.kind !== 'orderbook' || !pos) return undefined;
+      if (!node || !hasChartCard(node.kind) || !pos) return undefined;
       const handle = cardHandlePoint(pos, node.config);
       return Math.hypot(worldPoint.x - handle.x, worldPoint.y - handle.y) <= 11 / camera.zoom ? node.id : undefined;
     }
@@ -1566,6 +1576,22 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           }
           continue;
         }
+        // A Progress Graph's observer link: dashes in its series' color.
+        const graphNode = graph.getNode(edge.target);
+        if (graphNode?.kind === 'progress') {
+          const series = progressSeries(graphNode, graph, skinConfig, (id) => engine.getNodeState(id)).find((s) => s.id === edge.source);
+          const points = samplePoints(curve).map((p) => camera.worldToScreen(p, viewport));
+          ctx!.save();
+          ctx!.beginPath();
+          points.forEach((p, i) => (i === 0 ? ctx!.moveTo(p.x, p.y) : ctx!.lineTo(p.x, p.y)));
+          ctx!.strokeStyle = series?.color ?? '#94a3b8';
+          ctx!.lineWidth = Math.max(1.2, 2.2 * camera.zoom);
+          ctx!.lineJoin = 'round';
+          ctx!.setLineDash([7 * camera.zoom, 5 * camera.zoom]);
+          ctx!.stroke();
+          ctx!.restore();
+          continue;
+        }
         const skin = skinConfig.getEdgeSkin(edge.id);
         const beltPhase = beltPhaseDistance(driver.getSimTicks(), edge.flowRate, curve.totalLength);
         // Copper glow (design doc §5.5, 2026-09-09): reads whichever
@@ -1583,17 +1609,25 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         drawPathUnder(ctx!, curve, camera, viewport, skin, beltPhase, copperTriggered);
       }
 
-      // Order Book chart cards: over the paths, under the nodes and tokens.
-      const orderBooks = graph
+      // Chart cards: over the paths, under the nodes and tokens.
+      const chartNodes = graph
         .getAllNodes()
-        .filter((n) => n.kind === 'orderbook')
+        .filter((n) => hasChartCard(n.kind))
         .sort((a, b) => skinConfig.getNodeZIndex(a.id) - skinConfig.getNodeZIndex(b.id));
-      for (const node of orderBooks) {
+      for (const node of chartNodes) {
         const pos = floorLayout.getNodePosition(node.id);
         if (!pos) continue;
         const card = marketCardRect(pos, node.config);
         if (card.x > bounds.maxX || card.x + card.w < bounds.minX || card.y > bounds.maxY || card.y + card.h < bounds.minY) continue;
-        drawMarketCard(ctx!, node, engine.getNodeState(node.id) ?? {}, camera.worldToScreen({ x: card.x, y: card.y }, viewport), camera.zoom, card.w, card.h);
+        const topLeft = camera.worldToScreen({ x: card.x, y: card.y }, viewport);
+        const state = engine.getNodeState(node.id) ?? {};
+        if (node.kind === 'orderbook') {
+          drawMarketCard(ctx!, node, state, topLeft, camera.zoom, card.w, card.h);
+        } else {
+          const series = progressSeries(node, graph, skinConfig, (id) => engine.getNodeState(id));
+          const tracked = series.map((s) => graph.getNode(s.id)!);
+          drawProgressCard(ctx!, node.config, series, progressSymbol(node.config, tracked), progressHistory(state), topLeft, camera.zoom, card.w, card.h);
+        }
         if (sel?.type === 'node' && sel.id === node.id) {
           drawCardHandle(ctx!, camera.worldToScreen(cardHandlePoint(pos, node.config), viewport), camera.zoom);
         }
@@ -1671,7 +1705,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const curve = floorLayout.getEdgeCurve(edge.id);
         if (!curve) continue;
         const skin = skinConfig.getEdgeSkin(edge.id);
-        drawPathOver(ctx!, curve, camera, viewport, skin);
+        if (graph.getNode(edge.target)?.kind !== 'progress') drawPathOver(ctx!, curve, camera, viewport, skin);
         if (edge.twoWay) drawPathDirectionArrow(ctx!, curve, camera, viewport, true);
         else if (showPathDirectionRef.current) drawPathDirectionArrow(ctx!, curve, camera, viewport);
         if (

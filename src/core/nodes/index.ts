@@ -23,6 +23,7 @@ import { deductiveBehavior } from './deductive';
 import { debtBehavior } from './debt';
 import { agentBehavior } from './agent';
 import { orderBookBehavior } from './orderbook';
+import { progressBehavior } from './progress';
 
 export * from './contract';
 export { hasSignalInput } from './gate';
@@ -59,4 +60,5 @@ export const nodeHandlers: Partial<Record<NodeDef['kind'], NodeBehavior>> = {
   debt: debtBehavior,
   agent: agentBehavior,
   orderbook: orderBookBehavior,
+  progress: progressBehavior,
 };

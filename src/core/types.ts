@@ -167,7 +167,10 @@ export type NodeKind =
   | 'agent'
   /** Order Book & Chart: matches orders and keeps the price history it
    * draws as a chart card. See orderbook.ts. */
-  | 'orderbook';
+  | 'orderbook'
+  /** Progress / Balance Graph: charts what other nodes hold over time,
+   * through observer links that never take from them. See progress.ts. */
+  | 'progress';
 
 /** Pure topology + static config for one node. No runtime state here. */
 export interface NodeDef {

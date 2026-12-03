@@ -464,6 +464,27 @@ const orderBookIcon: IconDrawFn = (ctx, cx, cy, size) => {
   }
 };
 
+/** A rising line under a dashed goal. */
+const progressIcon: IconDrawFn = (ctx, cx, cy, size) => {
+  const s = size * 0.55;
+  ctx.lineWidth = Math.max(1.5, size * 0.12);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx - s * 0.75, cy + s * 0.6);
+  ctx.lineTo(cx - s * 0.25, cy + s * 0.1);
+  ctx.lineTo(cx + s * 0.15, cy + s * 0.35);
+  ctx.lineTo(cx + s * 0.75, cy - s * 0.3);
+  ctx.stroke();
+  ctx.lineWidth = Math.max(1, size * 0.07);
+  ctx.setLineDash([size * 0.12, size * 0.14]);
+  ctx.beginPath();
+  ctx.moveTo(cx - s * 0.75, cy - s * 0.65);
+  ctx.lineTo(cx + s * 0.75, cy - s * 0.65);
+  ctx.stroke();
+  ctx.setLineDash([]);
+};
+
 export const nodeIcons = {
   source,
   sink,
@@ -488,4 +509,5 @@ export const nodeIcons = {
   debt: debtIcon,
   agent: agentIcon,
   orderbook: orderBookIcon,
+  progress: progressIcon,
 } as const;

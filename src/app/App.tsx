@@ -28,6 +28,7 @@ import type { EdgeId, NodeId, NodeKind } from '../core/types';
 import { shapeCenter, flipPoints, type Point } from '../floor/bezier';
 import { SkinConfig } from '../skin/SkinConfig';
 import { getPortCapacity, isDockCompatible, applicableOutputCap, relevantOutputEdges } from '../core/nodes/portCapacity';
+import { isObserverEdge, progressWiringError } from '../core/nodes/progress';
 import type { EdgeStyle } from '../skin/pathSkin';
 import { LeftPanel } from './LeftPanel';
 import { Ribbon, type RibbonTab } from './Ribbon';
@@ -298,6 +299,9 @@ function defaultConfigFor(kind: NodeKind): Record<string, unknown> {
     // The simulator starts off: the chart only moves with real orders.
     case 'orderbook':
       return { symbol: 'ACME', startPrice: 100, candleTicks: 4, simulator: false, chartStyle: 'candles', showDepth: true, cardSide: 'above', currencyLabel: 'dollar' };
+    // 'auto' takes the symbol from whatever is tracked.
+    case 'progress':
+      return { title: 'Account Record', chartStyle: 'passbook', windowDays: 60, currencyLabel: 'auto', goalEnabled: false, goalAmount: 50000, cardSide: 'above', cardWidth: 400, cardHeight: 320 };
     default:
       return {};
   }
@@ -2291,7 +2295,7 @@ export function App() {
     const sourceNode = graph.getNode(sourceNodeId);
     const targetNode = graph.getNode(targetNodeId);
     if (!sourceNode || !targetNode) return;
-    const marketError = marketWiringError(sourceNode.kind, targetNode.kind);
+    const marketError = marketWiringError(sourceNode.kind, targetNode.kind) ?? progressWiringError(sourceNode, targetNode, graph.inputEdges(targetNodeId));
     if (marketError) {
       flashMessage(marketError);
       return;
@@ -2336,13 +2340,14 @@ export function App() {
     // Operation's own connectivity rule (build prompt "Operation
     // Node," 2026-09-17) — checked alongside the Sensor/Command
     // copper rules above, same "closed, easy-to-extend list" shape.
-    const touchesOperation = sourceNode.kind === 'operation' || targetNode.kind === 'operation';
+    const isObserver = targetNode.kind === 'progress';
+    const touchesOperation = !isObserver && (sourceNode.kind === 'operation' || targetNode.kind === 'operation');
     if (touchesOperation && (!isOperationCompatible(sourceNode.kind) || !isOperationCompatible(targetNode.kind))) {
       flashMessage('An Operation node only connects via a copper wire, to a Counter, a Buffer, a Source, a Time node, another Operation node, or a Sensor.');
       return;
     }
 
-    const willBeWireEdge = touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation;
+    const willBeWireEdge = touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation || isObserver;
 
     // Manual "Wire" arm (2026-09-11 follow-up — Falcon: "why i still
     // cant see a wire option in paths", confirmed via AskUserQuestion:
@@ -2362,7 +2367,7 @@ export function App() {
 
     const targetCap = getPortCapacity(targetNode.kind);
     const outCap = applicableOutputCap(sourceNode.kind, willBeWireEdge);
-    if (outCap !== undefined && relevantOutputEdges(sourceNode.kind, graph.outputEdges(sourceNodeId), willBeWireEdge).length >= outCap) {
+    if (!isObserver && outCap !== undefined && relevantOutputEdges(sourceNode.kind, ownOutputs(sourceNodeId), willBeWireEdge).length >= outCap) {
       flashMessage(
         `A ${sourceNode.kind} can only have ${outCap}${willBeWireEdge ? ' wire' : ''} output${outCap === 1 ? '' : 's'}.`,
       );
@@ -2397,7 +2402,7 @@ export function App() {
       flowRate: 0.15,
       active: true,
     });
-    if (touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation) {
+    if (willBeWireEdge) {
       // Copper-path wiring rule (design doc §5.5), extended 2026-09-10
       // to a Sensor->Source/Gate/Counter/Time edge too (isCommandOnlyTarget), and again
       // the same day to any edge touching a Command node (Command's
@@ -2422,6 +2427,12 @@ export function App() {
       skinConfig.setEdgeSkin(id, { style: 'trace' });
     }
     updateSelection({ type: 'edge', id });
+  }
+
+  /** A node's outputs, leaving out Progress Graph links: being watched
+   * takes none of its output slots. */
+  function ownOutputs(nodeId: NodeId) {
+    return graph.outputEdges(nodeId).filter((e) => !isObserverEdge(e, (id) => graph.getNode(id)));
   }
 
   /** Docking (design doc §5.6, 2026-09-09 — "attaching the node
@@ -2646,7 +2657,7 @@ export function App() {
     const dockOutCap = applicableOutputCap(edgeSourceNode.kind, dockWillBeWireEdge);
     if (
       dockOutCap !== undefined &&
-      relevantOutputEdges(edgeSourceNode.kind, graph.outputEdges(edgeSourceId), dockWillBeWireEdge).length >= dockOutCap
+      relevantOutputEdges(edgeSourceNode.kind, ownOutputs(edgeSourceId), dockWillBeWireEdge).length >= dockOutCap
     ) {
       flashMessage(
         `Can't dock — a ${edgeSourceNode.kind} can only have ${dockOutCap}${dockWillBeWireEdge ? ' wire' : ''} output${dockOutCap === 1 ? '' : 's'}.`,
@@ -3123,7 +3134,7 @@ export function App() {
     const sourceNode = graph.getNode(sourceNodeId);
     const targetNode = graph.getNode(targetNodeId);
     if (!sourceNode || !targetNode) return;
-    const marketError = marketWiringError(sourceNode.kind, targetNode.kind);
+    const marketError = marketWiringError(sourceNode.kind, targetNode.kind) ?? progressWiringError(sourceNode, targetNode, graph.inputEdges(targetNodeId));
     if (marketError) {
       flashMessage(`Can't convert — ${marketError}`);
       return;
@@ -3159,13 +3170,14 @@ export function App() {
     // Operation's own connectivity rule (build prompt "Operation
     // Node," 2026-09-17) — same check as handleCreateEdge above, so a
     // sketch can't route around it.
-    const touchesOperation = sourceNode.kind === 'operation' || targetNode.kind === 'operation';
+    const isObserver = targetNode.kind === 'progress';
+    const touchesOperation = !isObserver && (sourceNode.kind === 'operation' || targetNode.kind === 'operation');
     if (touchesOperation && (!isOperationCompatible(sourceNode.kind) || !isOperationCompatible(targetNode.kind))) {
       flashMessage("Can't convert — an Operation node only connects via a copper wire, to a Counter, a Buffer, a Source, a Time node, another Operation node, or a Sensor.");
       return;
     }
 
-    const willBeWireEdge = touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation;
+    const willBeWireEdge = touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation || isObserver;
 
     // Same manual-"Wire"-arm guard as handleCreateEdge above (2026-09-11
     // follow-up) \u2014 a sketch converted while 'copper' is armed still
@@ -3178,7 +3190,7 @@ export function App() {
 
     const targetCap = getPortCapacity(targetNode.kind);
     const outCap = applicableOutputCap(sourceNode.kind, willBeWireEdge);
-    if (outCap !== undefined && relevantOutputEdges(sourceNode.kind, graph.outputEdges(sourceNodeId), willBeWireEdge).length >= outCap) {
+    if (!isObserver && outCap !== undefined && relevantOutputEdges(sourceNode.kind, ownOutputs(sourceNodeId), willBeWireEdge).length >= outCap) {
       flashMessage(`Can't convert \u2014 a ${sourceNode.kind} can only have ${outCap}${willBeWireEdge ? ' wire' : ''} output${outCap === 1 ? '' : 's'}.`);
       return;
     }
@@ -3224,7 +3236,7 @@ export function App() {
         sketch.segments.map((seg) => seg.bow),
       );
     }
-    if (touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation) {
+    if (willBeWireEdge) {
       // Copper-path wiring rule (design doc §5.5), extended 2026-09-10
       // to Sensor->Source too, and to any Command-touching edge —
       // overrides whatever style the sketch was converting with, same
@@ -3270,7 +3282,7 @@ export function App() {
         skippedNotPinned++;
         continue;
       }
-      if (marketWiringError(sourceNode.kind, targetNode.kind)) {
+      if (marketWiringError(sourceNode.kind, targetNode.kind) || progressWiringError(sourceNode, targetNode, graph.inputEdges(targetNodeId))) {
         skippedIncompatible++;
         continue;
       }
@@ -3302,12 +3314,13 @@ export function App() {
       // Operation's own connectivity rule (build prompt "Operation
       // Node," 2026-09-17) — same check as the single-sketch
       // conversion above.
-      const touchesOperation = sourceNode.kind === 'operation' || targetNode.kind === 'operation';
+      const isObserver = targetNode.kind === 'progress';
+      const touchesOperation = !isObserver && (sourceNode.kind === 'operation' || targetNode.kind === 'operation');
       if (touchesOperation && (!isOperationCompatible(sourceNode.kind) || !isOperationCompatible(targetNode.kind))) {
         skippedIncompatible++;
         continue;
       }
-      const willBeWireEdge = touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation;
+      const willBeWireEdge = touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation || isObserver;
       // Same manual-"Wire"-arm guard as handleCreateEdge/
       // handleConvertSketchToPath above (2026-09-11 follow-up) — a
       // batch-converted sketch armed with 'copper' still needs an
@@ -3318,7 +3331,7 @@ export function App() {
       }
       const targetCap = getPortCapacity(targetNode.kind);
       const outCap = applicableOutputCap(sourceNode.kind, willBeWireEdge);
-      if (outCap !== undefined && relevantOutputEdges(sourceNode.kind, graph.outputEdges(sourceNodeId), willBeWireEdge).length >= outCap) {
+      if (!isObserver && outCap !== undefined && relevantOutputEdges(sourceNode.kind, ownOutputs(sourceNodeId), willBeWireEdge).length >= outCap) {
         skippedPortFull++;
         continue;
       }
@@ -3351,7 +3364,7 @@ export function App() {
           sketch.segments.map((seg) => seg.bow),
         );
       }
-      if (touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation) {
+      if (willBeWireEdge) {
         graph.setEdgeKind(id, 'signal');
         skinConfig.setEdgeSkin(id, { style: 'copper' });
       } else {
@@ -3709,6 +3722,7 @@ export function App() {
           onUpdateCameraSceneDelay={handleUpdateCameraSceneDelay}
           onDeleteCameraScene={handleDeleteCameraScene}
           onMarketCommand={handleMarketCommand}
+          getNodeState={(nodeId) => fluxCanvasRef.current?.getNodeState(nodeId)}
         />
         </div>
       </div>

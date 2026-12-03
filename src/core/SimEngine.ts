@@ -666,6 +666,12 @@ export class SimEngine {
         this.applyActions(result.actions, node.id);
       }
     }
+    for (const node of this.graph.getAllNodes()) {
+      const observe = nodeHandlers[node.kind]?.observe;
+      if (!observe) continue;
+      const result = observe(node, this.runtime.get(node.id) ?? {}, this.graph.outputEdges(node.id), dt, () => this.nextItemId(), ctx);
+      this.runtime.set(node.id, result.newState);
+    }
   }
 
   private applyActions(actions: Action[], originNodeId?: string, arrival?: TickArrival): void {

@@ -236,4 +236,7 @@ export interface NodeBehavior {
    * future kind reusing this same slot for its own per-tick,
    * not-item-shaped bookkeeping. */
   onTick?: PerTickHook;
+  /** Progress Graph: runs after every node's hooks above, to read the
+   * tick's finished figures. It may not return actions. */
+  observe?: PerTickHook;
 }

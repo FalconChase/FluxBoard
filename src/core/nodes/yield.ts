@@ -53,7 +53,7 @@ const onItemArrival: OnItemArrival = (item, _node, state) => {
   const balance = typeof state.balance === 'number' ? state.balance : 0;
   const added = typeof item.value === 'number' ? item.value : 0;
   return {
-    newState: { ...state, balance: balance + added },
+    newState: { ...state, balance: balance + added, totalIn: (typeof state.totalIn === 'number' ? state.totalIn : 0) + added },
     actions: [{ type: 'consume', item }],
   };
 };
@@ -70,18 +70,25 @@ const onTick: PerTickHook = (node, state, outputEdges, _dt, makeItemId, ctx) => 
   let pending = typeof state.pending === 'number' ? state.pending : 0;
   let earned = typeof state.earned === 'number' ? state.earned : 0;
   const rate = yieldMonthlyRate(node.config);
+  // Gross totals, for the Progress Graph's records.
+  let totalIn = typeof state.totalIn === 'number' ? state.totalIn : 0;
+  let totalOut = typeof state.totalOut === 'number' ? state.totalOut : 0;
 
   for (let d = lastDay + 1; d <= day; d++) {
     if (d > 1 && (d - 1) % MONTH_DAYS === 0) {
       const interest = Math.max(0, Math.round(balance * rate));
       earned += interest;
       if (edge) pending += interest;
-      else balance += interest;
+      else {
+        balance += interest;
+        totalIn += interest;
+      }
     }
   }
   // Wire removed while interest was waiting: it becomes capital.
   if (!edge && pending > 0) {
     balance += pending;
+    totalIn += pending;
     pending = 0;
   }
 
@@ -102,6 +109,7 @@ const onTick: PerTickHook = (node, state, outputEdges, _dt, makeItemId, ctx) => 
       }
       const take = Math.max(0, Math.min(balance, want));
       balance -= take;
+      totalOut += take;
       withdrawPending += take;
     }
   }
@@ -121,8 +129,9 @@ const onTick: PerTickHook = (node, state, outputEdges, _dt, makeItemId, ctx) => 
     }
   }
 
+  const totals = totalIn > 0 || totalOut > 0 ? { totalIn, totalOut } : {};
   return {
-    newState: { ...state, lastDay: day, balance, pending, earned, withdrawPending, lastWithdrawSeq: seq },
+    newState: { ...state, ...totals, lastDay: day, balance, pending, earned, withdrawPending, lastWithdrawSeq: seq },
     actions,
   };
 };

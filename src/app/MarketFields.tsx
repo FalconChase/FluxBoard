@@ -246,7 +246,7 @@ export function OrderBookFields({ node, graph, onChange, onCommand }: FieldsProp
   );
 }
 
-function Row({ label, children }: { label: string; children: ReactNode }) {
+export function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div style={{ marginBottom: 10 }}>
       <label style={labelStyle}>{label}</label>
@@ -255,7 +255,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-function Check({ label, checked, onChange }: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
+export function Check({ label, checked, onChange }: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
   return (
     <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, marginBottom: 10 }}>
       <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
@@ -265,7 +265,7 @@ function Check({ label, checked, onChange }: { label: string; checked: boolean; 
 }
 
 /** A number box that only commits values in range, and can be half-typed. */
-function Num({ label, value, min = 0, max = Number.MAX_SAFE_INTEGER, onCommit }: { label: string; value: number; min?: number; max?: number; onCommit: (v: number) => void }) {
+export function Num({ label, value, min = 0, max = Number.MAX_SAFE_INTEGER, onCommit }: { label: string; value: number; min?: number; max?: number; onCommit: (v: number) => void }) {
   const [draft, setDraft] = useState(String(value));
   useEffect(() => {
     setDraft((d) => (d.trim() !== '' && Number(d) === value ? d : String(value)));
@@ -293,7 +293,7 @@ function Num({ label, value, min = 0, max = Number.MAX_SAFE_INTEGER, onCommit }:
 const buttonRowStyle: CSSProperties = { display: 'flex', gap: 6, marginBottom: 8 };
 const buttonStyle: CSSProperties = { flex: 1, fontSize: 12, fontWeight: 600, fontFamily: 'inherit', padding: '6px 8px', borderRadius: 5, border: `1px solid ${theme.borderStrong}`, background: theme.bgPanel2, color: theme.text1, cursor: 'pointer' };
 const labelStyle: CSSProperties = { fontSize: 11, fontWeight: 600, color: theme.text2, display: 'block', marginBottom: 3 };
-const inputStyle: CSSProperties = { width: '100%', fontSize: 13, padding: '5px 7px', borderRadius: 5, border: `1px solid ${theme.borderStrong}`, background: theme.bgPanel2, color: theme.text1, boxSizing: 'border-box' };
-const hintStyle: CSSProperties = { fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4, marginBottom: 10 };
-const headingStyle: CSSProperties = { fontSize: 11, fontWeight: 700, color: theme.text3, textTransform: 'uppercase', letterSpacing: 0.4, margin: '14px 0 8px' };
-const pairStyle: CSSProperties = { display: 'flex', gap: 8, alignItems: 'flex-end' };
+export const inputStyle: CSSProperties = { width: '100%', fontSize: 13, padding: '5px 7px', borderRadius: 5, border: `1px solid ${theme.borderStrong}`, background: theme.bgPanel2, color: theme.text1, boxSizing: 'border-box' };
+export const hintStyle: CSSProperties = { fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4, marginBottom: 10 };
+export const headingStyle: CSSProperties = { fontSize: 11, fontWeight: 700, color: theme.text3, textTransform: 'uppercase', letterSpacing: 0.4, margin: '14px 0 8px' };
+export const pairStyle: CSSProperties = { display: 'flex', gap: 8, alignItems: 'flex-end' };
