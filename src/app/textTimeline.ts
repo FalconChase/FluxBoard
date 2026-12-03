@@ -74,6 +74,9 @@ export function textBlocksEndSec(blocks: readonly TextBlock[]): number {
   return blocks.reduce((m, b) => Math.max(m, b.startSec + b.durationSec), 0);
 }
 
+export const OPEN_CAPTION_HOLD_SEC = 3;
+export const LATE_TEXT_HOLD_SEC = 1;
+
 /** Where the timeline's content ends: the furthest right edge across scenes,
  * timeframe-bounded annotations, guide audio and scene text animations.
  * 0 = nothing timed. Shared by the Timeline panel and App's end-of-timeline
@@ -83,10 +86,13 @@ export function timelineContentEndSec(scenes: CameraScene[], annotations: readon
   const sceneEnd = timings.length > 0 ? timings[timings.length - 1]!.endSec : 0;
   const annotationEnd = annotations.reduce((m, a) => {
     if (a.startTimeSec === undefined && a.endTimeSec === undefined) return m;
-    return Math.max(m, a.endTimeSec ?? a.startTimeSec ?? 0);
+    // A caption with only a start stays up long enough to be read.
+    return Math.max(m, a.endTimeSec ?? a.startTimeSec! + OPEN_CAPTION_HOLD_SEC);
   }, 0);
-  const textEnd = textBlocksEndSec(
+  const animEnd = textBlocksEndSec(
     computeTextBlocks(annotations, timings.map((t) => ({ id: t.scene.id, startSec: t.startSec, endSec: t.endSec }))),
   );
+  // Text still animating in when the last scene ends gets reading time too.
+  const textEnd = animEnd > sceneEnd ? animEnd + LATE_TEXT_HOLD_SEC : animEnd;
   return Math.max(sceneEnd, annotationEnd, guideEndSec, textEnd);
 }

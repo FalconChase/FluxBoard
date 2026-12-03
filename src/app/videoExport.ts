@@ -48,6 +48,51 @@ export function centeredCrop(cw: number, ch: number, ratio: number): { sx: numbe
   return { sx: (cw - sw) / 2, sy: (ch - sh) / 2, sw, sh };
 }
 
+export interface CaptureSize {
+  width: number;
+  height: number;
+}
+
+/** Pixel size the canvas renders at while recording. Fixed formats use
+ * their exact output size; 'window' keeps the on-screen resolution,
+ * rounded down to the even dimensions H.264 needs. */
+export function captureSize(format: VideoFormat, cssW: number, cssH: number, dpr: number): CaptureSize {
+  const fixed = VIDEO_FORMATS[format];
+  if (fixed.width && fixed.height) return { width: fixed.width, height: fixed.height };
+  const even = (n: number): number => Math.max(2, Math.floor((n * dpr) / 2) * 2);
+  return { width: even(cssW), height: even(cssH) };
+}
+
+/** Drawing transform that puts the centered export frame of a
+ * (cssW x cssH) view onto the whole of an output-sized canvas, so the
+ * recording is rendered natively instead of being upscaled. */
+export function captureLayout(cssW: number, cssH: number, size: CaptureSize): { scale: number; offsetX: number; offsetY: number } {
+  const crop = centeredCrop(cssW, cssH, size.width / size.height);
+  const scale = size.width / crop.sw;
+  return { scale, offsetX: -crop.sx * scale, offsetY: -crop.sy * scale };
+}
+
+const warmed = new Set<VideoFormat>();
+const WARM_UP_LIMIT_MS = 4000;
+
+/** The first H.264 encoder of a session can take longer to start than a
+ * short recording lasts, leaving an empty file. Records throwaway frames
+ * at the export size until real data comes out, once per format. Resolves
+ * false if none arrived in time (recording is still worth trying). */
+export async function warmUpEncoder(source: HTMLCanvasElement, format: VideoFormat): Promise<boolean> {
+  if (warmed.has(format)) return true;
+  let got = false;
+  const startedAt = performance.now();
+  while (!got && performance.now() - startedAt < WARM_UP_LIMIT_MS) {
+    const rec = startCanvasRecording(source, format);
+    if (!rec) return false;
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    got = (await rec.stop()).size > 0;
+  }
+  if (got) warmed.add(format);
+  return got;
+}
+
 export function startCanvasRecording(
   source: HTMLCanvasElement,
   format: VideoFormat = 'window',

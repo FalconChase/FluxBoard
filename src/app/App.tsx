@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { FloorLayout, NODE_RADIUS } from '../floor/floorLayout';
 import { ConfirmDialog } from './ConfirmDialog';
 import { FluxCanvas, type FluxCanvasHandle, type SketchStyle } from './FluxCanvas';
-import { startCanvasRecording, saveRecording, videoFormatRatio, type CanvasRecording, type VideoFormat } from './videoExport';
+import { advancePlayback, sceneIndexAt } from './scenePlayback';
+import { startCanvasRecording, warmUpEncoder, saveRecording, videoFormatRatio, type CanvasRecording, type VideoFormat } from './videoExport';
 import { RecordingGuide } from './RecordingGuide';
 import { GraphModel } from '../core/GraphModel';
 import type { EdgeId, NodeId, NodeKind } from '../core/types';
@@ -580,72 +581,41 @@ export function App() {
    * a ref (not state) since it's a plain scheduling handle, not
    * something any render needs to read. */
   const [animatingSceneId, setAnimatingSceneId] = useState<string | null>(null);
-  const sceneAnimationTimeoutRef = useRef<number | null>(null);
-  /** Falcon, 2026-09-16 ("scenes keep repeating even though the
-   * timeblocks already passed"): a generation counter, bumped on
-   * every start/stop. Each recursive `playSceneAtIndex` step is
-   * stamped with the generation it was scheduled under and checks it
-   * against this ref before doing anything -- so a chain that gets
-   * superseded (stopped, or a fresh play started) can never "come
-   * back to life" and keep advancing on its own, even if two starts
-   * ever raced (e.g. the Ribbon's own Animate Scenes button and the
-   * Timeline panel's Play button, which now both funnel through this
-   * same chain). Without this, a stale chain whose timeout id got
-   * overwritten in `sceneAnimationTimeoutRef` before it fired was
-   * never actually cancelled -- clearTimeout only clears the id
-   * that's CURRENTLY in the ref, not any earlier one -- so it kept
-   * recursing to completion on its own schedule, invisible to
-   * stopSceneAnimation. That's the exact shape of "auto-stop looks
-   * right for one pass, but it still repeats." */
-  const sceneAnimationGenerationRef = useRef(0);
+  /** The scene playback is on; null when not playing. Advanced by the
+   * canvas's render loop (stepScenePlayback), never by timers. */
+  const playbackRef = useRef<{ index: number } | null>(null);
 
   function stopSceneAnimation(keepSceneText = false): void {
     if (!keepSceneText) sceneTextClock.reset();
-    sceneAnimationGenerationRef.current += 1;
-    if (sceneAnimationTimeoutRef.current !== null) {
-      window.clearTimeout(sceneAnimationTimeoutRef.current);
-      sceneAnimationTimeoutRef.current = null;
-    }
+    playbackRef.current = null;
     setAnimatingSceneId(null);
   }
 
-  // Unmount safety -- nothing else clears this timeout if the
-  // component goes away mid-playback.
-  useEffect(() => {
-    return () => {
-      if (sceneAnimationTimeoutRef.current !== null) window.clearTimeout(sceneAnimationTimeoutRef.current);
-    };
-  }, []);
+  function enterScene(index: number, moveCamera: boolean): void {
+    const scene = cameraScenes[index];
+    if (!scene) return;
+    setAnimatingSceneId(scene.id);
+    sceneTextClock.startScene(scene.id);
+    if (moveCamera) jumpToSceneView(scene);
+  }
 
-  /** Plays `cameraScenes[index]`, then schedules `index + 1` after that
-   * scene's own transition duration plus its own delay -- each scene
-   * carries its own pacing, there's no single global speed. Falling
-   * off the end (index >= length) is the auto-stop Falcon asked for:
-   * "the animation will auto stop once the last scene was played" --
-   * no wraparound back to the first scene. */
-  function playSceneAtIndex(index: number, generation: number, firstHoldMs?: number): void {
-    // Superseded by a stop or a newer play -- this chain is dead,
-    // regardless of what its own index/timeout still thinks.
-    if (generation !== sceneAnimationGenerationRef.current) return;
-    if (index >= cameraScenes.length) {
+  /** Once per rendered frame: moves on to whichever scene the timeline
+   * clock is now inside, and stops after the last one. */
+  function stepScenePlayback(): void {
+    const playback = playbackRef.current;
+    if (!playback) return;
+    // A recording also waits for captions timed after the last scene.
+    const holdUntilSec = autoRecordRef.current ? timelineContentEndSec(cameraScenes, annotationLayer.getAll(), 0) : 0;
+    const step = advancePlayback(cameraSceneTimings(cameraScenes), playback.index, overlayClock.getElapsedSec(), holdUntilSec);
+    step.entered.forEach((i, n) => enterScene(i, n === step.entered.length - 1));
+    if (step.index === null) {
       // Natural end: hold the last scene's text state briefly instead of
       // snapping every text box back to its authoring view.
       stopSceneAnimation(true);
       sceneTextClock.finish();
       return;
     }
-    const scene = cameraScenes[index];
-    if (!scene) {
-      stopSceneAnimation();
-      return;
-    }
-    setAnimatingSceneId(scene.id);
-    sceneTextClock.startScene(scene.id);
-    jumpToSceneView(scene);
-    const transitionMs = scene.transitionKind === 'smooth' ? CAMERA_SCENE_TRANSITION_DURATIONS_MS[scene.transitionSpeed] : 0;
-    sceneAnimationTimeoutRef.current = window.setTimeout(() => {
-      playSceneAtIndex(index + 1, generation);
-    }, firstHoldMs ?? transitionMs + scene.delayMs);
+    playback.index = step.index;
   }
 
   /** Starts the scenes at the scene (and the point inside it) that the
@@ -653,17 +623,15 @@ export function App() {
    * the Timeline's scene blocks all share one position. Returns false when
    * there is nothing left to play at/after `sec`. */
   function startScenePlaybackAt(sec: number): boolean {
-    const timings = cameraSceneTimings(cameraScenes);
-    const hit = timings.findIndex((t) => t.endSec > sec + 1e-6);
+    const hit = sceneIndexAt(cameraSceneTimings(cameraScenes), sec);
     if (hit < 0) return false;
     // A canvas/scene selection sitting open while the camera auto-jumps
     // around would leave PropertiesPanel showing stale properties.
     setSelection(null);
     setSelectedCameraSceneId(null);
     stopSceneAnimation();
-    sceneAnimationGenerationRef.current += 1;
-    const remainingMs = Math.max(0, (timings[hit]!.endSec - Math.max(sec, timings[hit]!.startSec)) * 1000);
-    playSceneAtIndex(hit, sceneAnimationGenerationRef.current, remainingMs);
+    playbackRef.current = { index: hit };
+    enterScene(hit, true);
     return true;
   }
 
@@ -1369,27 +1337,141 @@ export function App() {
     const t = window.setInterval(() => setRecordingSeconds((s) => s + 1), 1000);
     return () => window.clearInterval(t);
   }, [isRecordingVideo]);
-  async function handleToggleRecording(): Promise<void> {
-    const active = recordingRef.current;
-    if (active) {
-      recordingRef.current = null;
-      setIsRecordingVideo(false);
-      const blob = await active.stop();
-      const name = projects.find((p) => p.id === activeProjectIdRef.current)?.name ?? 'fluxboard';
-      const saved = await saveRecording(name, blob, active.ext);
-      flashMessage(saved ? `Saved ${saved}` : 'Recording discarded');
-      return;
-    }
+  const frameHandlerRef = useRef<() => void>(() => {});
+  frameHandlerRef.current = () => handleCanvasFrame();
+  /** True from "Record from Start" until its recording is handed off. */
+  const autoRecordRef = useRef(false);
+  /** File name, fixed when recording starts so switching projects mid-way
+   * cannot rename the video. */
+  const recordingNameRef = useRef('fluxboard');
+  const recordingBusyRef = useRef(false);
+  /** Set when Record from Start had to release a held simulation. */
+  const holdAfterRecordingRef = useRef(false);
+  const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+
+  /** Switches the canvas to record mode and waits for it to draw a frame,
+   * so the recorder never opens on a blank or editing-view image. */
+  async function prepareCapture(): Promise<void> {
+    fluxCanvasRef.current?.setCapture(videoFormat);
+    await nextFrame();
+    await nextFrame();
+  }
+
+  function beginRecorder(): boolean {
     const canvas = fluxCanvasRef.current?.getCanvas();
     const rec = canvas ? startCanvasRecording(canvas, videoFormat) : undefined;
     if (!rec) {
+      fluxCanvasRef.current?.setCapture(null);
       flashMessage('Video recording is not supported in this window');
-      return;
+      return false;
     }
     recordingRef.current = rec;
+    recordingNameRef.current = projects.find((p) => p.id === activeProjectIdRef.current)?.name ?? 'fluxboard';
     setRecordingSeconds(0);
     setIsRecordingVideo(true);
-    flashMessage(`Recording ${rec.ext.toUpperCase()} — click Export again to stop and save`);
+    return true;
+  }
+
+  async function finishRecording(): Promise<void> {
+    const active = recordingRef.current;
+    if (!active) return;
+    recordingRef.current = null;
+    autoRecordRef.current = false;
+    setIsRecordingVideo(false);
+    const blob = await active.stop();
+    fluxCanvasRef.current?.setCapture(null);
+    if (holdAfterRecordingRef.current) {
+      holdAfterRecordingRef.current = false;
+      fluxCanvasRef.current?.toggleRunning();
+    }
+    if (blob.size === 0) {
+      flashMessage('The recording came out empty — please record again');
+      return;
+    }
+    const saved = await saveRecording(recordingNameRef.current, blob, active.ext);
+    flashMessage(saved ? `Saved ${saved}` : 'Recording discarded');
+  }
+
+  async function handleToggleRecording(): Promise<void> {
+    if (recordingRef.current) {
+      if (autoRecordRef.current) {
+        stopSceneAnimation(true);
+        overlayClock.pause();
+      }
+      await finishRecording();
+      return;
+    }
+    if (recordingBusyRef.current) return;
+    recordingBusyRef.current = true;
+    try {
+      await prepareCapture();
+      if (beginRecorder()) flashMessage('Recording — click Export again to stop and save');
+    } finally {
+      recordingBusyRef.current = false;
+    }
+  }
+
+  /** One click: rewind to scene 1 and the start of the timeline, record,
+   * play every scene, and stop by itself after the last one. */
+  async function handleRecordFromStart(): Promise<void> {
+    const first = cameraScenes[0];
+    if (!first || recordingRef.current || recordingBusyRef.current) return;
+    recordingBusyRef.current = true;
+    try {
+      stopSceneAnimation();
+      overlayClock.pause();
+      overlayClock.seekSec(0);
+      // Open on scene 1 rather than flying there from the editing view.
+      fluxCanvasRef.current?.jumpToCamera(
+        first.x,
+        first.y,
+        first.zoom,
+        undefined,
+        first.viewW !== undefined && first.viewH !== undefined ? { w: first.viewW, h: first.viewH } : undefined,
+      );
+      await prepareCapture();
+      const canvas = fluxCanvasRef.current?.getCanvas();
+      if (canvas) {
+        const project = activeProjectIdRef.current;
+        flashMessage('Preparing the video encoder…');
+        await warmUpEncoder(canvas, videoFormat);
+        if (activeProjectIdRef.current !== project) {
+          fluxCanvasRef.current?.setCapture(null);
+          return;
+        }
+      }
+      // Every take starts from Day 1, so retakes match each other.
+      fluxCanvasRef.current?.setSimState(undefined);
+      await nextFrame();
+      if (!startScenePlaybackAt(0)) {
+        fluxCanvasRef.current?.setCapture(null);
+        return;
+      }
+      overlayClock.play();
+      if (!beginRecorder()) {
+        stopSceneAnimation();
+        overlayClock.pause();
+        return;
+      }
+      autoRecordRef.current = true;
+      if (!isRunning) {
+        holdAfterRecordingRef.current = true;
+        fluxCanvasRef.current?.toggleRunning();
+      }
+    } finally {
+      recordingBusyRef.current = false;
+    }
+  }
+
+  /** Render-loop hook: advance scenes, and end an automatic recording as
+   * soon as playback is over (finished or stopped by hand). */
+  function handleCanvasFrame(): void {
+    stepScenePlayback();
+    if (autoRecordRef.current && !playbackRef.current) {
+      autoRecordRef.current = false;
+      overlayClock.pause();
+      void finishRecording();
+    }
   }
 
   // Double-clicking a `.fbd` in Windows: the app is launched with the
@@ -3199,6 +3281,7 @@ export function App() {
         isAnimatingScenes={animatingSceneId !== null}
         canAnimateScenes={cameraScenes.length > 0}
         onToggleSceneAnimation={handleToggleSceneAnimation}
+        onRecordFromStart={() => void handleRecordFromStart()}
         timelinePanelOpen={timelinePanelOpen}
         onToggleTimelinePanel={() => setTimelinePanelOpen((v) => !v)}
       />
@@ -3294,6 +3377,7 @@ export function App() {
             onCursorWorldPositionChange={setCursorWorldPosition}
             showPathDirection={showPathDirection}
             frameRatio={videoFormatRatio(videoFormat)}
+            onFrame={() => frameHandlerRef.current()}
             showNodeWarnings={showNodeWarnings}
           />
         </div>

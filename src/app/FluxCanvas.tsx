@@ -2,6 +2,18 @@ import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import { Camera, type Viewport } from '../floor/camera';
 import { NODE_RADIUS, bodyGap, type AnchorHit, type FloorLayout } from '../floor/floorLayout';
 import { InterpolatedSimDriver, MAX_FRAME_DELTA_MS } from '../floor/interpolatedSim';
+import { captureLayout, captureSize, type VideoFormat } from './videoExport';
+import {
+  DEFAULT_CAPTION_WIDTH,
+  captionFontPx,
+  clampCaptionWidth,
+  exportFrame,
+  frameFraction,
+  layoutCaption,
+  screenPoint,
+  screenScale,
+  type CaptionLayout,
+} from './screenCaption';
 import { GraphModel } from '../core/GraphModel';
 import { SimEngine, type SimSnapshot } from '../core/SimEngine';
 import type { EdgeDef, EdgeId, ItemType, NodeDef, NodeId, NodeKind } from '../core/types';
@@ -283,6 +295,8 @@ interface FluxCanvasProps {
    * timeline opens), the camera zoom is rescaled so the same content stays
    * framed inside that frame instead of the view silently changing. */
   frameRatio?: number;
+  /** Called at the start of every rendered frame, before drawing. */
+  onFrame?: () => void;
   /** 2026-10-28: global switch for the red stuck-token warning on nodes
    * (each node also has its own "Show warning" setting). Default on. */
   showNodeWarnings?: boolean;
@@ -322,6 +336,9 @@ export interface FluxCanvasHandle {
   getCameraSnapshot: () => { x: number; y: number; zoom: number; viewW: number; viewH: number } | null;
   /** The drawing canvas itself (for video export). */
   getCanvas: () => HTMLCanvasElement | null;
+  /** Record mode: render at the export's own resolution with editing aids
+   * hidden. null returns to the normal editing view. */
+  setCapture: (format: VideoFormat | null) => void;
   jumpToCamera: (
     x: number,
     y: number,
@@ -410,6 +427,31 @@ const ANNOTATION_DEFAULT_COLOR = '#1f2430';
  * overlay clock -- same "never render as nothing" spirit as a missing
  * custom-icon library entry elsewhere in this file. */
 const ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA = 0.28;
+
+/** Handle centres of a selected screen caption. */
+function captionHandles(box: { x: number; y: number; w: number; h: number }): { width: Point; size: Point } {
+  return { width: { x: box.x + box.w + 7, y: box.y + box.h / 2 }, size: { x: box.x + box.w + 7, y: box.y + box.h } };
+}
+const CAPTION_HANDLE_HIT_PX = 9;
+
+/** Draws centred lines; `reveal` < 1 types them out left to right while
+ * each line keeps its final place. */
+function drawTextLines(ctx: CanvasRenderingContext2D, lines: string[], centre: Point, lineHeight: number, reveal: number): void {
+  const total = lines.reduce((n, l) => n + l.length, 0);
+  let left = reveal < 1 ? Math.max(1, Math.floor(total * reveal + 1e-9)) : total;
+  lines.forEach((line, i) => {
+    const y = centre.y + (i - (lines.length - 1) / 2) * lineHeight;
+    if (left >= line.length) {
+      ctx.fillText(line, centre.x, y);
+    } else if (left > 0) {
+      ctx.save();
+      ctx.textAlign = 'left';
+      ctx.fillText(line.slice(0, left), centre.x - ctx.measureText(line).width / 2, y);
+      ctx.restore();
+    }
+    left -= line.length;
+  });
+}
 
 /** Builds a canvas `font` string from an annotation's own formatting
  * (Falcon, 2026-09-09: "adding font size... font style, type
@@ -511,6 +553,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     showPathDirection = true,
     frameRatio,
     showNodeWarnings = true,
+    onFrame,
   },
   ref,
 ) {
@@ -596,6 +639,14 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
   showPathDirectionRef.current = showPathDirection;
   const frameRatioRef = useRef(frameRatio);
   frameRatioRef.current = frameRatio;
+  const onFrameRef = useRef(onFrame);
+  onFrameRef.current = onFrame;
+  const captureRef = useRef<VideoFormat | null>(null);
+  const resizeRef = useRef<() => void>(() => {});
+  function setCapture(format: VideoFormat | null): void {
+    captureRef.current = format;
+    resizeRef.current();
+  }
   const showNodeWarningsRef = useRef(showNodeWarnings);
   showNodeWarningsRef.current = showNodeWarnings;
 
@@ -677,7 +728,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       driverRef.current?.resync();
     }
   }
-  useImperativeHandle(ref, () => ({ getSimState, setSimState, toggleRunning, getCameraSnapshot, jumpToCamera, getCanvas: () => canvasRef.current }));
+  useImperativeHandle(ref, () => ({ getSimState, setSimState, toggleRunning, getCameraSnapshot, jumpToCamera, setCapture, getCanvas: () => canvasRef.current }));
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -877,11 +928,66 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
      * iteration order so a more-recently-dropped annotation (drawn
      * last, reads as "on top") wins a click over an older one sitting
      * at nearly the same spot, same tie-break spirit as node z-order. */
-    function hitTestAnnotation(worldPoint: Point, screenLocalPoint: Point): string | undefined {
+    function currentFrame() {
+      const view = currentViewport();
+      return exportFrame(view.width, view.height, frameRatioRef.current);
+    }
+
+    function captionLayout(a: Annotation): CaptionLayout {
+      const frame = currentFrame();
+      const fontPx = captionFontPx(a.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE, frame);
+      ctx!.save();
+      ctx!.font = annotationFont(a, fontPx / (a.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE));
+      const layout = layoutCaption(a, a.label || 'Text', fontPx, frame, (s) => ctx!.measureText(s).width);
+      ctx!.restore();
+      return layout;
+    }
+
+    /** Resize handles of the selected screen caption: right edge changes
+     * the wrap width, bottom-right corner the text size. */
+    function hitTestCaptionHandle(local: Point): { id: string; handle: 'width' | 'size'; layout: CaptionLayout } | undefined {
+      const sel = selectionRef.current;
+      if (sel?.type !== 'annotation') return undefined;
+      const a = annotationLayer.get(sel.id);
+      if (!a || a.kind !== 'text' || a.anchorMode !== 'screen') return undefined;
+      const layout = captionLayout(a);
+      const { width, size } = captionHandles(layout.box);
+      const near = (p: Point): boolean => Math.hypot(p.x - local.x, p.y - local.y) <= CAPTION_HANDLE_HIT_PX;
+      if (near(size)) return { id: a.id, handle: 'size', layout };
+      if (near(width)) return { id: a.id, handle: 'width', layout };
+      return undefined;
+    }
+
+    /** Screen overlays are drawn over everything, so they are tested
+     * before nodes and paths. */
+    function hitTestScreenAnnotation(local: Point): string | undefined {
       const all = annotationLayer.getAll();
-      const hitViewport = currentViewport();
+      const frame = currentFrame();
       for (let i = all.length - 1; i >= 0; i--) {
         const a = all[i]!;
+        if (a.anchorMode !== 'screen') continue;
+        const at = screenPoint(frame, a.position);
+        const scale = screenScale(frame);
+        if (a.kind === 'text') {
+          const { box } = captionLayout(a);
+          if (local.x >= box.x - 6 && local.x <= box.x + box.w + 6 && local.y >= box.y - 4 && local.y <= box.y + box.h + 4) return a.id;
+        } else if (a.kind === 'calendar') {
+          const { w, h } = calendarSize(a);
+          if (Math.abs(at.x - local.x) <= (w * scale) / 2 && Math.abs(at.y - local.y) <= (h * scale) / 2) return a.id;
+        } else {
+          const radius = Math.max(ANNOTATION_HIT_RADIUS_PX, ((a.iconSize ?? ANNOTATION_ICON_SIZE) * scale) / 2);
+          if (Math.hypot(at.x - local.x, at.y - local.y) <= radius) return a.id;
+        }
+      }
+      return undefined;
+    }
+
+    /** Board annotations only; screen ones: hitTestScreenAnnotation. */
+    function hitTestAnnotation(worldPoint: Point): string | undefined {
+      const all = annotationLayer.getAll();
+      for (let i = all.length - 1; i >= 0; i--) {
+        const a = all[i]!;
+        if (a.anchorMode === 'screen') continue;
         // Falcon, 2026-09-09 ("insert textbox"): a text-kind
         // annotation has no fixed-size icon badge to click on -- a
         // rough width-from-character-count heuristic beats forcing
@@ -911,23 +1017,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           const halfW = ctx!.measureText(text).width / 2 + 7 + 3;
           ctx!.restore();
           const halfH = Math.max(11, ((a.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE) * camera.zoom) / 2) + 3;
-          const dx = a.anchorMode === 'screen' ? a.position.x * hitViewport.width - screenLocalPoint.x : (a.position.x - worldPoint.x) * camera.zoom;
-          const dy = a.anchorMode === 'screen' ? a.position.y * hitViewport.height - screenLocalPoint.y : (a.position.y - worldPoint.y) * camera.zoom;
+          const dx = (a.position.x - worldPoint.x) * camera.zoom;
+          const dy = (a.position.y - worldPoint.y) * camera.zoom;
           if (Math.abs(dx) <= halfW && Math.abs(dy) <= halfH) return a.id;
-          continue;
-        }
-        // Falcon, 2026-09-16: a screen-anchored annotation's
-        // `position` is a 0..1 viewport fraction, immune to pan/zoom
-        // -- hit-test it against screenLocalPoint in un-zoomed screen
-        // pixels instead of worldPoint/camera.zoom.
-        if (a.anchorMode === 'screen') {
-          const screenPx = { x: a.position.x * hitViewport.width, y: a.position.y * hitViewport.height };
-          if (a.kind === 'calendar') {
-            const { w, h } = calendarSize(a);
-            if (Math.abs(screenPx.x - screenLocalPoint.x) <= w / 2 && Math.abs(screenPx.y - screenLocalPoint.y) <= h / 2) return a.id;
-            continue;
-          }
-          if (Math.hypot(screenPx.x - screenLocalPoint.x, screenPx.y - screenLocalPoint.y) <= radiusPx) return a.id;
           continue;
         }
         if (a.kind === 'calendar') {
@@ -1139,7 +1231,20 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       canvas!.style.width = `${width}px`;
       canvas!.style.height = `${height}px`;
       ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const format = captureRef.current;
+      if (format) {
+        // The view keeps its on-screen size and framing; only the pixel
+        // buffer becomes the export frame. object-fit shows that buffer
+        // exactly where the frame sits, so pointer positions still line up.
+        const size = captureSize(format, width, height, dpr);
+        const { scale, offsetX, offsetY } = captureLayout(width, height, size);
+        canvas!.width = size.width;
+        canvas!.height = size.height;
+        ctx!.setTransform(scale, 0, 0, scale, offsetX, offsetY);
+      }
+      canvas!.style.objectFit = format ? 'contain' : 'fill';
     }
+    resizeRef.current = resize;
     resize();
     window.addEventListener('resize', resize);
     // Falcon, 2026-09-09 ("compare the buttom part of the home tab vs
@@ -1157,6 +1262,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     if (resizeObserver && canvas!.parentElement) resizeObserver.observe(canvas!.parentElement);
 
     function frame(nowMs: number): void {
+      onFrameRef.current?.();
+      /** Recording: draw the content only, none of the editing aids. */
+      const clean = captureRef.current !== null;
       driver.update(nowMs, itemSizeOf);
 
       if (lastFrameMs !== null) {
@@ -1176,7 +1284,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // should still visibly finish.
       const tween = cameraTweenRef.current;
       if (tween) {
-        const t = Math.min(1, (nowMs - tween.startMs) / tween.durationMs);
+        // A tween started this frame is stamped slightly after `nowMs`.
+        const t = Math.max(0, Math.min(1, (nowMs - tween.startMs) / tween.durationMs));
         const eased = easeInOutCubic(t);
         camera.x = tween.fromX + (tween.toX - tween.fromX) * eased;
         camera.y = tween.fromY + (tween.toY - tween.fromY) * eased;
@@ -1208,7 +1317,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // Culling: only draw entities whose position intersects the
       // visible world rect (design doc §3 — virtualization).
       const bounds = camera.getVisibleWorldBounds(viewport, NODE_RADIUS * 4);
-      const sel = selectionRef.current;
+      const sel = clean ? null : selectionRef.current;
 
       // Falcon, 2026-09-05: if the sketch tool got disarmed by some
       // other means (switching tools, F8, etc.) while a multi-segment
@@ -1243,7 +1352,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // --- Planning sketches (Falcon, 2026-09-03) — drawn first, so
       // real nodes/paths always read on top of a draft guide. Purely
       // visual: dashed, muted, no simulation meaning at all. ---
-      for (const sketch of sketchLayer.getAll()) {
+      for (const sketch of clean ? [] : sketchLayer.getAll()) {
         const isSketchSelected =
           (sel?.type === 'sketch' && sel.id === sketch.id) ||
           (sel?.type === 'multi' && sel.sketchIds.includes(sketch.id));
@@ -1311,7 +1420,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           drawLooseEndpointMarker(ctx!, sketch.points[sketch.points.length - 1]!, camera, viewport);
         }
       }
-      if (pointerMode === 'sketch-draw' && sketchChainPoints.length > 0 && sketchDrawCurrent) {
+      if (!clean && pointerMode === 'sketch-draw' && sketchChainPoints.length > 0 && sketchDrawCurrent) {
         // Falcon, 2026-09-05 ("l3 connected non linear paths"): a
         // multi-segment chain is built one click at a time -- this
         // draws every already-committed waypoint as a solid run PLUS
@@ -1352,7 +1461,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         drawEndpointDot(ctx!, a, camera.zoom, ANCHOR_ROLE_COLOR.out);
         drawEndpointDot(ctx!, b, camera.zoom, ANCHOR_ROLE_COLOR.in);
       }
-      if ((pointerMode === 'wire' || pointerMode === 'style-wire' || pointerMode === 'sketch-draw') && hoveredAnchor) {
+      if (!clean && (pointerMode === 'wire' || pointerMode === 'style-wire' || pointerMode === 'sketch-draw') && hoveredAnchor) {
         const screenPt = camera.worldToScreen(hoveredAnchor.point, viewport);
         drawAnchorRing(
           ctx!,
@@ -1366,7 +1475,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // actually attach to), shown only when no port dot is already
       // being targeted so the two hints never compete for the same
       // spot.
-      if (pointerMode === 'sketch-draw' && !hoveredAnchor && hoveredPathSnapPoint) {
+      if (!clean && pointerMode === 'sketch-draw' && !hoveredAnchor && hoveredPathSnapPoint) {
         drawPathSnapMarker(ctx!, camera.worldToScreen(hoveredPathSnapPoint, viewport), camera.zoom);
       }
 
@@ -1504,7 +1613,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // pinned-origin case is handled by the wireFromNodeId block
       // right below via a node-position lookup, which a floating
       // origin has no node to look up.
-      if (pointerMode === 'style-wire' && !wireFromNodeId && styleDrawOrigin && wireCurrentWorld) {
+      if (!clean && pointerMode === 'style-wire' && !wireFromNodeId && styleDrawOrigin && wireCurrentWorld) {
         const headWorld = hoveredAnchor && !hoveredAnchor.occupied ? hoveredAnchor.point : wireCurrentWorld;
         const a = camera.worldToScreen(styleDrawOrigin, viewport);
         const b = camera.worldToScreen(headWorld, viewport);
@@ -1523,7 +1632,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
 
       // Live wire-drag line, drawn under the nodes so the node bodies
       // still read clearly on top of it.
-      if (wireFromNodeId && wireCurrentWorld) {
+      if (!clean && wireFromNodeId && wireCurrentWorld) {
         const fromPos = floorLayout.getNodePosition(wireFromNodeId);
         if (fromPos) {
           const headWorld =
@@ -1567,7 +1676,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // (world space) so every node's live-preview ring below is a
       // cheap containment check, not a re-derivation.
       const marqueeBounds =
-        pointerMode === 'marquee' && marqueeOrigin && marqueeCurrent
+        !clean && pointerMode === 'marquee' && marqueeOrigin && marqueeCurrent
           ? {
               minX: Math.min(marqueeOrigin.x, marqueeCurrent.x),
               maxX: Math.max(marqueeOrigin.x, marqueeCurrent.x),
@@ -1614,10 +1723,11 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           camera.zoom,
           nodeIconSkin,
           isDimmedSource,
-          showNodeWarningsRef.current && node.config.showWarning !== false,
+          !clean && showNodeWarningsRef.current && node.config.showWarning !== false,
           iconAnim,
+          !clean,
         );
-        if (skinConfig.getNodeLocked(node.id)) {
+        if (!clean && skinConfig.getNodeLocked(node.id)) {
           drawNodeLockBadge(ctx!, screen, r, camera.zoom);
         }
         // Account (2026-10-24): "reveal obligations" -- a pill beside
@@ -1741,31 +1851,39 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // on top of nodes/paths/sketches so they always read clearly. ---
       const overlayClockSec = overlayClock.getElapsedSec();
       sceneTextClock.beginFrame();
-      for (const annotation of annotationLayer.getAll()) {
-        // Falcon, 2026-09-16 ("the text like overlays with
-        // timeframe"): 'screen' anchors to a fixed 0..1 fraction of
-        // the CURRENT viewport (immune to pan/zoom, good for a
-        // caption/title card); 'world' (default, unchanged) keeps the
-        // original camera-projected point.
-        const screen =
-          annotation.anchorMode === 'screen'
-            ? { x: annotation.position.x * viewport.width, y: annotation.position.y * viewport.height }
-            : camera.worldToScreen(annotation.position, viewport);
+      // Board annotations first, in world space; screen overlays on top,
+      // laid out inside the export frame and untouched by the camera.
+      const exportRect = exportFrame(viewport.width, viewport.height, frameRatioRef.current);
+      const all = annotationLayer.getAll();
+      const ordered = [...all.filter((a) => a.anchorMode !== 'screen'), ...all.filter((a) => a.anchorMode === 'screen')];
+      for (const annotation of ordered) {
+        const onScreen = annotation.anchorMode === 'screen';
+        const screen = onScreen ? screenPoint(exportRect, annotation.position) : camera.worldToScreen(annotation.position, viewport);
+        /** Screen pixels per annotation size unit. */
+        const zoom = onScreen ? screenScale(exportRect) : camera.zoom;
         const isSelected = sel?.type === 'annotation' && sel.id === annotation.id;
         // Outside its own startTimeSec/endTimeSec window: still drawn
         // (findable/editable while scrubbing) but heavily dimmed
         // rather than hidden outright -- see
         // ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA's own doc comment.
         const timeframeVisible = isWithinAnnotationTimeframe(annotation, overlayClockSec);
+        // Recordings leave out what only exists to stay findable while
+        // editing: off-time overlays, empty text boxes, missing images.
+        if (
+          clean &&
+          (!timeframeVisible ||
+            (annotation.kind === 'text' && !annotation.label) ||
+            (annotation.kind === 'custom' && !(annotation.customIconId && customIconLibrary.get(annotation.customIconId))))
+        ) {
+          continue;
+        }
         ctx!.save();
         if (!timeframeVisible) ctx!.globalAlpha = ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA;
 
         if (annotation.kind === 'calendar') {
           const { w: cw, h: ch } = calendarSize(annotation);
-          // Screen-anchored: fixed on-screen size, immune to zoom.
-          const calScale = annotation.anchorMode === 'screen' ? 1 : camera.zoom;
-          const w = cw * calScale;
-          const h = ch * calScale;
+          const w = cw * zoom;
+          const h = ch * zoom;
           const x0 = screen.x - w / 2;
           const y0 = screen.y - h / 2;
           const day = engine.getDay();
@@ -1821,12 +1939,18 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           // "Text" placeholder so a freshly-dropped box is findable
           // and clickable before anything's been typed into it.
           const hasLabel = !!annotation.label;
-          const text = hasLabel ? annotation.label! : 'Text';
+          const caption = onScreen ? captionLayout(annotation) : undefined;
           ctx!.save();
-          ctx!.font = annotationFont(annotation, camera.zoom);
+          const fontPx = caption ? caption.fontPx : Math.max(4, (annotation.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE) * camera.zoom);
+          ctx!.font = annotationFont(annotation, fontPx / (annotation.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE));
           ctx!.textAlign = 'center';
           ctx!.textBaseline = 'middle';
           ctx!.fillStyle = hasLabel ? (annotation.color ?? ANNOTATION_DEFAULT_COLOR) : 'rgba(31, 36, 48, 0.4)';
+          const lines = caption ? caption.lines : [hasLabel ? annotation.label! : 'Text'];
+          const lineHeight = caption ? caption.lineHeight : fontPx;
+          const centre = caption
+            ? { x: caption.box.x + caption.box.w / 2, y: caption.box.y + caption.box.h / 2 }
+            : screen;
           // Scene-triggered animation (sceneTextClock.ts): alpha / slide /
           // pop / typewriter on top of the normal draw. Plainly visible
           // (state = no-op) unless Animate Scenes is playing.
@@ -1835,33 +1959,29 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
             animSceneIds && animSceneIds.length > 0
               ? sceneTextAnimState(annotation, sceneTextClock.getRun(animSceneIds), sceneTextClock.now())
               : null;
-          if (anim === null || (anim.alpha === 1 && anim.scale === 1 && anim.dyEm === 0 && anim.chars === 1)) {
-            ctx!.fillText(text, screen.x, screen.y);
+          if (anim === null) {
+            drawTextLines(ctx!, lines, centre, lineHeight, 1);
           } else if (anim.alpha > 0 && anim.scale > 0 && anim.chars > 0) {
-            const fontPx = (annotation.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE) * camera.zoom;
             ctx!.save();
             ctx!.globalAlpha *= anim.alpha;
-            ctx!.translate(screen.x, screen.y + anim.dyEm * fontPx);
+            ctx!.translate(centre.x, centre.y + anim.dyEm * fontPx);
             ctx!.scale(anim.scale, anim.scale);
-            if (anim.chars < 1) {
-              // Reveal characters left-to-right while keeping the full
-              // string centred, so the text doesn't drift as it types.
-              const fullW = ctx!.measureText(text).width;
-              ctx!.textAlign = 'left';
-              ctx!.fillText(text.slice(0, Math.max(1, Math.floor(text.length * anim.chars + 1e-9))), -fullW / 2, 0);
-            } else {
-              ctx!.fillText(text, 0, 0);
-            }
+            drawTextLines(ctx!, lines, { x: 0, y: 0 }, lineHeight, anim.chars);
             ctx!.restore();
           }
           if (isSelected) {
-            const metrics = ctx!.measureText(text);
-            const w = metrics.width + 14;
-            const h = 22;
+            const box = caption
+              ? caption.box
+              : { x: screen.x - ctx!.measureText(lines[0]!).width / 2, y: screen.y - 11, w: ctx!.measureText(lines[0]!).width, h: 22 };
             ctx!.setLineDash([4, 3]);
             ctx!.strokeStyle = 'rgba(37, 99, 235, 0.85)';
             ctx!.lineWidth = 1.5;
-            ctx!.strokeRect(screen.x - w / 2, screen.y - h / 2, w, h);
+            ctx!.strokeRect(box.x - 7, box.y, box.w + 14, box.h);
+            if (caption) {
+              ctx!.setLineDash([]);
+              ctx!.fillStyle = '#2563eb';
+              for (const p of Object.values(captionHandles(box))) ctx!.fillRect(p.x - 4, p.y - 4, 8, 8);
+            }
           }
           ctx!.restore();
           ctx!.restore(); // outer per-annotation timeframe-alpha wrapper
@@ -1870,7 +1990,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
 
         if (annotation.kind === 'custom') {
           const entry = annotation.customIconId ? customIconLibrary.get(annotation.customIconId) : undefined;
-          const r = (annotation.iconSize ?? ANNOTATION_ICON_SIZE) * camera.zoom * 0.5;
+          const r = (annotation.iconSize ?? ANNOTATION_ICON_SIZE) * zoom * 0.5;
           ctx!.save();
           // Falcon, 2026-09-09 ("toggle icon badge (off by default)"):
           // an opt-in filled circle behind the image, same idea as the
@@ -1932,14 +2052,14 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
             ctx!.stroke();
           }
           if (annotation.label) {
-            ctx!.font = annotationFont(annotation, camera.zoom);
+            ctx!.font = annotationFont(annotation, zoom);
             ctx!.textAlign = 'center';
             ctx!.textBaseline = 'top';
             const labelY = screen.y + r + 4;
             const metrics = ctx!.measureText(annotation.label);
             const padX = 4;
             const padY = 2;
-            const lineH = (annotation.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE) * camera.zoom + padY * 2;
+            const lineH = (annotation.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE) * zoom + padY * 2;
             ctx!.fillStyle = 'rgba(255, 255, 255, 0.9)';
             ctx!.fillRect(screen.x - metrics.width / 2 - padX, labelY - 1, metrics.width + padX * 2, lineH);
             ctx!.fillStyle = annotation.color ?? ANNOTATION_DEFAULT_COLOR;
@@ -1951,7 +2071,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         }
 
         const icon = annotation.icon ?? 'marker';
-        const r = (annotation.iconSize ?? ANNOTATION_ICON_SIZE) * camera.zoom * 0.5;
+        const r = (annotation.iconSize ?? ANNOTATION_ICON_SIZE) * zoom * 0.5;
         ctx!.save();
         // Falcon, 2026-09-09: the white-fill + colored-ring "badge"
         // that used to sit behind every built-in glyph was dropped as
@@ -1985,14 +2105,14 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           ctx!.stroke();
         }
         if (annotation.label) {
-          ctx!.font = annotationFont(annotation, camera.zoom);
+          ctx!.font = annotationFont(annotation, zoom);
           ctx!.textAlign = 'center';
           ctx!.textBaseline = 'top';
           const labelY = screen.y + r + 4;
           const metrics = ctx!.measureText(annotation.label);
           const padX = 4;
           const padY = 2;
-          const lineH = (annotation.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE) * camera.zoom + padY * 2;
+          const lineH = (annotation.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE) * zoom + padY * 2;
           ctx!.fillStyle = 'rgba(255, 255, 255, 0.9)';
           ctx!.fillRect(screen.x - metrics.width / 2 - padX, labelY - 1, metrics.width + padX * 2, lineH);
           ctx!.fillStyle = annotation.color ?? ANNOTATION_DEFAULT_COLOR;
@@ -2004,7 +2124,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
 
       // FBP014 (2026-09-05): the marquee rectangle itself, drawn last
       // so it reads on top of everything while the drag is live.
-      if (marqueeOrigin && marqueeCurrent) {
+      if (!clean && marqueeOrigin && marqueeCurrent) {
         const a = camera.worldToScreen(marqueeOrigin, viewport);
         const b = camera.worldToScreen(marqueeCurrent, viewport);
         const x = Math.min(a.x, b.x);
@@ -2027,7 +2147,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // draws the full line + readout; otherwise, while just armed and
       // idle, only a small hover marker shows where the next click
       // would land (mirrors sketch-draw's own hover preview).
-      if (pointerMode === 'measure-draw' && measureOrigin && measureCurrent) {
+      if (clean) {
+        // no measuring or docking readouts in a recording
+      } else if (pointerMode === 'measure-draw' && measureOrigin && measureCurrent) {
         drawMeasureLine(ctx!, camera, viewport, measureOrigin, measureCurrent);
       } else if (measureArmedRef.current && measureHoverSnap) {
         drawMeasureSnapMarker(ctx!, camera.worldToScreen(measureHoverSnap.point, viewport), camera.zoom, measureHoverSnap.kind);
@@ -2036,7 +2158,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // Live dock-gap readout (Falcon, 2026-09-14) -- a small floating
       // label near the dragged node, independent of whether the
       // measure tool is armed at all.
-      if (dockGapHud) {
+      if (!clean && dockGapHud) {
         drawDockGapHud(ctx!, dockGapHud.screenPoint, dockGapHud.gapWorld);
       }
 
@@ -2057,6 +2179,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       | 'edge-down'
       | 'sketch-down'
       | 'sketch-move'
+      | 'caption-resize'
       | 'annotation-down'
       | 'annotation-move'
       | 'wire'
@@ -2191,6 +2314,26 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     // same "propose, never mutate" split as everything else here.
     let dockGapHud: { screenPoint: Point; gapWorld: number } | undefined;
 
+    let captionResize:
+      | { id: string; handle: 'width' | 'size'; centre: Point; startDistance: number; startFontSize: number }
+      | undefined;
+
+    function beginAnnotationPress(id: string, e: PointerEvent): void {
+      const a = annotationLayer.get(id);
+      if (!a) return;
+      pointerMode = 'annotation-down';
+      pendingAnnotationHitId = id;
+      annotationMoveOriginWorld = toWorld(e.clientX, e.clientY);
+      annotationMoveOriginScreenLocal = toCanvasLocal(e.clientX, e.clientY);
+      annotationMoveOriginalPosition = a.position;
+      // A caption is dragged from where it is actually drawn, which differs
+      // from its stored anchor under a preset or the safe margins.
+      if (a.anchorMode === 'screen' && a.kind === 'text') {
+        const { box } = captionLayout(a);
+        annotationMoveOriginalPosition = frameFraction(currentFrame(), { x: box.x + box.w / 2, y: box.y + box.h / 2 });
+      }
+    }
+
     function onPointerDown(e: PointerEvent): void {
       dragOriginScreen = { x: e.clientX, y: e.clientY };
       dragLastScreen = { x: e.clientX, y: e.clientY };
@@ -2312,6 +2455,28 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         return;
       }
 
+      const local = toCanvasLocal(e.clientX, e.clientY);
+      const handleHit = hitTestCaptionHandle(local);
+      if (handleHit) {
+        const a = annotationLayer.get(handleHit.id)!;
+        const { box } = handleHit.layout;
+        const centre = { x: box.x + box.w / 2, y: box.y + box.h / 2 };
+        captionResize = {
+          id: handleHit.id,
+          handle: handleHit.handle,
+          centre,
+          startDistance: Math.max(1, Math.hypot(local.x - centre.x, local.y - centre.y)),
+          startFontSize: a.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE,
+        };
+        pointerMode = 'caption-resize';
+        return;
+      }
+      const screenHit = hitTestScreenAnnotation(local);
+      if (screenHit) {
+        beginAnnotationPress(screenHit, e);
+        return;
+      }
+
       const nodeId = hitTestNode(worldPoint);
       if (nodeId) {
         pointerMode = 'node-down';
@@ -2354,13 +2519,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         return;
       }
 
-      const annotationHit = hitTestAnnotation(worldPoint, toCanvasLocal(e.clientX, e.clientY));
+      const annotationHit = hitTestAnnotation(worldPoint);
       if (annotationHit) {
-        pointerMode = 'annotation-down';
-        pendingAnnotationHitId = annotationHit;
-        annotationMoveOriginalPosition = annotationLayer.get(annotationHit)?.position;
-        annotationMoveOriginWorld = worldPoint;
-        annotationMoveOriginScreenLocal = toCanvasLocal(e.clientX, e.clientY);
+        beginAnnotationPress(annotationHit, e);
         return;
       }
 
@@ -2490,6 +2651,18 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         sketchLayer.update(pendingSketchHitId, { points });
       }
 
+      if (pointerMode === 'caption-resize' && captionResize) {
+        const local = toCanvasLocal(e.clientX, e.clientY);
+        const { id, handle, centre, startDistance, startFontSize } = captionResize;
+        if (handle === 'width') {
+          annotationLayer.update(id, { maxWidthPct: clampCaptionWidth((2 * Math.abs(local.x - centre.x)) / currentFrame().w) });
+        } else {
+          const factor = Math.hypot(local.x - centre.x, local.y - centre.y) / startDistance;
+          annotationLayer.update(id, { fontSize: Math.max(6, Math.min(200, Math.round(startFontSize * factor))) });
+        }
+        return;
+      }
+
       if (pointerMode === 'annotation-down' && totalMove > CLICK_MOVE_THRESHOLD_PX) {
         pointerMode = 'annotation-move';
       }
@@ -2509,12 +2682,15 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // converted back to a fraction, instead of world units.
         const movedAnnotation = annotationLayer.get(pendingAnnotationHitId);
         if (movedAnnotation?.anchorMode === 'screen' && annotationMoveOriginScreenLocal) {
-          const moveViewport = currentViewport();
+          const frame = currentFrame();
           const currentLocal = toCanvasLocal(e.clientX, e.clientY);
-          const dxFrac = (currentLocal.x - annotationMoveOriginScreenLocal.x) / moveViewport.width;
-          const dyFrac = (currentLocal.y - annotationMoveOriginScreenLocal.y) / moveViewport.height;
+          const from = screenPoint(frame, annotationMoveOriginalPosition);
           annotationLayer.update(pendingAnnotationHitId, {
-            position: { x: annotationMoveOriginalPosition.x + dxFrac, y: annotationMoveOriginalPosition.y + dyFrac },
+            position: frameFraction(frame, {
+              x: from.x + currentLocal.x - annotationMoveOriginScreenLocal.x,
+              y: from.y + currentLocal.y - annotationMoveOriginScreenLocal.y,
+            }),
+            screenPreset: undefined,
           });
         } else {
           const current = toWorld(e.clientX, e.clientY);
@@ -2810,6 +2986,10 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         onSelectRef.current({ type: 'sketch', id: pendingSketchHitId });
       } else if (pointerMode === 'annotation-down' && isClick && pendingAnnotationHitId) {
         onSelectRef.current({ type: 'annotation', id: pendingAnnotationHitId });
+      } else if (pointerMode === 'caption-resize' && captionResize) {
+        // A fresh selection object, so the panel re-reads size and width.
+        onSelectRef.current({ type: 'annotation', id: captionResize.id });
+        captionResize = undefined;
       } else if (pointerMode === 'annotation-move' && pendingAnnotationHitId) {
         // Every pointermove during the drag already applied the
         // annotation's new position -- select it on release, same as

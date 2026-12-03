@@ -355,6 +355,8 @@ export function drawNode(
   /** 2026-11-15: animation clock + clip for an animated icon override
    * (animatedIcons.ts). Ignored for ordinary static icons. */
   anim?: IconAnimContext,
+  /** Wiring dots are an editing aid; recordings turn them off. */
+  showPorts = true,
 ): void {
   const skin = nodeSkinDefaults[node.kind];
 
@@ -370,7 +372,7 @@ export function drawNode(
   ctx.stroke();
 
   ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';
-  for (let p = 0; p < OCTAGON_PORT_COUNT; p++) {
+  for (let p = 0; showPorts && p < OCTAGON_PORT_COUNT; p++) {
     const anchor = octagonPortAnchor(center, radius, p);
     ctx.beginPath();
     ctx.arc(anchor.x, anchor.y, Math.max(1, 1.4 * zoom), 0, Math.PI * 2);

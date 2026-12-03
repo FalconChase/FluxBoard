@@ -269,6 +269,8 @@ interface RibbonProps {
   isAnimatingScenes: boolean;
   canAnimateScenes: boolean;
   onToggleSceneAnimation: () => void;
+  /** Records every scene from the start and stops by itself. */
+  onRecordFromStart: () => void;
   /** Falcon, 2026-09-16, phase 1 of the bottom Timeline panel
    * proposal: Ribbon carries no timeline data of its own -- just this
    * toggle, same "one entry point, state lives elsewhere" role
@@ -371,6 +373,7 @@ export function Ribbon({
   isAnimatingScenes,
   canAnimateScenes,
   onToggleSceneAnimation,
+  onRecordFromStart,
   timelinePanelOpen,
   onToggleTimelinePanel,
 }: RibbonProps) {
@@ -699,6 +702,17 @@ export function Ribbon({
                 onClick={onToggleSceneAnimation}
                 icon={isAnimatingScenes ? <StopIcon /> : <PlayIcon />}
                 dangerous={isAnimatingScenes}
+              />
+              <RibbonIconButton
+                label="Record from Start"
+                title={
+                  canAnimateScenes
+                    ? 'Reset the simulation to Day 1, record every scene and caption from the start, then stop automatically'
+                    : 'Save at least one scene first'
+                }
+                disabled={!canAnimateScenes || isRecordingVideo}
+                onClick={onRecordFromStart}
+                icon={<ExportIcon />}
               />
             </div>
           </RibbonGroup>

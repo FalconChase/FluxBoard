@@ -23,6 +23,9 @@ export type { AnnotationIconKind };
 
 import type { TextAnimKind, TextAnimExit } from './textAnimation';
 
+export type AnchorMode = 'board' | 'screen' | 'world';
+export type ScreenPreset = 'top' | 'center' | 'bottom-third';
+
 export interface Annotation {
   id: string;
   position: Point;
@@ -92,17 +95,19 @@ export interface Annotation {
    * color. Optional, defaults to white when badge is on but this is
    * unset (matches the badge's original always-on look). */
   badgeColor?: string;
-  /** Falcon, 2026-09-16 ("the text like overlays with timeframe"):
-   * 'world' (the default, unchanged behavior) keeps `position` a
-   * point on the canvas -- pans/zooms with the graph, good for
-   * pointing at a specific node/area. 'screen' instead treats
-   * `position` as a 0..1 FRACTION of the current canvas viewport's
-   * width/height -- stays fixed in the same spot on screen regardless
-   * of pan/zoom, good for a caption/title-card overlay. Optional so
-   * every annotation created before this existed parses as 'world'
-   * unchanged (FluxCanvas/PropertiesPanel treat a missing anchorMode
-   * as 'world', same convention as a missing `kind` meaning 'icon'). */
-  anchorMode?: 'world' | 'screen';
+  /** What the annotation is attached to. 'board' (the default) keeps
+   * `position` a point on the canvas that pans and zooms with the graph.
+   * 'screen' makes `position` a 0..1 fraction of the export frame (the
+   * whole view for the Window format), sized relative to that frame and
+   * unaffected by the camera -- see screenCaption.ts. 'world' is what
+   * older boards saved for 'board'; only 'screen' is ever tested for. */
+  anchorMode?: AnchorMode;
+  /** Screen mode: where it sat on the board, restored by switching back. */
+  boardPosition?: Point;
+  /** Screen mode: the alignment preset last applied; cleared by dragging. */
+  screenPreset?: ScreenPreset;
+  /** Screen mode, text only: wrap width as a share of the frame width. */
+  maxWidthPct?: number;
   /** Independent start/end timeframe (Falcon: "lets try independent
    * start/end time" -- explicitly NOT tied to Camera Scenes playback
    * and NOT the sim tick clock, see overlayClock.ts) in SECONDS on

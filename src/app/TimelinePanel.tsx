@@ -428,6 +428,7 @@ export function TimelinePanel({
                       cursor: 'pointer',
                     }}
                   >
+                    {a.anchorMode === 'screen' && <ScreenAnchorIcon />}
                     {label}
                   </div>
                 );
@@ -684,6 +685,7 @@ function TextAnimBlock({
         cursor: 'grab',
       }}
     >
+      {annotationLayer.get(block.annotationId)?.anchorMode === 'screen' && <ScreenAnchorIcon />}
       {block.label}
       <div
         onPointerDown={(e) => startDrag(e, 'resize')}
@@ -842,3 +844,14 @@ const closeButtonStyle: CSSProperties = {
   fontSize: 11,
   cursor: 'pointer',
 };
+
+/** Marks a block whose text is attached to the screen rather than the board. */
+function ScreenAnchorIcon() {
+  return (
+    <svg width="11" height="9" viewBox="0 0 11 9" fill="none" stroke="currentColor" style={{ flex: '0 0 auto', marginRight: 4 }}>
+      <title>Attached to the screen</title>
+      <rect x="0.5" y="0.5" width="10" height="8" rx="1.5" />
+      <path d="M3 6.5h5" />
+    </svg>
+  );
+}

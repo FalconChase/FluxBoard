@@ -15,7 +15,8 @@ import type { EdgeStyle, ItemOrientationMode } from '../skin/pathSkin';
 import type { ObjectRegistry } from '../skin/ObjectRegistry';
 import type { Selection } from './selection';
 import type { Sketch, SketchLayer } from './sketchLayer';
-import type { AnnotationLayer } from './annotationLayer';
+import type { AnnotationLayer, ScreenPreset } from './annotationLayer';
+import { DEFAULT_CAPTION_WIDTH, MAX_CAPTION_WIDTH, MIN_CAPTION_WIDTH, SCREEN_PRESETS, clampCaptionWidth } from './screenCaption';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
 import type { CameraScene } from './cameraScenes';
 import { TEXT_ANIM_KINDS, TEXT_ANIM_EXITS, TEXT_ANIM_DEFAULT_KIND, TEXT_ANIM_DEFAULT_DURATION_MS } from './textAnimation';
@@ -4009,7 +4010,8 @@ function AnnotationProperties({
   const annotation = annotationLayer.get(annotationId);
   const [label, setLabel] = useState(annotation?.label ?? '');
   // Falcon, 2026-09-16 ("the text like overlays with timeframe"):
-  const [anchorMode, setAnchorMode] = useState<'world' | 'screen'>(annotation?.anchorMode ?? 'world');
+  const [anchorMode, setAnchorMode] = useState<'board' | 'screen'>(annotation?.anchorMode === 'screen' ? 'screen' : 'board');
+  const [screenPreset, setScreenPreset] = useState(annotation?.screenPreset);
   // Raw-text buffers, not numbers -- an empty field means "no bound"
   // (undefined), and typing needs to allow a momentarily-empty/partial
   // value without instantly snapping back (same typing-friction lesson
@@ -4042,7 +4044,30 @@ function AnnotationProperties({
     setAnimDelayText((t) => (t.trim() !== '' && Number(t) === liveDelay ? t : String(liveDelay)));
   }, [liveDelay]);
 
+  // Dragging and resizing on the canvas change these too.
+  useEffect(() => {
+    setFontSize(annotation?.fontSize ?? 14);
+    setScreenPreset(annotation?.screenPreset);
+  }, [annotation?.fontSize, annotation?.screenPreset]);
+
   if (!annotation) return <p style={{ fontSize: 12, color: theme.danger }}>Annotation no longer exists.</p>;
+
+  function attachTo(mode: 'board' | 'screen', preset: ScreenPreset = 'center'): void {
+    setAnchorMode(mode);
+    if (mode === 'board') {
+      const back = annotationLayer.get(annotationId)?.boardPosition;
+      annotationLayer.update(annotationId, { anchorMode: mode, ...(back ? { position: back } : {}) });
+      return;
+    }
+    setScreenPreset(preset);
+    const current = annotationLayer.get(annotationId);
+    annotationLayer.update(annotationId, {
+      ...(current && current.anchorMode !== 'screen' ? { boardPosition: current.position } : {}),
+      anchorMode: mode,
+      screenPreset: preset,
+      position: { ...SCREEN_PRESETS.find((p) => p.id === preset)!.position },
+    });
+  }
 
   const isText = annotation.kind === 'text';
   const isCustom = annotation.kind === 'custom';
@@ -4257,32 +4282,16 @@ function AnnotationProperties({
         </>
       )}
 
-      <div style={sectionTitleStyle}>Anchor</div>
-      <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4, marginBottom: 6 }}>
-        World pans/zooms with the canvas -- good for pointing at a node or area. Screen stays fixed in the same
-        viewport spot regardless of pan/zoom -- good for a caption or title card.
-      </p>
-      <div style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
-        {(['world', 'screen'] as const).map((mode) => (
+      <div style={sectionTitleStyle}>Attach to</div>
+      <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+        {(['board', 'screen'] as const).map((mode) => (
           <button
             key={mode}
             type="button"
             onClick={() => {
-              setAnchorMode(mode);
-              // Falcon, 2026-09-16: switching TO screen anchoring
-              // re-centers it (0.5, 0.5) rather than reinterpreting
-              // its current world coordinates as a fraction, which
-              // would fling it wildly off-screen; switching back to
-              // world just keeps whatever world position it already
-              // had (its last on-screen spot has no obvious world
-              // equivalent without the live camera, which this panel
-              // doesn't have -- close enough, and it's draggable).
-              annotationLayer.update(annotationId, {
-                anchorMode: mode,
-                position: mode === 'screen' ? { x: 0.5, y: 0.5 } : annotation.position,
-              });
+              if (mode !== anchorMode) attachTo(mode);
             }}
-            title={mode === 'world' ? 'Pinned to the canvas, pans/zooms with it' : 'Fixed to the viewport regardless of pan/zoom'}
+            title={mode === 'board' ? 'Pinned to the board, pans and zooms with it' : 'Fixed inside the video frame, whatever the camera does'}
             style={{
               ...smallButtonStyle,
               flex: 1,
@@ -4296,6 +4305,47 @@ function AnnotationProperties({
           </button>
         ))}
       </div>
+      {anchorMode === 'screen' && (
+        <>
+          <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+            {SCREEN_PRESETS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => attachTo('screen', p.id)}
+                style={{
+                  ...smallButtonStyle,
+                  flex: 1,
+                  color: screenPreset === p.id ? theme.accentStrong : theme.text1,
+                  borderColor: screenPreset === p.id ? theme.accent : theme.borderStrong,
+                }}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+          {isText && (
+            <div style={rowStyle}>
+              <label style={labelStyle}>Max width (% of frame)</label>
+              <input
+                key={annotation.maxWidthPct ?? DEFAULT_CAPTION_WIDTH}
+                type="number"
+                min={MIN_CAPTION_WIDTH * 100}
+                max={MAX_CAPTION_WIDTH * 100}
+                defaultValue={Math.round((annotation.maxWidthPct ?? DEFAULT_CAPTION_WIDTH) * 100)}
+                style={inputStyle}
+                onBlur={(e) => {
+                  const n = Number(e.target.value);
+                  if (Number.isFinite(n) && n > 0) annotationLayer.update(annotationId, { maxWidthPct: clampCaptionWidth(n / 100) });
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.currentTarget.blur();
+                }}
+              />
+            </div>
+          )}
+        </>
+      )}
 
       <div style={sectionTitleStyle}>Timeframe</div>
       <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4, marginBottom: 6 }}>
@@ -4403,23 +4453,6 @@ function AnnotationProperties({
           </div>
           {sceneIds.length > 0 && (
             <>
-              <label style={labelStyle}>Placement</label>
-              <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
-                <button
-                  type="button"
-                  title="Fix this text to the bottom centre of the screen, like a video caption (stays put while the camera moves)"
-                  onClick={() => {
-                    setAnchorMode('screen');
-                    annotationLayer.update(annotationId, { anchorMode: 'screen', position: { x: 0.5, y: 0.88 } });
-                  }}
-                  style={{ ...smallButtonStyle, flex: 1 }}
-                >
-                  Make caption
-                </button>
-                <div style={{ flex: 1, fontSize: 11, color: theme.text3, alignSelf: 'center' }}>
-                  Now: {anchorMode === 'screen' ? 'screen caption' : 'pinned to canvas'}. Change under Anchor.
-                </div>
-              </div>
               <label style={labelStyle}>Animation</label>
               <select
                 value={annotation.animIn ?? TEXT_ANIM_DEFAULT_KIND}

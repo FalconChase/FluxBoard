@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeTextBlocks, textBlocksEndSec } from '../textTimeline';
+import { computeTextBlocks, textBlocksEndSec, timelineContentEndSec } from '../textTimeline';
 import type { Annotation } from '../annotationLayer';
 
 const scenes = [
@@ -32,5 +32,13 @@ describe('computeTextBlocks', () => {
     expect(bl.find((b) => b.annotationId === 'y')!.lane).toBe(1);
     expect(bl.find((b) => b.annotationId === 'z')!.lane).toBe(0);
     expect(textBlocksEndSec(bl)).toBeCloseTo(4.7);
+  });
+});
+
+describe('timelineContentEndSec', () => {
+  it('runs past the scenes for captions timed after them', () => {
+    expect(timelineContentEndSec([], [t('x', { startTimeSec: 1, endTimeSec: 8 })], 0)).toBe(8);
+    expect(timelineContentEndSec([], [t('x', { startTimeSec: 5 })], 0)).toBe(8);
+    expect(timelineContentEndSec([], [t('x', {})], 0)).toBe(0);
   });
 });
