@@ -61,7 +61,7 @@ import { SketchLayer, getSketchReshapePoints, applySketchReshapePoints, type Ske
 import { AnnotationLayer, type Annotation, type AnnotationIconKind } from './annotationLayer';
 import { OverlayClock } from './overlayClock';
 import { TEXT_ANIM_VISIBLE } from './textAnimation';
-import { annotationDisplay, type AnnotationDisplay } from './textTiming';
+import { annotationDisplay, coveredCaption, type AnnotationDisplay } from './textTiming';
 import type { SceneSpan } from './textTimeline';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_DEFAULT_FONT_FAMILY } from '../skin/annotationIcons';
@@ -991,7 +991,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
      * take clicks either. */
     function displayOf(a: Annotation): AnnotationDisplay | null {
       const live = overlayClock.isPlaying() || previewRef.current || captureRef.current !== null;
-      return annotationDisplay(a, sceneSpansRef.current, overlayClock.getElapsedSec(), live);
+      const sec = overlayClock.getElapsedSec();
+      if (!live && coveredCaption(a, annotationLayer.getAll(), sceneSpansRef.current, sec)) return null;
+      return annotationDisplay(a, sceneSpansRef.current, sec, live);
     }
 
     function captionLayout(a: Annotation): CaptionLayout {

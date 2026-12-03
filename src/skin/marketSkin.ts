@@ -321,13 +321,15 @@ export function drawAgentReadout(
   const auto = agentIsAuto(node.config, state);
   ctx.save();
   pill(ctx, `${formatMarket(held.cash, sym)} · ${held.shares} sh`, center.x, center.y + radius + size * 1.2, size, '#ffffff', '#0f172a', '#334155');
-  pill(ctx, `${AGENT_ROLES[agentRoleOf(node.config)].label} · ${auto ? 'AUTO' : 'MANUAL'}`, center.x, center.y + radius + size * 3, size * 0.85, 'rgba(15, 23, 42, 0.8)', '#e2e8f0');
+  const title = typeof node.config.title === 'string' && node.config.title.trim() ? node.config.title.trim() : AGENT_ROLES[agentRoleOf(node.config)].label;
+  pill(ctx, `${title} · ${auto ? 'AUTO' : 'MANUAL'}`, center.x, center.y + radius + size * 3, size * 0.85, 'rgba(15, 23, 42, 0.8)', '#e2e8f0');
   const badge = !book ? { label: 'NO BOOK', color: '#b45309' } : ACTION_BADGE[String(state.action)];
   if (badge && !margin?.liquidation) pill(ctx, badge.label, center.x, center.y - radius - size, size * 0.9, badge.color, '#ffffff');
   if (margin && margin.view.borrowed > 0 && !margin.liquidation) {
     const { view } = margin;
     const price = view.liqPrice === undefined ? 'covered by cash' : `liq ${formatMarket(view.liqPrice, sym)}`;
-    pill(ctx, `${formatLeverage(view.leverage)} · ${price}`, center.x, center.y + radius + size * 4.8, size, '#fef3c7', '#92400e', '#f59e0b');
+    // Nothing bought yet: there is no leverage to quote.
+    pill(ctx, view.shares === 0 ? `borrowed ${formatMarket(view.borrowed, sym)}` : `${formatLeverage(view.leverage)} · ${price}`, center.x, center.y + radius + size * 4.8, size, '#fef3c7', '#92400e', '#f59e0b');
   }
   ctx.restore();
 }

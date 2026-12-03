@@ -28,6 +28,9 @@ export function AgentFields({ node, graph, getNodeState, onChange, onCommand }: 
       <p style={{ ...hintStyle, marginTop: 0, color: route ? theme.success : theme.danger }}>
         {route ? `✓ Sends orders to ${route.book.id}${route.edge.target === route.book.id ? '' : ` through ${route.edge.target}`}.` : '⚠ Not connected — draw a path from this Agent to an Order Book, or to a Trading Desk wired to one.'}
       </p>
+      <Row label="Name on the board">
+        <input aria-label="Name on the board" value={String(node.config.title ?? '')} placeholder={role.label} maxLength={24} style={inputStyle} onChange={(e) => onChange({ title: e.target.value })} />
+      </Row>
       <Row label="Role">
         {/* A new role brings its own amounts and style. */}
         <select

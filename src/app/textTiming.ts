@@ -139,6 +139,15 @@ export function annotationDisplay(a: Annotation, scenes: readonly SceneSpan[], s
   return { dimmed: false, anim: live ? animationAt(a, current, sec) : TEXT_ANIM_VISIBLE };
 }
 
+/** While editing, an off-window screen caption would sit right on top of the
+ * one showing in the same spot: that one hides it. */
+export function coveredCaption(a: Annotation, all: readonly Annotation[], scenes: readonly SceneSpan[], sec: number): boolean {
+  if (a.anchorMode !== 'screen' || !annotationDisplay(a, scenes, sec, false)?.dimmed) return false;
+  return all.some(
+    (o) => o.id !== a.id && o.anchorMode === 'screen' && o.position.x === a.position.x && o.position.y === a.position.y && annotationDisplay(o, scenes, sec, true) !== null,
+  );
+}
+
 export interface TextClip extends TimeWindow {
   key: string;
   annotationId: string;

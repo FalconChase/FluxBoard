@@ -11,6 +11,7 @@ import { GroupRegistry } from '../skin/GroupRegistry';
 import { ObjectRegistry } from '../skin/ObjectRegistry';
 import { SkinConfig } from '../skin/SkinConfig';
 import { AnnotationLayer, type Annotation } from './annotationLayer';
+import type { CameraScene } from './cameraScenes';
 import { serializeState, syncEdgePortsToAnchors, type SavedFile } from './persistence';
 import { SketchLayer } from './sketchLayer';
 import { schematicThumbnail } from './templateThumbnail';
@@ -41,6 +42,15 @@ function board() {
     graph.addEdge({ id, source, target, sourcePort: anchors.sourceAnchor, targetPort: anchors.targetAnchor, flowRate: 0.3, active: true });
     skin.setEdgeSkin(id, { style: 'conveyor', color, strokeWidth: 12, itemOrientation: 'static' });
   };
+  /** A circuit-board trace between two chosen sides (octagon.ts: 0 = E,
+   * 2 = S, 3 = SW, 4 = W, 5 = NW, 6 = N). */
+  const trace = (source: string, target: string, sourceAnchor: number, targetAnchor: number, color: string): void => {
+    const id = `${source}-${target}`;
+    layout.setEdgeCurve(id, source, target, 0, { sourceAnchor, targetAnchor });
+    layout.setEdgeRouteKind(id, 'pcb');
+    graph.addEdge({ id, source, target, sourcePort: sourceAnchor, targetPort: targetAnchor, flowRate: 0.2, active: true });
+    skin.setEdgeSkin(id, { style: 'trace', color });
+  };
   /** Splits an Allocator's outputs, given as target id -> weight. */
   const split = (id: string, weights: Record<string, number>): void => {
     const node = graph.getNode(id)!;
@@ -58,7 +68,7 @@ function board() {
     text(label, x, y, fontSize, { anchorMode: 'screen', bold: true, ...extra });
   };
 
-  const finish = (): SavedFile => {
+  const finish = (cameraScenes: CameraScene[] = []): SavedFile => {
     syncEdgePortsToAnchors(graph, layout);
     const saved = serializeState(graph, layout, skin, new SketchLayer(), annotations, new ObjectRegistry(), new GroupRegistry(), {
       gridSpacing: 8,
@@ -67,10 +77,10 @@ function board() {
       secondsPerDay: 1,
       showGrid: false,
     });
-    return { ...saved, cameraScenes: [] };
+    return { ...saved, cameraScenes };
   };
 
-  return { node, path, split, text, caption, finish };
+  return { node, path, trace, split, text, caption, finish };
 }
 
 const money = { itemType: 'money', currencyLabel: '$' };
@@ -135,6 +145,61 @@ function titleCard(): SavedFile {
   return b.finish();
 }
 
+/** A shot of the 960x540 video view that holds for `seconds`, the first
+ * 0.9 of them spent gliding there. */
+const shot = (id: string, name: string, x: number, y: number, zoom: number, seconds: number): CameraScene => ({
+  id,
+  name,
+  x,
+  y,
+  zoom,
+  viewW: 960,
+  viewH: 540,
+  transitionKind: 'smooth',
+  transitionSpeed: 'slow',
+  delayMs: Math.round(seconds * 1000) - 900,
+});
+
+/** Five traders on one desk, one of them on borrowed money, and a company
+ * that dumps its shares. At 0.4 s a tick the scenes follow the story: the
+ * leveraged buy at about 10 s, the first block at 18 s, then the margin
+ * call and the repayment. */
+function tradingDesk(): SavedFile {
+  const b = board();
+  const agent = (id: string, title: string, x: number, y: number, config: Record<string, unknown>): void => b.node(id, 'agent', x, y, { title, mode: 'auto', ...config });
+  agent('retail', 'Retail Buyer', -420, -200, { role: 'retail', behavior: 'buyer', periodTicks: 8, orderQty: 8, restLevels: 1 });
+  agent('trend', 'Trend Trader', -420, -80, { role: 'trader', behavior: 'trend', periodTicks: 7, orderQty: 20, restLevels: 0, trendPct: 0.5 });
+  agent('maker', 'Market Maker', -420, 40, { role: 'trader', behavior: 'maker', periodTicks: 9, orderQty: 15, restLevels: 2, startShares: 150 });
+  agent('dumper', 'Company Dump', -170, -200, { role: 'dumper', startShares: 3000, orderQty: 600, periodTicks: 6, startAfter: 46, maxTurns: 5 });
+  agent('levered', 'Leveraged Trader', -170, 155, { role: 'trader', behavior: 'buyer', startCash: 10000, startShares: 0, orderQty: 240, restLevels: 0, startAfter: 24, maxTurns: 1 });
+  b.node('lender', 'debt', -420, 155, { loanAmount: 15000, lendAtStart: true, rateInput: 'annual', rate: 0, termMonths: 12, ...money });
+  b.node('desk', 'desk', -20, 30, {});
+  b.node('book', 'orderbook', 300, 30, { symbol: 'ACME', startPrice: 100, candleTicks: 3, simulator: true, simIntensity: 'normal', seed: 4, chartStyle: 'candles', showDepth: true, cardSide: 'above', cardWidth: 440, cardHeight: 260, currencyLabel: 'dollar' });
+  b.trace('retail', 'desk', 0, 5, '#16a34a');
+  b.trace('trend', 'desk', 0, 4, '#2563eb');
+  b.trace('maker', 'desk', 0, 3, '#7c3aed');
+  b.trace('dumper', 'desk', 0, 6, '#dc2626');
+  b.trace('levered', 'desk', 0, 2, '#d97706');
+  b.trace('lender', 'levered', 0, 4, '#b91c1c');
+  b.trace('desk', 'book', 0, 4, '#334155');
+  b.text('Trading Desk & Margin Call', 0, -300, 22, { bold: true });
+  b.text('Trading Desk', 62, 62, 15, { bold: true });
+  b.text('ACME Order Book', 300, 72, 15, { bold: true });
+  b.text('Debt (lender)', -420, 198, 15, { bold: true });
+  const narrate = (label: string, startTimeSec: number, endTimeSec: number): void =>
+    b.caption(label, 0.5, 0.92, 13, { timing: 'timeline', startTimeSec, endTimeSec, animIn: 'fade', animExit: 'animate', animDurationMs: 400 });
+  narrate('Five traders, one stock: every order goes through the desk.', 0, 9);
+  narrate('One trader borrows $15,000 to buy far more than their own cash.', 9, 18);
+  narrate('Then a company dumps its shares in blocks. The price drops.', 18, 28);
+  narrate('Margin call: the shares are force-sold to repay the lender.', 28, 42);
+  return b.finish([
+    shot('overview', 'Overview', 0, 0, 0.82, 9),
+    shot('desk', 'The Trading Desk', -230, 20, 0.98, 9),
+    shot('shock', 'The Shock & Crash', 135, -75, 1.1, 10),
+    shot('margin', 'Margin Call & Repayment', -220, 130, 1.5, 14),
+  ]);
+}
+
 function builtin(id: string, name: string, description: string, format: VideoFormat, camera: TemplateCamera, saved: SavedFile): Template {
   return { id, name, builtin: true, saved, info: { description, format, camera, createdAt: 0, thumbnail: schematicThumbnail(saved, camera) } };
 }
@@ -144,5 +209,6 @@ export function builtinTemplates(): Template[] {
     builtin('builtin-paycheck', 'Paycheck Breakdown', 'A monthly paycheck split into needs, wants and savings.', 'short', SHORT_VIEW, paycheckBreakdown()),
     builtin('builtin-compare', 'Side-by-Side Comparison', 'The same pay, split two different ways.', 'youtube', VIDEO_VIEW, sideBySide()),
     builtin('builtin-title', 'Hook Title Short', 'A timed hook and subtitle to open a Short.', 'short', SHORT_VIEW, titleCard()),
+    builtin('builtin-margin', 'Trading Desk & Margin Call', 'Five traders on one desk, a leveraged buy, a share dump and a margin call. Four scenes with captions.', 'youtube', { ...VIDEO_VIEW, zoom: 0.82 }, tradingDesk()),
   ];
 }

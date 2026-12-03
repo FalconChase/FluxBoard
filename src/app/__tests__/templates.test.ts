@@ -7,6 +7,8 @@ import { ObjectRegistry } from '../../skin/ObjectRegistry';
 import { SkinConfig } from '../../skin/SkinConfig';
 import { AnnotationLayer } from '../annotationLayer';
 import { builtinTemplates } from '../builtinTemplates';
+import { annotationDisplay, coveredCaption } from '../textTiming';
+import { cameraSceneTimings } from '../cameraScenes';
 import { makeBlankProjectData, parseFbdText, populateState, type SavedFile } from '../persistence';
 import { SketchLayer } from '../sketchLayer';
 import { aspectLabel, cloneFromTemplate, parseTemplateText, templateData, templateFileText, type TemplateInfo } from '../templates';
@@ -66,7 +68,7 @@ describe('template files', () => {
 describe('built-in templates', () => {
   it('load into the stores, with a preview each', () => {
     const all = builtinTemplates();
-    expect(all.map((t) => aspectLabel(t.info.format))).toEqual(['9:16', '16:9', '9:16']);
+    expect(all.map((t) => aspectLabel(t.info.format))).toEqual(['9:16', '16:9', '9:16', '16:9']);
     for (const t of all) {
       const { graph, layout, annotations } = load(cloneFromTemplate(t.saved));
       expect(graph.getAllNodes().length).toBe(t.saved.nodes.length);
@@ -81,5 +83,35 @@ describe('built-in templates', () => {
     for (let i = 0; i < 25; i++) engine.tick(0.4);
     const balances = ['needs', 'wants', 'savings'].map((id) => engine.getNodeState(id)?.balance);
     expect(balances).toEqual([200_000, 120_000, 80_000]);
+  });
+  it('play the margin call inside its scene, with the loan repaid', () => {
+    const template = builtinTemplates().find((t) => t.id === 'builtin-margin')!;
+    const { graph, layout, annotations } = load(cloneFromTemplate(template.saved));
+    expect(graph.inputEdges('desk').map((e) => e.source)).toHaveLength(5);
+    expect(graph.getAllEdges().every((e) => layout.getEdgeRouteKind(e.id) === 'pcb')).toBe(true);
+    const scenes = cameraSceneTimings(template.saved.cameraScenes!);
+    expect(scenes.map((s) => [s.startSec, s.endSec])).toEqual([[0, 9], [9, 18], [18, 28], [28, 42]]);
+    const captions = annotations.getAll().filter((a) => a.anchorMode === 'screen' && a.timing === 'timeline');
+    expect(captions).toHaveLength(4);
+    // One at a time, while editing as well as playing.
+    for (const sec of [0, 5, 12, 20, 35]) {
+      expect(captions.filter((a) => !coveredCaption(a, captions, [], sec) && annotationDisplay(a, [], sec, false))).toHaveLength(1);
+    }
+
+    const engine = new SimEngine(graph);
+    const secondsPerTick = template.saved.settings.tickIntervalMs / 1000;
+    const at: Record<string, number> = {};
+    for (let tick = 1; tick <= 110; tick++) {
+      engine.tick(1);
+      const levered = engine.getNodeState('levered')!;
+      const stage = (levered.liquidation as { stage: string } | undefined)?.stage;
+      if (stage) at[stage] ??= tick * secondsPerTick;
+      if ((levered.shares as number | undefined) ?? 0) at.bought ??= tick * secondsPerTick;
+    }
+    expect(at.bought).toBeGreaterThan(scenes[1]!.startSec);
+    expect(at.bought).toBeLessThan(scenes[1]!.endSec);
+    expect(at.selling).toBeGreaterThan(scenes[3]!.startSec);
+    expect(at.closed).toBeLessThan(scenes[3]!.endSec - 3);
+    expect(engine.getNodeState('levered')!.liquidation).toMatchObject({ shortfall: 0 });
   });
 });
