@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { FloorLayout, NODE_RADIUS } from '../floor/floorLayout';
 import { ConfirmDialog } from './ConfirmDialog';
 import { FluxCanvas, type FluxCanvasHandle, type SketchStyle } from './FluxCanvas';
 import { advancePlayback, sceneIndexAt } from './scenePlayback';
+import { createCommitScheduler } from './commitScheduler';
+import { CursorStore } from './cursorStore';
 import { startCanvasRecording, warmUpEncoder, saveRecording, videoFormatRatio, type CanvasRecording, type VideoFormat } from './videoExport';
 import { RecordingGuide } from './RecordingGuide';
 import { GraphModel } from '../core/GraphModel';
@@ -503,6 +505,10 @@ function advanceNextIdPast(ref: { current: number }, ids: string[]): void {
   }
 }
 
+const UNDO_HISTORY_LIMIT = 100;
+/** Quiet time after an edit-ending input before the undo check runs. */
+const UNDO_QUIET_MS = 400;
+
 export function App() {
   const graph = useMemo(() => buildDemoGraph(), []);
   const floorLayout = useMemo(() => buildDemoFloorLayout(), []);
@@ -824,7 +830,7 @@ export function App() {
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [overlayClock]);
-  const [cursorWorldPosition, setCursorWorldPosition] = useState<Point | null>(null);
+  const cursorStore = useMemo(() => new CursorStore(), []);
   const [isRunning, setIsRunning] = useState(true);
   const fluxCanvasRef = useRef<FluxCanvasHandle | null>(null);
   // FBP011 (2026-09-05): the ribbon's Objects button opens this modal
@@ -856,46 +862,26 @@ export function App() {
   cameraScenesRef.current = cameraScenes;
 
   /** Undo/redo (Falcon, 2026-09-05: "i want to activate the undo and
-   * redo features also"). Implemented as full-project snapshots —
-   * Falcon's own pick after asking which approach — reusing
-   * persistence.ts's serializeState/clearAllStores/populateState
-   * verbatim, the same "wipe everything, rebuild from JSON" code the
-   * autosave/project-load paths already rely on, rather than hand-
-   * writing an inverse for every mutating call across the 5 stores
-   * (GraphModel/FloorLayout/SkinConfig/ObjectRegistry/SketchLayer are
-   * all mutated directly from PropertiesPanel/ObjectRegistryManager/
-   * FluxCanvas as well as App.tsx's own handlers — there's no single
-   * choke point to hang per-action undo records off of).
+   * redo features also"). Implemented as full-project snapshots using
+   * persistence.ts's serializeState/clearAllStores/populateState, because
+   * the stores are mutated from many places with no single choke point.
    *
-   * Scope, per Falcon's own pick: content only (nodes, paths,
-   * sketches, object types, and their positions/skins) — camera pan/
-   * zoom, grid spacing, snap-to-grid, tick rate, and canvas
-   * background are never captured as a step and are never reverted.
-   * That's why every comparison below strips `settings` out first,
-   * and a restore never applies the snapshot's `settings` back.
+   * Scope: content only (nodes, paths, sketches, annotations, object types
+   * and their positions/skins). Camera, grid, tick rate and background are
+   * never captured, so comparisons strip `settings` and restores ignore it.
    *
-   * Granularity, per Falcon's own pick: "a whole drag is one step",
-   * not one step per frame or per keystroke. None of the 5 stores
-   * emit a change event (design doc §4.6: plain mutated classes, read
-   * every frame, never a second source of truth to keep in sync) —
-   * so instead of instrumenting every call site, this polls a cheap
-   * JSON snapshot every 250ms and only COMMITS a step once the
-   * content has gone quiet for 600ms (see the effect further below).
-   * A burst of rapid changes — continuous drag frames, keystroke-by-
-   * keystroke property edits — keeps resetting that quiet timer, so
-   * it collapses into exactly one step by the time it commits.
-   * (Simulation itself — items flowing while Run is active — never
-   * shows up here at all: serializeState already deliberately
-   * excludes NodeRuntimeState, so a running sim doesn't spam the
-   * history with phantom "changes" every frame.) */
+   * Granularity: "a whole drag is one step". A snapshot is only taken once
+   * an edit-ending input has happened (see commitScheduler.ts) -- never on
+   * a timer, so an idle or merely hovered board is not serialized at all.
+   * The running simulation is not part of serializeState. */
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const undoHistoryRef = useRef<SavedFile[]>([]);
   const undoIndexRef = useRef(0);
   const undoLastSeenRef = useRef<string | null>(null);
-  const undoLastChangeAtRef = useRef(0);
-  const undoDirtyRef = useRef(false);
   const undoRestoringRef = useRef(false);
+  const commitUndoRef = useRef<() => void>(() => {});
+  const undoScheduler = useMemo(() => createCommitScheduler(() => commitUndoRef.current(), UNDO_QUIET_MS), []);
 
   // Multiple named projects (Falcon, 2026-09-03: "the file tab...
   // create new projects, manages, and contains the existing/saved
@@ -907,6 +893,12 @@ export function App() {
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const activeProjectIdRef = useRef<string | null>(null);
+
+  /** Presentation preview: the board alone, as a recording would draw it. */
+  const [presenting, setPresenting] = useState(false);
+  const presentingRef = useRef(presenting);
+  presentingRef.current = presenting;
+  const modalOpenRef = useRef(false);
 
   // Move/delete/snap feature set: Delete/Backspace removes whatever is
   // selected, F8 toggles snap-to-grid. Both are window-level so they
@@ -922,6 +914,15 @@ export function App() {
     }
 
     function onKeyDown(e: KeyboardEvent): void {
+      // Presentation preview: Tab or H toggles it, Esc leaves. While it
+      // is on, nothing else edits the board.
+      const toggle = (e.key === 'Tab' || e.key === 'h' || e.key === 'H') && !e.ctrlKey && !e.metaKey && !e.altKey;
+      if (!modalOpenRef.current && !isEditableTarget(e.target) && (toggle || (e.key === 'Escape' && presentingRef.current))) {
+        e.preventDefault();
+        if (!e.repeat) setPresenting(toggle ? !presentingRef.current : false);
+        return;
+      }
+      if (presentingRef.current) return;
       if (e.key === 'F8') {
         e.preventDefault();
         setSnapToGrid((v) => !v);
@@ -1115,13 +1116,13 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const UNDO_HISTORY_LIMIT = 100;
-  const UNDO_POLL_MS = 250;
-  const UNDO_QUIET_MS = 600;
 
   /** Same shape flushActiveProjectSave/doSave already build — one
    * full snapshot of the 5 live stores plus today's settings. */
   function captureContentSnapshot(): SavedFile {
+    // So a snapshot never differs from the next one only because the
+    // path-length poll had not caught up with a moved node yet.
+    syncPathMetrics();
     const settings: CanvasSettings = {
       gridSpacing: gridSpacingRef.current,
       tickIntervalMs: tickIntervalMsRef.current,
@@ -1150,15 +1151,14 @@ export function App() {
     undoHistoryRef.current = [snap];
     undoIndexRef.current = 0;
     undoLastSeenRef.current = contentFingerprint(snap);
-    undoDirtyRef.current = false;
+    undoScheduler.cancel();
     setCanUndo(false);
     setCanRedo(false);
   }
 
   /** Shared by handleUndo/handleRedo — jumps to an exact index in the
-   * history and re-syncs the poller's own bookkeeping so it doesn't
-   * mistake this restore for a fresh user change on its very next
-   * tick (undoRestoringRef.current guards the poller itself too). */
+   * history and records it as already seen, so the check that follows
+   * the triggering click doesn't mistake the restore for a new edit. */
   function restoreUndoSnapshot(index: number): void {
     const snap = undoHistoryRef.current[index];
     if (!snap) return;
@@ -1170,7 +1170,6 @@ export function App() {
     // values are left exactly as they were.
     undoIndexRef.current = index;
     undoLastSeenRef.current = contentFingerprint(snap);
-    undoDirtyRef.current = false;
     updateSelection(null);
     setCanUndo(undoIndexRef.current > 0);
     setCanRedo(undoIndexRef.current < undoHistoryRef.current.length - 1);
@@ -1178,51 +1177,56 @@ export function App() {
   }
 
   function handleUndo(): void {
+    undoScheduler.flush(); // an edit made a moment ago is its own step
     if (undoIndexRef.current <= 0) return;
     restoreUndoSnapshot(undoIndexRef.current - 1);
   }
 
   function handleRedo(): void {
+    undoScheduler.flush();
     if (undoIndexRef.current >= undoHistoryRef.current.length - 1) return;
     restoreUndoSnapshot(undoIndexRef.current + 1);
   }
 
-  // Polls for a quiet moment after a content change to commit exactly
-  // ONE undo step per completed action (see the undo/redo state block
-  // above for the full reasoning). Skipped entirely while a restore
-  // is in progress (undoRestoringRef) or before any project has
-  // loaded yet (activeProjectIdRef).
+  /** Adds one undo step if the content differs from the last one. */
+  function commitUndoIfChanged(): void {
+    if (undoRestoringRef.current || !activeProjectIdRef.current) return;
+    const current = captureContentSnapshot();
+    const fingerprint = contentFingerprint(current);
+    if (fingerprint === undoLastSeenRef.current) return;
+    undoLastSeenRef.current = fingerprint;
+    undoHistoryRef.current = undoHistoryRef.current.slice(0, undoIndexRef.current + 1);
+    undoHistoryRef.current.push(current);
+    if (undoHistoryRef.current.length > UNDO_HISTORY_LIMIT) undoHistoryRef.current.shift();
+    undoIndexRef.current = undoHistoryRef.current.length - 1;
+    setCanUndo(undoIndexRef.current > 0);
+    setCanRedo(false);
+  }
+  commitUndoRef.current = commitUndoIfChanged;
+
+  // Every edit starts as one of these inputs, wherever the store is
+  // mutated from (canvas, panels, timeline, dialogs). Capture phase, so a
+  // handler that stops propagation can't hide its edit.
   useEffect(() => {
-    function tick(): void {
-      if (undoRestoringRef.current || !activeProjectIdRef.current) return;
-      const current = captureContentSnapshot();
-      const fingerprint = contentFingerprint(current);
-
-      if (fingerprint !== undoLastSeenRef.current) {
-        undoLastSeenRef.current = fingerprint;
-        undoLastChangeAtRef.current = Date.now();
-        undoDirtyRef.current = true;
-        return;
-      }
-
-      if (undoDirtyRef.current && Date.now() - undoLastChangeAtRef.current >= UNDO_QUIET_MS) {
-        undoHistoryRef.current = undoHistoryRef.current.slice(0, undoIndexRef.current + 1);
-        undoHistoryRef.current.push(current);
-        if (undoHistoryRef.current.length > UNDO_HISTORY_LIMIT) undoHistoryRef.current.shift();
-        undoIndexRef.current = undoHistoryRef.current.length - 1;
-        undoDirtyRef.current = false;
-        setCanUndo(undoIndexRef.current > 0);
-        setCanRedo(false);
-      }
-    }
-
-    const intervalId = window.setInterval(tick, UNDO_POLL_MS);
-    return () => window.clearInterval(intervalId);
-    // graph/floorLayout/skinConfig/sketchLayer/objectRegistry are
-    // stable singletons and everything else here is a ref — safe to
-    // omit, same reasoning as the autosave effect just above.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    const listeners: [string, () => void][] = [
+      ['pointerdown', undoScheduler.hold],
+      ['pointerup', undoScheduler.release],
+      ['pointercancel', undoScheduler.release],
+      ['keyup', undoScheduler.touch],
+      ['input', undoScheduler.touch],
+      ['change', undoScheduler.touch],
+      ['click', undoScheduler.touch],
+      ['drop', undoScheduler.touch],
+    ];
+    for (const [type, fn] of listeners) window.addEventListener(type, fn, true);
+    // A release outside the window may never arrive.
+    window.addEventListener('blur', undoScheduler.release);
+    return () => {
+      for (const [type, fn] of listeners) window.removeEventListener(type, fn, true);
+      window.removeEventListener('blur', undoScheduler.release);
+      undoScheduler.cancel();
+    };
+  }, [undoScheduler]);
 
   const SPEED_LOCK_POLL_MS = 250;
 
@@ -1246,35 +1250,36 @@ export function App() {
    * must never read floorLayout itself), so it reuses this loop and
    * cadence rather than standing up a second interval that would just
    * duplicate the same reasoning. */
-  useEffect(() => {
-    function tick(): void {
-      for (const edge of graph.getAllEdges()) {
-        if (edge.speedLocked && edge.lockedSpeed !== undefined) {
-          const length = floorLayout.getEdgeCurve(edge.id)?.totalLength ?? 0;
-          if (length > 0) {
-            const targetFlowRate = edge.lockedSpeed / length;
-            if (Math.abs(edge.flowRate - targetFlowRate) > 1e-9) {
-              graph.setEdgeFlowRate(edge.id, targetFlowRate);
-            }
-          }
-        }
-        // Falcon, 2026-09-09 ("by default to respect item sizes"):
-        // respectItemSize is now on unless a path explicitly opts out
-        // (edge.respectItemSize === false) — see EdgeDef's own doc
-        // comment — so this keeps pathLength synced for virtually
-        // every ordinary path, not just ones someone happened to
-        // check a box on. Dock edges are excluded on purpose (see
-        // SimEngine.spacingEnabled's reasoning) even though their
-        // respectItemSize is never explicitly false.
-        if (edge.edgeKind !== 'dock' && edge.respectItemSize !== false) {
-          const length = floorLayout.getEdgeCurve(edge.id)?.totalLength ?? 0;
-          if (length > 0 && edge.pathLength !== length) {
-            graph.setEdgePathLength(edge.id, length);
+  function syncPathMetrics(): void {
+    for (const edge of graph.getAllEdges()) {
+      if (edge.speedLocked && edge.lockedSpeed !== undefined) {
+        const length = floorLayout.getEdgeCurve(edge.id)?.totalLength ?? 0;
+        if (length > 0) {
+          const targetFlowRate = edge.lockedSpeed / length;
+          if (Math.abs(edge.flowRate - targetFlowRate) > 1e-9) {
+            graph.setEdgeFlowRate(edge.id, targetFlowRate);
           }
         }
       }
+      // Falcon, 2026-09-09 ("by default to respect item sizes"):
+      // respectItemSize is now on unless a path explicitly opts out
+      // (edge.respectItemSize === false) — see EdgeDef's own doc
+      // comment — so this keeps pathLength synced for virtually
+      // every ordinary path, not just ones someone happened to
+      // check a box on. Dock edges are excluded on purpose (see
+      // SimEngine.spacingEnabled's reasoning) even though their
+      // respectItemSize is never explicitly false.
+      if (edge.edgeKind !== 'dock' && edge.respectItemSize !== false) {
+        const length = floorLayout.getEdgeCurve(edge.id)?.totalLength ?? 0;
+        if (length > 0 && edge.pathLength !== length) {
+          graph.setEdgePathLength(edge.id, length);
+        }
+      }
     }
-    const intervalId = window.setInterval(tick, SPEED_LOCK_POLL_MS);
+  }
+
+  useEffect(() => {
+    const intervalId = window.setInterval(syncPathMetrics, SPEED_LOCK_POLL_MS);
     return () => window.clearInterval(intervalId);
     // graph/floorLayout are stable singletons — safe to omit, same
     // reasoning as the undo-poll effect just above.
@@ -1331,12 +1336,6 @@ export function App() {
   const [videoFormat, setVideoFormat] = useState<VideoFormat>('short');
   const [showVideoGuide, setShowVideoGuide] = useState(true);
   const [isRecordingVideo, setIsRecordingVideo] = useState(false);
-  const [recordingSeconds, setRecordingSeconds] = useState(0);
-  useEffect(() => {
-    if (!isRecordingVideo) return;
-    const t = window.setInterval(() => setRecordingSeconds((s) => s + 1), 1000);
-    return () => window.clearInterval(t);
-  }, [isRecordingVideo]);
   const frameHandlerRef = useRef<() => void>(() => {});
   frameHandlerRef.current = () => handleCanvasFrame();
   /** True from "Record from Start" until its recording is handed off. */
@@ -1367,7 +1366,6 @@ export function App() {
     }
     recordingRef.current = rec;
     recordingNameRef.current = projects.find((p) => p.id === activeProjectIdRef.current)?.name ?? 'fluxboard';
-    setRecordingSeconds(0);
     setIsRecordingVideo(true);
     return true;
   }
@@ -3144,6 +3142,11 @@ export function App() {
     fluxCanvasRef.current?.toggleRunning();
   }
 
+  modalOpenRef.current = objectsManagerOpen || confirmRequest !== null;
+  /** Hidden rather than unmounted, so panels keep their state (and guide
+   * audio keeps playing) across a preview. */
+  const editorChrome: CSSProperties = { display: presenting ? 'none' : 'contents' };
+
   const instructionText = transientMessage
     ? transientMessage
     : placementKind
@@ -3191,6 +3194,7 @@ export function App() {
         background: theme.bgApp,
       }}
     >
+      <div style={editorChrome}>
       <Ribbon
         projectName={projects.find((p) => p.id === activeProjectId)?.name ?? null}
         onSaveNow={() => void handleSaveNow()}
@@ -3199,7 +3203,6 @@ export function App() {
         showVideoGuide={showVideoGuide}
         onShowVideoGuideChange={setShowVideoGuide}
         isRecordingVideo={isRecordingVideo}
-        recordingSeconds={recordingSeconds}
         onToggleRecording={() => void handleToggleRecording()}
         canUndo={canUndo}
         onUndo={handleUndo}
@@ -3284,8 +3287,11 @@ export function App() {
         onRecordFromStart={() => void handleRecordFromStart()}
         timelinePanelOpen={timelinePanelOpen}
         onToggleTimelinePanel={() => setTimelinePanelOpen((v) => !v)}
+        onPreview={() => setPresenting(true)}
       />
+      </div>
       <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
+        <div style={editorChrome}>
         <LeftPanel
           projects={projects}
           activeProjectId={activeProjectId}
@@ -3332,10 +3338,13 @@ export function App() {
           canUngroup={selection?.type === 'multi' && !!selection.groupId}
           onUngroupSelection={handleUngroupSelection}
         />
-        <div style={{ flex: 1, position: 'relative', minHeight: 0 }}>
-          {showVideoGuide && videoFormatRatio(videoFormat) !== undefined && (
+        </div>
+        {/* minWidth 0: the canvas carries an explicit pixel width, which
+            would otherwise stop this column shrinking when panels return. */}
+        <div style={{ flex: 1, position: 'relative', minHeight: 0, minWidth: 0, overflow: 'hidden' }}>
+          {(showVideoGuide || presenting) && videoFormatRatio(videoFormat) !== undefined && (
             <div style={{ position: 'absolute', inset: 0, zIndex: 5, pointerEvents: 'none' }}>
-              <RecordingGuide format={videoFormat} />
+              <RecordingGuide format={videoFormat} preview={presenting} />
             </div>
           )}
           <FluxCanvas
@@ -3374,13 +3383,15 @@ export function App() {
             rotateArmed={rotateArmed}
             measureArmed={measureArmed}
             canvasBackground={canvasBackground}
-            onCursorWorldPositionChange={setCursorWorldPosition}
+            onCursorWorldPositionChange={cursorStore.set}
+            preview={presenting}
             showPathDirection={showPathDirection}
             frameRatio={videoFormatRatio(videoFormat)}
             onFrame={() => frameHandlerRef.current()}
             showNodeWarnings={showNodeWarnings}
           />
         </div>
+        <div style={editorChrome}>
         <PropertiesPanel
           selection={selection}
           graph={graph}
@@ -3408,7 +3419,9 @@ export function App() {
           onUpdateCameraSceneDelay={handleUpdateCameraSceneDelay}
           onDeleteCameraScene={handleDeleteCameraScene}
         />
+        </div>
       </div>
+      <div style={editorChrome}>
       {timelinePanelOpen && (
         <TimelinePanel
           overlayClock={overlayClock}
@@ -3427,6 +3440,7 @@ export function App() {
           onRelinkGuideClip={handleRelinkGuideClip}
         />
       )}
+      </div>
       {saveToast && (
         <div
           role="status"
@@ -3463,16 +3477,19 @@ export function App() {
           }}
         />
       )}
+      <div style={editorChrome}>
       <StatusBar
         isRunning={isRunning}
         onPlayPauseClick={handlePlayPauseClick}
         onResetClick={requestResetSimulation}
         instructionText={instructionText}
         isWarning={transientMessage !== null}
-        cursorWorldPosition={cursorWorldPosition}
+        cursorStore={cursorStore}
         snapToGrid={snapToGrid}
         gridSpacing={gridSpacing}
       />
+      </div>
+      {presenting && <PreviewHint />}
       {objectsManagerOpen && (
         <ObjectRegistryManager
           objectRegistry={objectRegistry}
@@ -3480,6 +3497,37 @@ export function App() {
           onClose={() => setObjectsManagerOpen(false)}
         />
       )}
+    </div>
+  );
+}
+
+/** Brief reminder of the way out; it fades so the preview stays clean. */
+function PreviewHint() {
+  const [visible, setVisible] = useState(true);
+  useEffect(() => {
+    const t = window.setTimeout(() => setVisible(false), 2200);
+    return () => window.clearTimeout(t);
+  }, []);
+  return (
+    <div
+      style={{
+        position: 'fixed',
+        bottom: 16,
+        left: '50%',
+        transform: 'translateX(-50%)',
+        zIndex: 20,
+        padding: '6px 12px',
+        borderRadius: 6,
+        fontSize: 12,
+        fontFamily: 'system-ui, sans-serif',
+        color: '#fff',
+        background: 'rgba(20, 22, 28, 0.8)',
+        pointerEvents: 'none',
+        opacity: visible ? 1 : 0,
+        transition: 'opacity 400ms',
+      }}
+    >
+      Preview: press Tab, H or Esc to return
     </div>
   );
 }

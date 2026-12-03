@@ -1,4 +1,5 @@
-import type { Point } from '../floor/bezier';
+import { useSyncExternalStore } from 'react';
+import type { CursorStore } from './cursorStore';
 import { theme } from './theme';
 
 interface StatusBarProps {
@@ -7,11 +8,9 @@ interface StatusBarProps {
   /** Opens the "Reset to Day 1?" confirmation. */
   onResetClick: () => void;
   instructionText: string;
-  /** Live world-space cursor position (FluxCanvas's
-   * onCursorWorldPositionChange), null when the pointer isn't over
-   * the canvas. Coordinate-readout-only scope, per Falcon's answer to
-   * the UCS-vs-current-coordinate-system question, 2026-09-03/04. */
-  cursorWorldPosition: Point | null;
+  /** Live world-space cursor position. A store rather than a value, so
+   * hovering the canvas re-renders only the readout. */
+  cursorStore: CursorStore;
   snapToGrid: boolean;
   gridSpacing: number;
   /** Falcon, 2026-09-05: a rejected connection/placement attempt
@@ -29,7 +28,7 @@ interface StatusBarProps {
  * visibility now that the toggle itself moved into the ribbon's VIEW
  * tab.
  */
-export function StatusBar({ isRunning, onPlayPauseClick, onResetClick, instructionText, cursorWorldPosition, snapToGrid, gridSpacing, isWarning }: StatusBarProps) {
+export function StatusBar({ isRunning, onPlayPauseClick, onResetClick, instructionText, cursorStore, snapToGrid, gridSpacing, isWarning }: StatusBarProps) {
   return (
     <footer
       style={{
@@ -95,15 +94,16 @@ export function StatusBar({ isRunning, onPlayPauseClick, onResetClick, instructi
         {instructionText}
       </span>
 
-      <span style={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums', color: theme.text3 }}>
-        {cursorWorldPosition
-          ? `X: ${Math.round(cursorWorldPosition.x)}  Y: ${Math.round(cursorWorldPosition.y)}`
-          : 'X: —  Y: —'}
-      </span>
+      <CursorReadout store={cursorStore} />
 
       <span style={{ flexShrink: 0, color: theme.text3 }}>
         Grid {gridSpacing} · Snap {snapToGrid ? 'ON' : 'OFF'} (F8)
       </span>
     </footer>
   );
+}
+
+function CursorReadout({ store }: { store: CursorStore }) {
+  const text = useSyncExternalStore(store.subscribe, store.getText);
+  return <span style={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums', color: theme.text3 }}>{text}</span>;
 }

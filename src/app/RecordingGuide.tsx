@@ -7,7 +7,7 @@ import { videoFormatRatio, VIDEO_FORMATS, type VideoFormat } from './videoExport
  * dims everything outside the centered area a Short/YouTube export will
  * actually capture. Matches videoExport.centeredCrop exactly.
  */
-export function RecordingGuide({ format }: { format: VideoFormat }) {
+export function RecordingGuide({ format, preview = false }: { format: VideoFormat; preview?: boolean }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   useEffect(() => {
@@ -36,8 +36,9 @@ export function RecordingGuide({ format }: { format: VideoFormat }) {
             top: (size.h - box.h) / 2,
             width: box.w,
             height: box.h,
-            boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.45)',
-            outline: '2px dashed rgba(255, 255, 255, 0.85)',
+            // Preview blacks out everything a recording would not capture.
+            boxShadow: `0 0 0 9999px ${preview ? '#000' : 'rgba(0, 0, 0, 0.45)'}`,
+            outline: preview ? 'none' : '2px dashed rgba(255, 255, 255, 0.85)',
             outlineOffset: -2,
           }}
         >
@@ -50,6 +51,7 @@ export function RecordingGuide({ format }: { format: VideoFormat }) {
               fontWeight: 700,
               color: '#fff',
               textShadow: '0 1px 2px rgba(0,0,0,0.7)',
+              display: preview ? 'none' : undefined,
             }}
           >
             {VIDEO_FORMATS[format].label}

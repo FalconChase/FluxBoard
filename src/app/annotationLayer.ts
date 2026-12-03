@@ -155,12 +155,20 @@ export function hasAnnotationTimeframe(a: Annotation): boolean {
  */
 export class AnnotationLayer {
   private annotations = new Map<string, Annotation>();
+  private version = 0;
+
+  /** Changes whenever anything is added, edited or removed. */
+  getVersion(): number {
+    return this.version;
+  }
 
   add(annotation: Annotation): void {
+    this.version++;
     this.annotations.set(annotation.id, annotation);
   }
 
   remove(id: string): void {
+    this.version++;
     this.annotations.delete(id);
   }
 
@@ -179,6 +187,7 @@ export class AnnotationLayer {
   update(id: string, patch: Partial<Annotation>): void {
     const existing = this.annotations.get(id);
     if (!existing) return;
+    this.version++;
     this.annotations.set(id, { ...existing, ...patch });
   }
 }

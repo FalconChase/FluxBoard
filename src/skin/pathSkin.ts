@@ -1,3 +1,4 @@
+import { samplePoints } from '../floor/pathSamples';
 import type { EdgePath } from '../floor/bezier';
 import type { Point } from '../floor/bezier';
 import type { Camera, Viewport } from '../floor/camera';
@@ -50,6 +51,35 @@ export const defaultEdgeSkin: EdgeSkin = {
   spinSpeed: 2.4,
 };
 
+/** World-space outlines per path object (and per sideways offset). A path
+ * object is replaced whenever its shape changes, so entries never go stale. */
+const outlineCache = new WeakMap<EdgePath, Map<number, Path2D>>();
+
+function outline(curve: EdgePath, offset: number): Path2D {
+  let byOffset = outlineCache.get(curve);
+  if (!byOffset) outlineCache.set(curve, (byOffset = new Map()));
+  let path = byOffset.get(offset);
+  if (!path) {
+    path = new Path2D();
+    const points = samplePoints(curve);
+    for (let i = 0; i < points.length; i++) {
+      let { x, y } = points[i]!;
+      if (offset !== 0) {
+        const angle = curve.getTangentAngleAtProgress(i / (points.length - 1));
+        x -= Math.sin(angle) * offset;
+        y += Math.cos(angle) * offset;
+      }
+      if (i === 0) path.moveTo(x, y);
+      else path.lineTo(x, y);
+    }
+    byOffset.set(offset, path);
+  }
+  return path;
+}
+
+/** Strokes a curve (or a line parallel to it, `offset` world units to the
+ * side) by moving the canvas under the cached outline. `lineWidth` is in
+ * screen pixels. */
 function strokeCurve(
   ctx: CanvasRenderingContext2D,
   curve: EdgePath,
@@ -57,53 +87,19 @@ function strokeCurve(
   viewport: Viewport,
   lineWidth: number,
   color: string,
-  sampleCount = 40,
+  offset = 0,
 ): void {
   if (curve.totalLength === 0 || lineWidth <= 0) return;
-  ctx.lineWidth = lineWidth;
+  const origin = camera.worldToScreen({ x: 0, y: 0 }, viewport);
+  ctx.save();
+  ctx.translate(origin.x, origin.y);
+  ctx.scale(camera.zoom, camera.zoom);
+  ctx.lineWidth = lineWidth / camera.zoom;
   ctx.strokeStyle = color;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  ctx.beginPath();
-  for (let i = 0; i <= sampleCount; i++) {
-    const p = curve.getPointAtProgress(i / sampleCount);
-    const s = camera.worldToScreen(p, viewport);
-    if (i === 0) ctx.moveTo(s.x, s.y);
-    else ctx.lineTo(s.x, s.y);
-  }
-  ctx.stroke();
-}
-
-/** Strokes a curve offset perpendicular to its own tangent at every
- * sample — the glass-tube boundary lines run parallel to the curve,
- * not along it. */
-function strokeCurveOffset(
-  ctx: CanvasRenderingContext2D,
-  curve: EdgePath,
-  camera: Camera,
-  viewport: Viewport,
-  offset: number,
-  lineWidth: number,
-  color: string,
-  sampleCount = 40,
-): void {
-  if (curve.totalLength === 0) return;
-  ctx.lineWidth = lineWidth;
-  ctx.strokeStyle = color;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  for (let i = 0; i <= sampleCount; i++) {
-    const t = i / sampleCount;
-    const p = curve.getPointAtProgress(t);
-    const angle = curve.getTangentAngleAtProgress(t);
-    const nx = -Math.sin(angle);
-    const ny = Math.cos(angle);
-    const offsetPoint: Point = { x: p.x + nx * offset, y: p.y + ny * offset };
-    const s = camera.worldToScreen(offsetPoint, viewport);
-    if (i === 0) ctx.moveTo(s.x, s.y);
-    else ctx.lineTo(s.x, s.y);
-  }
-  ctx.stroke();
+  ctx.stroke(outline(curve, offset));
+  ctx.restore();
 }
 
 /** How far a belt's ticks have travelled, in world units. `flowRate` is
@@ -233,8 +229,8 @@ export function drawPathOver(
   const half = (skin.strokeWidth / 2) * zoom;
   const lineWidth = Math.max(1, 1.5 * zoom);
   const highlight = hexWithAlpha(skin.color, 0.65);
-  strokeCurveOffset(ctx, curve, camera, viewport, skin.strokeWidth / 2, lineWidth, highlight);
-  strokeCurveOffset(ctx, curve, camera, viewport, -skin.strokeWidth / 2, lineWidth, highlight);
+  strokeCurve(ctx, curve, camera, viewport, lineWidth, highlight, skin.strokeWidth / 2);
+  strokeCurve(ctx, curve, camera, viewport, lineWidth, highlight, -skin.strokeWidth / 2);
   void half; // half kept for reference/future use (e.g. end caps)
 }
 

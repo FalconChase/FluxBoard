@@ -90,16 +90,17 @@ export class BezierPath implements EdgePath {
 
     const targetLength = clamped * this.totalLength;
 
-    let lo = this.samples[0]!;
-    let hi = this.samples[this.samples.length - 1]!;
-    for (let i = 1; i < this.samples.length; i++) {
-      const sample = this.samples[i]!;
-      if (sample.length >= targetLength) {
-        hi = sample;
-        lo = this.samples[i - 1]!;
-        break;
-      }
+    // Binary search of the arc-length table for the first sample at or
+    // past the target.
+    let first = 1;
+    let last = this.samples.length - 1;
+    while (first < last) {
+      const mid = (first + last) >> 1;
+      if (this.samples[mid]!.length >= targetLength) last = mid;
+      else first = mid + 1;
     }
+    const lo = this.samples[first - 1]!;
+    const hi = this.samples[first]!;
 
     const span = hi.length - lo.length;
     const localT = span === 0 ? 0 : (targetLength - lo.length) / span;

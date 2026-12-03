@@ -135,7 +135,8 @@ interface RibbonProps {
   showVideoGuide: boolean;
   onShowVideoGuideChange: (v: boolean) => void;
   isRecordingVideo: boolean;
-  recordingSeconds: number;
+  /** Hides the editor for a clean full-screen look at the board. */
+  onPreview: () => void;
   onToggleRecording: () => void;
   /** Undo/redo (Falcon, 2026-09-05: "i want to activate the undo and
    * redo features also") — full-project-snapshot history, App.tsx
@@ -302,6 +303,21 @@ interface RibbonProps {
  * LAYERS is still an inert placeholder — real content needs more spec
  * first (z-axis floor stacking — see claude/build-log.md).
  */
+/** Counts up while mounted. Kept here so the once-a-second update does not
+ * re-render the whole app during a recording. */
+function RecordingTimer() {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => setSeconds((s) => s + 1), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+  return (
+    <span style={{ fontSize: 11, fontWeight: 700, color: '#dc2626', marginLeft: 2 }}>
+      ● REC {String(Math.floor(seconds / 60)).padStart(2, '0')}:{String(seconds % 60).padStart(2, '0')}
+    </span>
+  );
+}
+
 export function Ribbon({
   projectName,
   onSaveNow,
@@ -310,7 +326,7 @@ export function Ribbon({
   showVideoGuide,
   onShowVideoGuideChange,
   isRecordingVideo,
-  recordingSeconds,
+  onPreview,
   onToggleRecording,
   canUndo,
   onUndo,
@@ -408,11 +424,8 @@ export function Ribbon({
               )
             }
           />
-          {isRecordingVideo && (
-            <span style={{ fontSize: 11, fontWeight: 700, color: '#dc2626', marginLeft: 2 }}>
-              ● REC {String(Math.floor(recordingSeconds / 60)).padStart(2, '0')}:{String(recordingSeconds % 60).padStart(2, '0')}
-            </span>
-          )}
+          {isRecordingVideo && <RecordingTimer />}
+          <QatIconButton title="Preview without the editor (Tab or H)" onClick={onPreview} icon={<PlayIcon />} />
           <span style={{ width: 1, height: 16, background: theme.borderSoft, margin: '0 4px' }} />
           <QatIconButton
             title={canUndo ? 'Undo (Ctrl+Z)' : 'Nothing to undo'}

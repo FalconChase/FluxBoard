@@ -8,6 +8,8 @@
 export interface CanvasRecording {
   mime: string;
   ext: 'mp4' | 'webm';
+  /** True once the encoder has delivered picture data (not just a header). */
+  hasOutput: () => boolean;
   /** Stops recording and resolves with the finished video. */
   stop: () => Promise<Blob>;
 }
@@ -73,22 +75,25 @@ export function captureLayout(cssW: number, cssH: number, size: CaptureSize): { 
 }
 
 const warmed = new Set<VideoFormat>();
-const WARM_UP_LIMIT_MS = 4000;
+const WARM_UP_LIMIT_MS = 6000;
+/** More than a container header on its own. */
+const WARM_UP_MIN_BYTES = 4096;
 
 /** The first H.264 encoder of a session can take longer to start than a
- * short recording lasts, leaving an empty file. Records throwaway frames
- * at the export size until real data comes out, once per format. Resolves
- * false if none arrived in time (recording is still worth trying). */
+ * short recording lasts, leaving an empty file. Runs ONE throwaway
+ * recording at the export size until picture data comes out, once per
+ * format. (Restarting it instead keeps aborting a half-started encoder.)
+ * Resolves false if nothing arrived in time -- still worth recording. */
 export async function warmUpEncoder(source: HTMLCanvasElement, format: VideoFormat): Promise<boolean> {
   if (warmed.has(format)) return true;
-  let got = false;
+  const rec = startCanvasRecording(source, format);
+  if (!rec) return false;
   const startedAt = performance.now();
-  while (!got && performance.now() - startedAt < WARM_UP_LIMIT_MS) {
-    const rec = startCanvasRecording(source, format);
-    if (!rec) return false;
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    got = (await rec.stop()).size > 0;
+  while (!rec.hasOutput() && performance.now() - startedAt < WARM_UP_LIMIT_MS) {
+    await new Promise((resolve) => setTimeout(resolve, 150));
   }
+  const got = rec.hasOutput();
+  await rec.stop();
   if (got) warmed.add(format);
   return got;
 }
@@ -141,9 +146,11 @@ export function startCanvasRecording(
       }
       raf = requestAnimationFrame(draw);
       const chunks: Blob[] = [];
+      let bytes = 0;
       const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: bitsPerSecond });
       recorder.ondataavailable = (e) => {
         if (e.data.size > 0) chunks.push(e.data);
+        bytes += e.data.size;
       };
       recorder.start(1000);
       const stopDrawing = (): void => cancelAnimationFrame(raf);
@@ -151,6 +158,11 @@ export function startCanvasRecording(
       return {
         mime,
         ext: baseMime === 'video/mp4' ? 'mp4' : 'webm',
+        hasOutput: () => {
+          if (bytes > WARM_UP_MIN_BYTES) return true;
+          if (recorder.state === 'recording') recorder.requestData();
+          return false;
+        },
         stop: () =>
           new Promise<Blob>((resolve) => {
             recorder.onstop = () => {

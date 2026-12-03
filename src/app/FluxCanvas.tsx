@@ -3,6 +3,8 @@ import { Camera, type Viewport } from '../floor/camera';
 import { NODE_RADIUS, bodyGap, type AnchorHit, type FloorLayout } from '../floor/floorLayout';
 import { InterpolatedSimDriver, MAX_FRAME_DELTA_MS } from '../floor/interpolatedSim';
 import { captureLayout, captureSize, type VideoFormat } from './videoExport';
+import { samplePoints } from '../floor/pathSamples';
+import { ZoomEase } from '../floor/zoomEase';
 import {
   DEFAULT_CAPTION_WIDTH,
   captionFontPx,
@@ -297,6 +299,8 @@ interface FluxCanvasProps {
   frameRatio?: number;
   /** Called at the start of every rendered frame, before drawing. */
   onFrame?: () => void;
+  /** Presentation preview: editing aids hidden, dragging only pans. */
+  preview?: boolean;
   /** 2026-10-28: global switch for the red stuck-token warning on nodes
    * (each node also has its own "Show warning" setting). Default on. */
   showNodeWarnings?: boolean;
@@ -554,6 +558,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     frameRatio,
     showNodeWarnings = true,
     onFrame,
+    preview = false,
   },
   ref,
 ) {
@@ -641,6 +646,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
   frameRatioRef.current = frameRatio;
   const onFrameRef = useRef(onFrame);
   onFrameRef.current = onFrame;
+  const previewRef = useRef(preview);
+  previewRef.current = preview;
+  const zoomEaseRef = useRef(new ZoomEase());
   const captureRef = useRef<VideoFormat | null>(null);
   const resizeRef = useRef<() => void>(() => {});
   function setCapture(format: VideoFormat | null): void {
@@ -681,6 +689,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
   ): void {
     const camera = cameraRef.current;
     if (!camera) return;
+    zoomEaseRef.current.cancel();
     // A scene saved at a different canvas size (timeline open vs closed)
     // is rescaled so it frames the same content in the export frame.
     const canvasEl = canvasRef.current;
@@ -889,9 +898,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const curve = floorLayout.getEdgeCurve(edge.id);
         if (!curve || curve.totalLength === 0) continue;
         let minDist = Infinity;
-        const samples = 40;
-        for (let i = 0; i <= samples; i++) {
-          const p = curve.getPointAtProgress(i / samples);
+        for (const p of samplePoints(curve)) {
           const d = Math.hypot(p.x - worldPoint.x, p.y - worldPoint.y);
           if (d < minDist) minDist = d;
         }
@@ -1048,9 +1055,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       for (const edge of graph.getAllEdges()) {
         const curve = floorLayout.getEdgeCurve(edge.id);
         if (!curve || curve.totalLength === 0) continue;
-        const samples = 40;
-        for (let i = 0; i <= samples; i++) {
-          const p = curve.getPointAtProgress(i / samples);
+        for (const p of samplePoints(curve)) {
           const d = Math.hypot(p.x - worldPoint.x, p.y - worldPoint.y);
           if (d < bestDist) {
             bestDist = d;
@@ -1204,6 +1209,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     let lastViewW = 0;
     let lastViewH = 0;
     function resize(): void {
+      zoomEaseRef.current.cancel();
       const parent = canvas!.parentElement;
       const width = parent ? parent.clientWidth : window.innerWidth;
       const height = parent ? parent.clientHeight : window.innerHeight;
@@ -1261,10 +1267,13 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       typeof ResizeObserver !== 'undefined' && canvas!.parentElement ? new ResizeObserver(() => resize()) : undefined;
     if (resizeObserver && canvas!.parentElement) resizeObserver.observe(canvas!.parentElement);
 
+    let lastZoomFrameMs = performance.now();
     function frame(nowMs: number): void {
       onFrameRef.current?.();
-      /** Recording: draw the content only, none of the editing aids. */
-      const clean = captureRef.current !== null;
+      /** Recording or preview: the content only, no editing aids. */
+      const clean = captureRef.current !== null || previewRef.current;
+      zoomEaseRef.current.step(camera, currentViewport(), Math.min(100, nowMs - lastZoomFrameMs));
+      lastZoomFrameMs = nowMs;
       driver.update(nowMs, itemSizeOf);
 
       if (lastFrameMs !== null) {
@@ -2338,6 +2347,13 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       dragOriginScreen = { x: e.clientX, y: e.clientY };
       dragLastScreen = { x: e.clientX, y: e.clientY };
       canvas!.setPointerCapture(e.pointerId);
+      // A gesture works against a camera that holds still.
+      zoomEaseRef.current.cancel();
+
+      if (previewRef.current) {
+        pointerMode = 'pan';
+        return;
+      }
 
       const worldPoint = toWorld(e.clientX, e.clientY);
 
@@ -3116,16 +3132,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           }
         }
         if (filter === 'all' || filter === 'paths') {
-          const samples = 24;
           for (const edge of graph.getAllEdges()) {
             const curve = floorLayout.getEdgeCurve(edge.id);
-            if (!curve) continue;
-            for (let i = 0; i <= samples; i++) {
-              if (inRect(curve.getPointAtProgress(i / samples))) {
-                enclosedEdgeIds.push(edge.id);
-                break;
-              }
-            }
+            if (curve && samplePoints(curve).some(inRect)) enclosedEdgeIds.push(edge.id);
           }
         }
         if (filter === 'all' || filter === 'sketches') {
@@ -3221,7 +3230,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       const screenPoint = { x: e.clientX - rect.left, y: e.clientY - rect.top };
       const viewport = currentViewport();
       const factor = Math.exp(-e.deltaY * 0.001);
-      camera.zoomAt(screenPoint, viewport, factor);
+      cameraTweenRef.current = null; // the wheel takes over from a scene move
+      zoomEaseRef.current.wheel(camera, screenPoint, factor);
     }
 
     /** StatusBar's coordinate readout -- independent of the drag-
@@ -3294,6 +3304,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     }
     function onDrop(e: DragEvent): void {
       e.preventDefault();
+      if (previewRef.current) return;
       const worldPoint = toWorld(e.clientX, e.clientY);
       if (e.dataTransfer?.getData('application/x-fluxboard-annotation-calendar')) {
         onDropAnnotationRef.current({ kind: 'calendar' }, worldPoint);

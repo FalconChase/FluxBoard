@@ -107,10 +107,11 @@ export function TimelinePanel({
   onImportGuideAudio: () => void;
   onRelinkGuideClip: (id: string) => void;
 }) {
-  // Keeps the playhead/readout live while overlayClock is playing --
-  // same "self-contained rAF loop over a plain mutable service
-  // object" convention the compact ribbon control this replaces used.
-  const [, setTick] = useState(0);
+  // Re-renders the panel only when something it lists has changed: play
+  // state, annotations or guide audio. The moving playhead and time field
+  // follow the clock on their own (useClockSec), so playback and idle
+  // frames don't rebuild every track.
+  const [, setSignature] = useState('');
   /** Falcon, 2026-09-16 ("the time keeps continue on playing... it
    * wont auto pause to the last time block"): the furthest right edge
    * across BOTH tracks (Scenes/Captions), kept fresh via its own
@@ -134,7 +135,7 @@ export function TimelinePanel({
         overlayClock.pause();
       }
       guideAudio.sync(overlayClock.isPlaying(), overlayClock.getElapsedSec());
-      setTick((n) => n + 1);
+      setSignature(`${overlayClock.isPlaying()}|${annotationLayer.getVersion()}|${guideAudio.getVersion()}`);
       raf = requestAnimationFrame(loop);
     }
     raf = requestAnimationFrame(loop);
@@ -204,7 +205,6 @@ export function TimelinePanel({
     contentEndSecRef.current = contentEndSec;
   }, [contentEndSec]);
 
-  const sec = overlayClock.getElapsedSec();
   const playing = overlayClock.isPlaying();
 
   /** Falcon, 2026-09-16: pressing Play again once already sitting at
@@ -213,7 +213,7 @@ export function TimelinePanel({
    * very next frame, making Play look broken right after a full
    * playthrough. Mirrors ordinary media-player "replay" behavior. */
   function handlePlayPauseClick(): void {
-    if (!playing && contentEndSec > 0 && sec >= contentEndSec) {
+    if (!playing && contentEndSec > 0 && overlayClock.getElapsedSec() >= contentEndSec) {
       overlayClock.seekSec(0);
     }
     onTogglePlay();
@@ -297,21 +297,7 @@ export function TimelinePanel({
         >
           {playing ? <PauseIcon /> : <PlayIcon />}
         </button>
-        <input
-          type="number"
-          min={0}
-          step={0.1}
-          value={Math.round(sec * 10) / 10}
-          onChange={(e) => {
-            const n = Number(e.target.value);
-            if (Number.isFinite(n)) {
-              overlayClock.seekSec(n);
-              onSeekEnd();
-            }
-          }}
-          style={secondsInputStyle}
-          title="Exact overlay-clock time, in seconds"
-        />
+        <TimeField overlayClock={overlayClock} onSeekEnd={onSeekEnd} />
         <span style={{ fontSize: 11, color: theme.text3 }}>s</span>
         <div style={{ fontSize: 11, fontWeight: 700, color: theme.text2, marginLeft: 4 }}>Timeline</div>
         <button
@@ -452,18 +438,7 @@ export function TimelinePanel({
               ))}
             </div>
 
-            {/* Playhead */}
-            <div
-              style={{
-                position: 'absolute',
-                left: Math.min(sec, viewDurationSec) * PIXELS_PER_SECOND,
-                top: 0,
-                bottom: 0,
-                width: 2,
-                background: theme.danger,
-                pointerEvents: 'none',
-              }}
-            />
+            <Playhead overlayClock={overlayClock} maxSec={viewDurationSec} />
           </div>
         </div>
 
@@ -853,5 +828,56 @@ function ScreenAnchorIcon() {
       <rect x="0.5" y="0.5" width="10" height="8" rx="1.5" />
       <path d="M3 6.5h5" />
     </svg>
+  );
+}
+
+/** The clock's position, re-rendering the caller only when it moves. */
+function useClockSec(overlayClock: OverlayClock): number {
+  const [sec, setSec] = useState(() => overlayClock.getElapsedSec());
+  useEffect(() => {
+    let raf = requestAnimationFrame(function loop() {
+      setSec(overlayClock.getElapsedSec());
+      raf = requestAnimationFrame(loop);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [overlayClock]);
+  return sec;
+}
+
+function TimeField({ overlayClock, onSeekEnd }: { overlayClock: OverlayClock; onSeekEnd: () => void }) {
+  const sec = useClockSec(overlayClock);
+  return (
+    <input
+      type="number"
+      min={0}
+      step={0.1}
+      value={Math.round(sec * 10) / 10}
+      onChange={(e) => {
+        const n = Number(e.target.value);
+        if (Number.isFinite(n)) {
+          overlayClock.seekSec(n);
+          onSeekEnd();
+        }
+      }}
+      style={secondsInputStyle}
+      title="Exact overlay-clock time, in seconds"
+    />
+  );
+}
+
+function Playhead({ overlayClock, maxSec }: { overlayClock: OverlayClock; maxSec: number }) {
+  const sec = useClockSec(overlayClock);
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        left: Math.min(sec, maxSec) * PIXELS_PER_SECOND,
+        top: 0,
+        bottom: 0,
+        width: 2,
+        background: theme.danger,
+        pointerEvents: 'none',
+      }}
+    />
   );
 }
