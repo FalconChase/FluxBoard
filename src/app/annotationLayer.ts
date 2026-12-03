@@ -21,6 +21,8 @@ import type { AnnotationIconKind } from '../skin/annotationIcons';
  * in this file's own Annotation interface. */
 export type { AnnotationIconKind };
 
+import type { TextAnimKind, TextAnimExit } from './textAnimation';
+
 export interface Annotation {
   id: string;
   position: Point;
@@ -112,6 +114,15 @@ export interface Annotation {
    * always visible, exactly like today. */
   startTimeSec?: number;
   endTimeSec?: number;
+  /** Scene-triggered text animation (2026-11): ids of the Camera Scenes
+   * this text box belongs to. While Animate Scenes plays, the text
+   * animates in when its scene starts (see sceneTextClock.ts /
+   * textAnimation.ts). Absent/empty = not scene-driven. Text kind only. */
+  sceneIds?: string[];
+  animIn?: TextAnimKind;
+  animDurationMs?: number;
+  animDelayMs?: number;
+  animExit?: TextAnimExit;
 }
 
 /** Pure timeframe check shared by FluxCanvas's render/hit-test and

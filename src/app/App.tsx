@@ -18,6 +18,7 @@ import { ObjectRegistryManager } from './ObjectRegistryManager';
 import { collapseSelection, type Selection } from './selection';
 import {
   normalizeCameraScenes,
+  cameraSceneTimings,
   DEFAULT_CAMERA_SCENE_TRANSITION_KIND,
   DEFAULT_CAMERA_SCENE_TRANSITION_SPEED,
   DEFAULT_CAMERA_SCENE_DELAY_MS,
@@ -27,6 +28,8 @@ import {
 import { SketchLayer, getSketchReshapePoints, applySketchReshapePoints, type Sketch, type SketchAttachment, type SketchSegment } from './sketchLayer';
 import { AnnotationLayer, type AnnotationIconKind } from './annotationLayer';
 import { OverlayClock } from './overlayClock';
+import { SceneTextClock } from './sceneTextClock';
+import { timelineContentEndSec } from './textTimeline';
 import { GuideAudio, pickAudioFiles } from './guideAudio';
 import { TimelinePanel, DEFAULT_TIMELINE_PANEL_HEIGHT } from './TimelinePanel';
 import { CustomIconLibrary, type CustomIconDef } from '../skin/customIconLibrary';
@@ -526,6 +529,7 @@ export function App() {
   // "stable singleton, mutated directly" convention as the store
   // above, deliberately separate from Camera Scenes/RUN/HOLD.
   const overlayClock = useMemo(() => new OverlayClock(), []);
+  const sceneTextClock = useMemo(() => new SceneTextClock(), []);
   const guideAudio = useMemo(() => new GuideAudio(), []);
   // Falcon, 2026-09-09 ("can i make my own custom icon library...
   // became preloded on the app?"): a SHARED, app-wide store -- unlike
@@ -595,7 +599,8 @@ export function App() {
    * right for one pass, but it still repeats." */
   const sceneAnimationGenerationRef = useRef(0);
 
-  function stopSceneAnimation(): void {
+  function stopSceneAnimation(keepSceneText = false): void {
+    if (!keepSceneText) sceneTextClock.reset();
     sceneAnimationGenerationRef.current += 1;
     if (sceneAnimationTimeoutRef.current !== null) {
       window.clearTimeout(sceneAnimationTimeoutRef.current);
@@ -618,12 +623,15 @@ export function App() {
    * off the end (index >= length) is the auto-stop Falcon asked for:
    * "the animation will auto stop once the last scene was played" --
    * no wraparound back to the first scene. */
-  function playSceneAtIndex(index: number, generation: number): void {
+  function playSceneAtIndex(index: number, generation: number, firstHoldMs?: number): void {
     // Superseded by a stop or a newer play -- this chain is dead,
     // regardless of what its own index/timeout still thinks.
     if (generation !== sceneAnimationGenerationRef.current) return;
     if (index >= cameraScenes.length) {
-      stopSceneAnimation();
+      // Natural end: hold the last scene's text state briefly instead of
+      // snapping every text box back to its authoring view.
+      stopSceneAnimation(true);
+      sceneTextClock.finish();
       return;
     }
     const scene = cameraScenes[index];
@@ -632,26 +640,44 @@ export function App() {
       return;
     }
     setAnimatingSceneId(scene.id);
+    sceneTextClock.startScene(scene.id);
     jumpToSceneView(scene);
     const transitionMs = scene.transitionKind === 'smooth' ? CAMERA_SCENE_TRANSITION_DURATIONS_MS[scene.transitionSpeed] : 0;
     sceneAnimationTimeoutRef.current = window.setTimeout(() => {
       playSceneAtIndex(index + 1, generation);
-    }, transitionMs + scene.delayMs);
+    }, firstHoldMs ?? transitionMs + scene.delayMs);
   }
 
+  /** Starts the scenes at the scene (and the point inside it) that the
+   * overlay clock's `sec` falls in, so the running scenes, the playhead and
+   * the Timeline's scene blocks all share one position. Returns false when
+   * there is nothing left to play at/after `sec`. */
+  function startScenePlaybackAt(sec: number): boolean {
+    const timings = cameraSceneTimings(cameraScenes);
+    const hit = timings.findIndex((t) => t.endSec > sec + 1e-6);
+    if (hit < 0) return false;
+    // A canvas/scene selection sitting open while the camera auto-jumps
+    // around would leave PropertiesPanel showing stale properties.
+    setSelection(null);
+    setSelectedCameraSceneId(null);
+    stopSceneAnimation();
+    sceneAnimationGenerationRef.current += 1;
+    const remainingMs = Math.max(0, (timings[hit]!.endSec - Math.max(sec, timings[hit]!.startSec)) * 1000);
+    playSceneAtIndex(hit, sceneAnimationGenerationRef.current, remainingMs);
+    return true;
+  }
+
+  /** Ribbon's Animate Scenes button: plays the whole sequence from the top
+   * and drives the Timeline playhead with it (stop pauses both). */
   function handleToggleSceneAnimation(): void {
     if (animatingSceneId !== null) {
       stopSceneAnimation();
+      overlayClock.pause();
       return;
     }
     if (cameraScenes.length === 0) return;
-    // A canvas/scene selection sitting open while the camera auto-jumps
-    // around would leave PropertiesPanel showing stale properties for
-    // wherever the user last clicked -- clear both before playback.
-    setSelection(null);
-    setSelectedCameraSceneId(null);
-    sceneAnimationGenerationRef.current += 1;
-    playSceneAtIndex(0, sceneAnimationGenerationRef.current);
+    overlayClock.seekSec(0);
+    if (startScenePlaybackAt(0)) overlayClock.play();
   }
 
   /** Falcon, 2026-09-16 ("should Play also kick off Animate Scenes" --
@@ -698,10 +724,17 @@ export function App() {
     const willPlay = !overlayClock.isPlaying();
     overlayClock.toggle();
     if (willPlay) {
-      if (animatingSceneId === null && cameraScenes.length > 0) handleToggleSceneAnimation();
+      // Scenes join at the playhead's position (not always scene 1).
+      if (cameraScenes.length > 0) startScenePlaybackAt(overlayClock.getElapsedSec());
     } else if (animatingSceneId !== null) {
       stopSceneAnimation();
     }
+  }
+
+  /** After the user scrubs/types a time: if it's playing, re-align the
+   * running scenes to the new playhead position. */
+  function handleTimelineSeekEnd(): void {
+    if (overlayClock.isPlaying() && cameraScenes.length > 0) startScenePlaybackAt(overlayClock.getElapsedSec());
   }
   const [placementKind, setPlacementKind] = useState<NodeKind | null>(null);
   // Falcon, 2026-09-03: wants an 8-unit grid, on by default (was
@@ -804,6 +837,25 @@ export function App() {
   // state (not a class store) since nothing here is ever read from the
   // hot per-frame canvas loop — see cameraScenes.ts's own doc comment.
   const [cameraScenes, setCameraScenes] = useState<CameraScene[]>([]);
+
+  // End-of-timeline stop that doesn't depend on the Timeline panel being
+  // open/mounted: whenever the clock plays past the end of all timed
+  // content, park it exactly on the end and pause. (The panel keeps its own
+  // identical check for the visual playhead.)
+  const cameraScenesLatestRef = useRef(cameraScenes);
+  cameraScenesLatestRef.current = cameraScenes;
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (!overlayClock.isPlaying()) return;
+      const end = timelineContentEndSec(cameraScenesLatestRef.current, annotationLayer.getAll(), guideAudio.getEndSec());
+      if (end > 0 && overlayClock.getElapsedSec() >= end) {
+        overlayClock.seekSec(end);
+        overlayClock.pause();
+      }
+    }, 100);
+    return () => window.clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [overlayClock]);
   const [cursorWorldPosition, setCursorWorldPosition] = useState<Point | null>(null);
   const [isRunning, setIsRunning] = useState(true);
   const fluxCanvasRef = useRef<FluxCanvasHandle | null>(null);
@@ -3232,6 +3284,7 @@ export function App() {
             onDropAnnotation={handleDropAnnotation}
             customIconLibrary={customIconLibrary}
             overlayClock={overlayClock}
+            sceneTextClock={sceneTextClock}
             multiSelectArmed={multiSelectArmed}
             quickSelectFilter={quickSelectFilter}
             moveArmed={moveArmed}
@@ -3251,6 +3304,7 @@ export function App() {
           floorLayout={floorLayout}
           sketchLayer={sketchLayer}
           annotationLayer={annotationLayer}
+          cameraScenes={cameraScenes}
           customIconLibrary={customIconLibrary}
           overlayClock={overlayClock}
           objectRegistry={objectRegistry}
@@ -3283,6 +3337,7 @@ export function App() {
           height={timelinePanelHeight}
           onResizeHeight={setTimelinePanelHeight}
           onTogglePlay={handleToggleTimelinePlayback}
+          onSeekEnd={handleTimelineSeekEnd}
           guideAudio={guideAudio}
           onImportGuideAudio={handleImportGuideAudio}
           onRelinkGuideClip={handleRelinkGuideClip}

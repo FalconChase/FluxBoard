@@ -855,6 +855,7 @@ export const ANNOTATION_ICON_CATEGORIES: AnnotationIconCategory[] = [
   { id: 'machines', label: 'Machines (animated)', kinds: ['machineGear', 'machinePress', 'machineConveyor', 'machineFurnace', 'machineSmokestack', 'machineDrill', 'machineRobotArm', 'machineMixer', 'machineTank', 'machinePump', 'machineFan', 'machineCrane'] },
   { id: 'peopleWork', label: 'People at work (animated)', kinds: ['workerHammer', 'workerShovel', 'workerBarrow', 'workerDesk', 'workerCarrier'] },
   { id: 'outline', label: 'Outline style (animated)', kinds: ['checklist', 'characterLaptop', 'characterSupport'] },
+  { id: 'business', label: 'Business & money (animated)', kinds: ['bizCoinFlow', 'bizRegister', 'bizBarChart', 'bizStockLine', 'bizInvoicePaid', 'bizCardPayment', 'bizBankTransfer', 'bizPiggyBank', 'bizScale', 'bizCoinStack', 'bizVault', 'bizATM', 'bizBank', 'bizPercent'] },
   { id: 'markers', label: 'Markers & Video helpers', kinds: ['marker', 'warning', 'info', 'arrow', 'star', 'flag', 'check', 'cross', 'lightbulb'] },
 ];
 

@@ -27,6 +27,8 @@ import { normalizeMultiParts, collapseSelection, type Selection } from './select
 import { SketchLayer, getSketchReshapePoints, applySketchReshapePoints, type SketchAttachment, type SketchSegment } from './sketchLayer';
 import { AnnotationLayer, type Annotation, type AnnotationIconKind, isWithinAnnotationTimeframe } from './annotationLayer';
 import { OverlayClock } from './overlayClock';
+import { SceneTextClock } from './sceneTextClock';
+import { sceneTextAnimState } from './textAnimation';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_DEFAULT_FONT_FAMILY } from '../skin/annotationIcons';
 import { isAnimatedIcon, setIconAnimContext, resetIconAnimContext } from '../skin/animatedIcons';
@@ -205,6 +207,8 @@ interface FluxCanvasProps {
    * every render loop, same "stable service object" convention as
    * annotationLayer/sketchLayer above. */
   overlayClock: OverlayClock;
+  /** Scene-triggered text animation state (sceneTextClock.ts). */
+  sceneTextClock: SceneTextClock;
 
   /** FBP014 (2026-09-05): while armed, an empty-canvas drag draws a
    * marquee (rubber-band select) instead of panning, and clicking a
@@ -493,6 +497,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     onDropAnnotation,
     customIconLibrary,
     overlayClock,
+    sceneTextClock,
     multiSelectArmed,
     quickSelectFilter,
     moveArmed,
@@ -1726,6 +1731,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // floating icon+label markers, no simulation meaning -- drawn
       // on top of nodes/paths/sketches so they always read clearly. ---
       const overlayClockSec = overlayClock.getElapsedSec();
+      sceneTextClock.beginFrame();
       for (const annotation of annotationLayer.getAll()) {
         // Falcon, 2026-09-16 ("the text like overlays with
         // timeframe"): 'screen' anchors to a fixed 0..1 fraction of
@@ -1812,7 +1818,33 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           ctx!.textAlign = 'center';
           ctx!.textBaseline = 'middle';
           ctx!.fillStyle = hasLabel ? (annotation.color ?? ANNOTATION_DEFAULT_COLOR) : 'rgba(31, 36, 48, 0.4)';
-          ctx!.fillText(text, screen.x, screen.y);
+          // Scene-triggered animation (sceneTextClock.ts): alpha / slide /
+          // pop / typewriter on top of the normal draw. Plainly visible
+          // (state = no-op) unless Animate Scenes is playing.
+          const animSceneIds = annotation.sceneIds;
+          const anim =
+            animSceneIds && animSceneIds.length > 0
+              ? sceneTextAnimState(annotation, sceneTextClock.getRun(animSceneIds), sceneTextClock.now())
+              : null;
+          if (anim === null || (anim.alpha === 1 && anim.scale === 1 && anim.dyEm === 0 && anim.chars === 1)) {
+            ctx!.fillText(text, screen.x, screen.y);
+          } else if (anim.alpha > 0 && anim.scale > 0 && anim.chars > 0) {
+            const fontPx = (annotation.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE) * camera.zoom;
+            ctx!.save();
+            ctx!.globalAlpha *= anim.alpha;
+            ctx!.translate(screen.x, screen.y + anim.dyEm * fontPx);
+            ctx!.scale(anim.scale, anim.scale);
+            if (anim.chars < 1) {
+              // Reveal characters left-to-right while keeping the full
+              // string centred, so the text doesn't drift as it types.
+              const fullW = ctx!.measureText(text).width;
+              ctx!.textAlign = 'left';
+              ctx!.fillText(text.slice(0, Math.max(1, Math.floor(text.length * anim.chars + 1e-9))), -fullW / 2, 0);
+            } else {
+              ctx!.fillText(text, 0, 0);
+            }
+            ctx!.restore();
+          }
           if (isSelected) {
             const metrics = ctx!.measureText(text);
             const w = metrics.width + 14;

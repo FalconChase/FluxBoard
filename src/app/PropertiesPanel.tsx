@@ -18,6 +18,7 @@ import type { Sketch, SketchLayer } from './sketchLayer';
 import type { AnnotationLayer } from './annotationLayer';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
 import type { CameraScene } from './cameraScenes';
+import { TEXT_ANIM_KINDS, TEXT_ANIM_EXITS, TEXT_ANIM_DEFAULT_KIND, TEXT_ANIM_DEFAULT_DURATION_MS } from './textAnimation';
 import type { OverlayClock } from './overlayClock';
 import {
   ANNOTATION_ICON_LABEL,
@@ -42,6 +43,7 @@ interface PropertiesPanelProps {
   /** Canvas annotations (INSERT tab, 2026-09-09) — free-floating
    * icon+label markers, no simulation meaning. */
   annotationLayer: AnnotationLayer;
+  cameraScenes: CameraScene[];
   /** Edits an annotation's free-text label in place. */
   onUpdateAnnotationLabel: (id: string, label: string) => void;
   /** Custom icon library (2026-09-09) — only read here to show a
@@ -172,6 +174,7 @@ export function PropertiesPanel({
   floorLayout,
   sketchLayer,
   annotationLayer,
+  cameraScenes,
   onUpdateAnnotationLabel,
   customIconLibrary,
   overlayClock,
@@ -300,6 +303,7 @@ export function PropertiesPanel({
           <AnnotationProperties
             annotationId={selection.id}
             annotationLayer={annotationLayer}
+            cameraScenes={cameraScenes}
             customIconLibrary={customIconLibrary}
             overlayClock={overlayClock}
             onUpdateLabel={onUpdateAnnotationLabel}
@@ -3988,6 +3992,7 @@ function SketchSegmentProperties({
 function AnnotationProperties({
   annotationId,
   annotationLayer,
+  cameraScenes,
   customIconLibrary,
   overlayClock,
   onUpdateLabel,
@@ -3995,6 +4000,7 @@ function AnnotationProperties({
 }: {
   annotationId: string;
   annotationLayer: AnnotationLayer;
+  cameraScenes: CameraScene[];
   customIconLibrary: CustomIconLibrary;
   overlayClock: OverlayClock;
   onUpdateLabel: (id: string, label: string) => void;
@@ -4017,9 +4023,24 @@ function AnnotationProperties({
   const [bold, setBold] = useState(annotation?.bold ?? false);
   const [italic, setItalic] = useState(annotation?.italic ?? false);
   // Falcon, 2026-09-09 ("resize icon feature" / "toggle icon badge"):
+  const [sceneIds, setSceneIds] = useState<string[]>(annotation?.sceneIds ?? []);
+  const [animDurationText, setAnimDurationText] = useState(String(annotation?.animDurationMs ?? TEXT_ANIM_DEFAULT_DURATION_MS));
+  const [animDelayText, setAnimDelayText] = useState(String(annotation?.animDelayMs ?? 0));
   const [iconSize, setIconSize] = useState(annotation?.iconSize ?? 18);
   const [badge, setBadge] = useState(annotation?.badge ?? false);
   const [badgeColor, setBadgeColor] = useState(annotation?.badgeColor ?? '#ffffff');
+
+  // The Timeline's Text track edits delay/duration directly; pull those
+  // changes into the text buffers unless the user is mid-typing something
+  // that doesn't match (empty/partial input is left alone).
+  const liveDuration = annotation?.animDurationMs ?? TEXT_ANIM_DEFAULT_DURATION_MS;
+  const liveDelay = annotation?.animDelayMs ?? 0;
+  useEffect(() => {
+    setAnimDurationText((t) => (t.trim() !== '' && Number(t) === liveDuration ? t : String(liveDuration)));
+  }, [liveDuration]);
+  useEffect(() => {
+    setAnimDelayText((t) => (t.trim() !== '' && Number(t) === liveDelay ? t : String(liveDelay)));
+  }, [liveDelay]);
 
   if (!annotation) return <p style={{ fontSize: 12, color: theme.danger }}>Annotation no longer exists.</p>;
 
@@ -4353,6 +4374,106 @@ function AnnotationProperties({
           </div>
         </div>
       </div>
+
+      {isText && (
+        <>
+          <div style={sectionTitleStyle}>Scene animation</div>
+          <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4, marginBottom: 6 }}>
+            Tick the Camera Scenes this text belongs to. While Animate Scenes plays (and in the exported video) it
+            animates in when its scene starts. Leave all unticked for normal always-visible text.
+          </p>
+          {cameraScenes.length === 0 && (
+            <p style={{ fontSize: 11, color: theme.text3, marginBottom: 8 }}>No camera scenes yet -- add some in the MANAGE tab.</p>
+          )}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginBottom: 8 }}>
+            {cameraScenes.map((scene, i) => (
+              <label key={scene.id} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: theme.text1 }}>
+                <input
+                  type="checkbox"
+                  checked={sceneIds.includes(scene.id)}
+                  onChange={(e) => {
+                    const next = e.target.checked ? [...sceneIds, scene.id] : sceneIds.filter((id) => id !== scene.id);
+                    setSceneIds(next);
+                    annotationLayer.update(annotationId, { sceneIds: next.length > 0 ? next : undefined });
+                  }}
+                />
+                {i + 1}. {scene.name}
+              </label>
+            ))}
+          </div>
+          {sceneIds.length > 0 && (
+            <>
+              <label style={labelStyle}>Placement</label>
+              <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+                <button
+                  type="button"
+                  title="Fix this text to the bottom centre of the screen, like a video caption (stays put while the camera moves)"
+                  onClick={() => {
+                    setAnchorMode('screen');
+                    annotationLayer.update(annotationId, { anchorMode: 'screen', position: { x: 0.5, y: 0.88 } });
+                  }}
+                  style={{ ...smallButtonStyle, flex: 1 }}
+                >
+                  Make caption
+                </button>
+                <div style={{ flex: 1, fontSize: 11, color: theme.text3, alignSelf: 'center' }}>
+                  Now: {anchorMode === 'screen' ? 'screen caption' : 'pinned to canvas'}. Change under Anchor.
+                </div>
+              </div>
+              <label style={labelStyle}>Animation</label>
+              <select
+                value={annotation.animIn ?? TEXT_ANIM_DEFAULT_KIND}
+                style={{ ...inputStyle, marginBottom: 8 }}
+                onChange={(e) => annotationLayer.update(annotationId, { animIn: e.target.value as typeof TEXT_ANIM_KINDS[number]['id'] })}
+              >
+                {TEXT_ANIM_KINDS.map((k) => (
+                  <option key={k.id} value={k.id}>{k.label}</option>
+                ))}
+              </select>
+              <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+                <div style={{ flex: 1 }}>
+                  <label style={labelStyle}>Duration (ms)</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={animDurationText}
+                    style={inputStyle}
+                    onChange={(e) => {
+                      setAnimDurationText(e.target.value);
+                      const n = Number(e.target.value);
+                      if (e.target.value.trim() !== '' && Number.isFinite(n)) annotationLayer.update(annotationId, { animDurationMs: Math.max(0, n) });
+                    }}
+                  />
+                </div>
+                <div style={{ flex: 1 }}>
+                  <label style={labelStyle}>Delay (ms)</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={animDelayText}
+                    style={inputStyle}
+                    onChange={(e) => {
+                      setAnimDelayText(e.target.value);
+                      const n = Number(e.target.value);
+                      if (e.target.value.trim() !== '' && Number.isFinite(n)) annotationLayer.update(annotationId, { animDelayMs: Math.max(0, n) });
+                    }}
+                  />
+                </div>
+              </div>
+              <label style={labelStyle}>When its scene ends</label>
+              <select
+                value={annotation.animExit ?? 'stay'}
+                style={{ ...inputStyle, marginBottom: 10 }}
+                onChange={(e) => annotationLayer.update(annotationId, { animExit: e.target.value as typeof TEXT_ANIM_EXITS[number]['id'] })}
+              >
+                {TEXT_ANIM_EXITS.map((k) => (
+                  <option key={k.id} value={k.id}>{k.label}</option>
+                ))}
+              </select>
+            </>
+          )}
+        </>
+      )}
 
       <div style={sectionTitleStyle}>Danger zone</div>
       <button

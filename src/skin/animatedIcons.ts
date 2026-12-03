@@ -522,11 +522,20 @@ const crane: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
 // working clip moves.
 // ---------------------------------------------------------------------
 
+/** Teal accent used by the outline-style characters. */
+const OUTLINE_ACCENT = '#14b8a6';
+
+/** Switches to the teal accent stroke (caller wraps in save/restore). */
+function accentStroke(ctx: CanvasRenderingContext2D, u: number, w = 0.1): void {
+  ctx.strokeStyle = OUTLINE_ACCENT;
+  ctx.lineWidth = Math.max(1, u * w);
+}
+
 /** Round-capped stroke settings shared by every figure. */
 function personStyle(ctx: CanvasRenderingContext2D, u: number): void {
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  ctx.lineWidth = Math.max(1, u * 0.13);
+  ctx.lineWidth = Math.max(1, u * 0.1);
 }
 
 /** Strokes a jointed limb from (x, y) through [angle, length] segments
@@ -549,22 +558,24 @@ function limb(
 }
 
 function personHead(ctx: CanvasRenderingContext2D, x: number, y: number, u: number, hat: boolean): void {
+  // Outline head with a small eye so it reads as facing right.
   ctx.beginPath();
-  ctx.arc(x, y, u * 0.17, 0, Math.PI * 2);
+  if (hat) ctx.arc(x, y, u * 0.17, -0.1, Math.PI + 0.1);
+  else ctx.arc(x, y, u * 0.17, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(x + u * 0.07, y + u * 0.03, u * 0.022, 0, Math.PI * 2);
   ctx.fill();
   if (!hat) return;
-  ctx.beginPath();
-  ctx.arc(x, y - u * 0.02, u * 0.22, Math.PI, 0);
-  ctx.closePath();
-  ctx.fill();
-  ctx.fillRect(x - u * 0.3, y - u * 0.04, u * 0.6, u * 0.06);
+  // Hard hat: teal dome, brim and centre ridge.
   ctx.save();
-  ctx.strokeStyle = '#ffffff';
-  ctx.globalAlpha = 0.85;
-  ctx.lineWidth = Math.max(1, u * 0.035);
+  accentStroke(ctx, u, 0.1);
   ctx.beginPath();
-  ctx.moveTo(x - u * 0.3, y + u * 0.03);
-  ctx.lineTo(x + u * 0.3, y + u * 0.03);
+  ctx.arc(x, y - u * 0.04, u * 0.2, Math.PI, 0);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(x - u * 0.29, y - u * 0.04);
+  ctx.lineTo(x + u * 0.29, y - u * 0.04);
   ctx.stroke();
   ctx.restore();
 }
@@ -591,7 +602,7 @@ function groundTicks(ctx: CanvasRenderingContext2D, cx: number, cy: number, u: n
     const x = cx - u * 0.95 + ((((k / 4 - shift) % 1) + 1) % 1) * span;
     ctx.fillRect(x, cy + u * 0.93, u * 0.14, u * 0.05);
   }
-  ctx.fillRect(cx - u * 0.95, cy + u * 0.9, span, u * 0.03);
+  ctx.fillRect(cx - u * 0.95, cy + u * 0.9, span, u * 0.04);
   ctx.restore();
 }
 
@@ -608,7 +619,8 @@ const workerHammer: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
   ctx.translate(shudder(anim, u * 0.03), 0);
   personStyle(ctx, u);
   // Post being hit.
-  ctx.fillRect(cx + u * 0.49, cy - u * 0.02, u * 0.18, u * 0.92);
+  roundRectPath(ctx, cx + u * 0.49, cy - u * 0.02, u * 0.18, u * 0.92, u * 0.03);
+  ctx.stroke();
   // Body.
   const sh = limb(ctx, x0, hipY, [[Math.PI - lean, u * 0.6]]);
   limb(ctx, x0, hipY, [
@@ -634,6 +646,7 @@ const workerHammer: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
   ctx.lineTo(hx, hy);
   ctx.stroke();
   ctx.save();
+  ctx.strokeStyle = OUTLINE_ACCENT;
   ctx.lineWidth = u * 0.17;
   ctx.beginPath();
   ctx.moveTo(hx - Math.cos(a2) * u * 0.13, hy + Math.sin(a2) * u * 0.13);
@@ -645,7 +658,7 @@ const workerHammer: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
   // Impact sparks.
   if (work && r < 0.12) {
     ctx.save();
-    ctx.lineWidth = Math.max(1, u * 0.05);
+    accentStroke(ctx, u, 0.05);
     for (const a of [-0.9, -0.3, 0.3]) {
       ctx.beginPath();
       ctx.moveTo(cx + u * 0.58, cy - u * 0.04);
@@ -702,16 +715,20 @@ const workerShovel: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
   ctx.lineTo(tx - dy * u * 0.11, ty + dx * u * 0.11);
   ctx.lineTo(tx + dx * u * 0.26, ty + dy * u * 0.26);
   ctx.closePath();
-  ctx.fill();
+  ctx.save();
+  accentStroke(ctx, u, 0.09);
+  ctx.stroke();
+  ctx.restore();
   // Flying dirt while the shovel swings up.
   if (work && w > 0.45) {
     for (let i = 0; i < 3; i++) {
       const p = (((anim.phaseMs * 0.0012 + i / 3) % 1) + 1) % 1;
       ctx.save();
       ctx.globalAlpha = 1 - p;
+      accentStroke(ctx, u, 0.05);
       ctx.beginPath();
       ctx.arc(tx + p * u * 0.35, ty - Math.sin(p * Math.PI) * u * 0.3 + p * u * 0.1, u * 0.05, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.stroke();
       ctx.restore();
     }
   }
@@ -747,23 +764,26 @@ const workerBarrow: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
   ctx.lineTo(cx + u * 0.3, cy + u * 0.18);
   ctx.stroke();
   ctx.save();
-  ctx.globalAlpha = 0.75;
+  accentStroke(ctx, u, 0.1);
   ctx.beginPath();
   ctx.moveTo(cx + u * 0.05, cy + u * 0.12);
   ctx.lineTo(cx + u * 0.85, cy + u * 0.02);
   ctx.lineTo(cx + u * 0.7, cy + u * 0.5);
   ctx.lineTo(cx + u * 0.2, cy + u * 0.5);
   ctx.closePath();
-  ctx.fill();
+  ctx.stroke();
   ctx.restore();
   for (const [lx, ly, lr] of [
     [0.3, 0.0, 0.14],
     [0.5, -0.08, 0.17],
     [0.7, -0.02, 0.12],
   ] as const) {
+    ctx.save();
+    ctx.lineWidth = Math.max(1, u * 0.06);
     ctx.beginPath();
     ctx.arc(cx + u * lx, cy + u * ly + bob, u * lr, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
   }
   const wx = cx + u * 0.8;
   const wy = cy + u * 0.72;
@@ -772,7 +792,7 @@ const workerBarrow: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
   ctx.lineTo(wx, wy);
   ctx.stroke();
   ctx.save();
-  ctx.lineWidth = Math.max(1, u * 0.07);
+  accentStroke(ctx, u, 0.07);
   ctx.beginPath();
   ctx.arc(wx, wy, u * 0.2, 0, Math.PI * 2);
   ctx.stroke();
@@ -797,22 +817,32 @@ const workerDesk: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
   // Chair.
   ctx.save();
   ctx.globalAlpha = 0.55;
-  ctx.fillRect(x0 - u * 0.3, hipY + u * 0.08, u * 0.42, u * 0.07);
-  ctx.fillRect(x0 - u * 0.3, cy - u * 0.2, u * 0.07, hipY + u * 0.15 - (cy - u * 0.2));
-  ctx.fillRect(x0 - u * 0.12, hipY + u * 0.15, u * 0.07, u * 0.45);
-  ctx.fillRect(x0 - u * 0.35, cy + u * 0.9, u * 0.5, u * 0.06);
+  ctx.lineWidth = Math.max(1, u * 0.07);
+  ctx.beginPath();
+  ctx.moveTo(x0 - u * 0.3, cy - u * 0.2);
+  ctx.lineTo(x0 - u * 0.3, hipY + u * 0.12);
+  ctx.lineTo(x0 + u * 0.12, hipY + u * 0.12);
+  ctx.moveTo(x0 - u * 0.05, hipY + u * 0.12);
+  ctx.lineTo(x0 - u * 0.05, cy + u * 0.88);
+  ctx.moveTo(x0 - u * 0.3, cy + u * 0.92);
+  ctx.lineTo(x0 + u * 0.2, cy + u * 0.92);
+  ctx.stroke();
   ctx.restore();
   // Desk and laptop.
-  ctx.fillRect(cx - u * 0.05, cy + u * 0.2, u * 1.0, u * 0.1);
-  ctx.fillRect(cx + u * 0.8, cy + u * 0.3, u * 0.1, u * 0.62);
-  ctx.fillRect(cx + u * 0.3, cy + u * 0.14, u * 0.4, u * 0.06);
   ctx.beginPath();
-  ctx.moveTo(cx + u * 0.6, cy + u * 0.14);
-  ctx.lineTo(cx + u * 0.72, cy - u * 0.34);
-  ctx.lineTo(cx + u * 0.8, cy - u * 0.32);
-  ctx.lineTo(cx + u * 0.68, cy + u * 0.14);
-  ctx.closePath();
-  ctx.fill();
+  ctx.moveTo(cx - u * 0.05, cy + u * 0.25);
+  ctx.lineTo(cx + u * 0.95, cy + u * 0.25);
+  ctx.moveTo(cx + u * 0.85, cy + u * 0.25);
+  ctx.lineTo(cx + u * 0.85, cy + u * 0.92);
+  ctx.stroke();
+  ctx.save();
+  accentStroke(ctx, u, 0.09);
+  ctx.beginPath();
+  ctx.moveTo(cx + u * 0.3, cy + u * 0.17);
+  ctx.lineTo(cx + u * 0.68, cy + u * 0.17);
+  ctx.lineTo(cx + u * 0.76, cy - u * 0.33);
+  ctx.stroke();
+  ctx.restore();
   // Seated body.
   limb(ctx, x0, hipY, [
     [Math.PI / 2, u * 0.38],
@@ -859,12 +889,9 @@ const workerCarrier: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
     [1.5, u * 0.25],
   ]);
   ctx.save();
-  ctx.globalAlpha = 0.7;
-  ctx.fillRect(cx + u * 0.1, cy - u * 0.35, u * 0.5, u * 0.4);
-  ctx.restore();
-  ctx.save();
-  ctx.strokeStyle = '#ffffff';
-  ctx.globalAlpha = 0.6;
+  accentStroke(ctx, u, 0.1);
+  roundRectPath(ctx, cx + u * 0.1, cy - u * 0.35, u * 0.5, u * 0.4, u * 0.04);
+  ctx.stroke();
   ctx.lineWidth = Math.max(1, u * 0.05);
   ctx.beginPath();
   ctx.moveTo(cx + u * 0.35, cy - u * 0.35);
@@ -961,9 +988,6 @@ const checklist: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
   }
   ctx.restore();
 };
-
-/** Teal accent used by the outline-style characters. */
-const OUTLINE_ACCENT = '#14b8a6';
 
 /** Laptop worker -- an outline figure typing at a laptop with a mug of
  * coffee beside them; the person bobs, the lid tilts, steam drifts up. */
@@ -1123,6 +1147,652 @@ const supportAgent: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
   ctx.restore();
 };
 
+// ---------------------------------------------------------------------
+// Business & money (Falcon, 2026-11-15: "business or transaction
+// animations"). Same outline style as the characters above: slate line
+// art with the teal accent on whatever moves or carries the value.
+// All motion is driven by phaseMs, so idle holds the pose.
+// ---------------------------------------------------------------------
+
+/** 0..1 position within a repeating cycle of `period` ms. */
+const cyc = (ph: number, period: number): number => (((ph % period) + period) % period) / period;
+
+function bizStyle(ctx: CanvasRenderingContext2D, u: number): void {
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = Math.max(1, u * 0.1);
+}
+
+/** An accent coin: ring plus a short centre mark. */
+function accentCoin(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, u: number): void {
+  ctx.save();
+  accentStroke(ctx, u, 0.08);
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.lineWidth = Math.max(1, u * 0.05);
+  ctx.beginPath();
+  ctx.moveTo(x, y - r * 0.45);
+  ctx.lineTo(x, y + r * 0.45);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** L-shaped chart axes. */
+function chartAxes(ctx: CanvasRenderingContext2D, u: number): void {
+  ctx.beginPath();
+  ctx.moveTo(-u * 0.85, -u * 0.8);
+  ctx.lineTo(-u * 0.85, u * 0.75);
+  ctx.lineTo(u * 0.9, u * 0.75);
+  ctx.stroke();
+}
+
+/** Coins hop from one box to another. */
+const coinFlow: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
+  const u = size * 0.5;
+  ctx.save();
+  ctx.translate(cx + shudder(anim, u * 0.03), cy + u * 0.1);
+  bizStyle(ctx, u);
+  for (const sx of [-1, 1]) {
+    roundRectPath(ctx, sx < 0 ? -u * 0.98 : u * 0.48, -u * 0.3, u * 0.5, u * 0.6, u * 0.08);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(sx * u * 0.58, -u * 0.08);
+    ctx.lineTo(sx * u * 0.88, -u * 0.08);
+    ctx.moveTo(sx * u * 0.58, u * 0.1);
+    ctx.lineTo(sx * u * 0.78, u * 0.1);
+    ctx.stroke();
+  }
+  for (let i = 0; i < 3; i++) {
+    const p = cyc(anim.phaseMs + i * 800, 2400);
+    const x = -u * 0.4 + p * u * 0.8;
+    const y = -Math.sin(p * Math.PI) * u * 0.6;
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, Math.sin(p * Math.PI) * 2.5);
+    accentCoin(ctx, x, y, u * 0.14, u);
+    ctx.restore();
+  }
+  ctx.restore();
+};
+
+/** Cash register: the total flickers, the drawer slides out and a receipt prints. */
+const cashRegister: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
+  const u = size * 0.5;
+  const t = cyc(anim.phaseMs, 2800);
+  const open = easeOut(clamp01((t - 0.15) / 0.12)) * (1 - clamp01((t - 0.62) / 0.15));
+  ctx.save();
+  ctx.translate(cx + shudder(anim, u * 0.03), cy);
+  bizStyle(ctx, u);
+  // Display and body.
+  roundRectPath(ctx, -u * 0.42, -u * 0.72, u * 0.84, u * 0.42, u * 0.06);
+  ctx.stroke();
+  roundRectPath(ctx, -u * 0.8, -u * 0.22, u * 1.6, u * 0.62, u * 0.08);
+  ctx.stroke();
+  // Display digits tick up.
+  ctx.save();
+  accentStroke(ctx, u, 0.07);
+  const digits = 2 + Math.floor(t * 8) % 3;
+  ctx.beginPath();
+  for (let i = 0; i < digits; i++) {
+    ctx.moveTo(u * 0.3 - i * u * 0.16, -u * 0.5);
+    ctx.lineTo(u * 0.3 - i * u * 0.16 + u * 0.08, -u * 0.5);
+  }
+  ctx.stroke();
+  ctx.restore();
+  // Keys.
+  ctx.save();
+  ctx.lineWidth = Math.max(1, u * 0.07);
+  for (let i = 0; i < 4; i++) {
+    ctx.beginPath();
+    ctx.arc(-u * 0.56 + i * u * 0.2, u * 0.05, u * 0.045, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+  // Drawer slides out with a coin inside.
+  const dy = open * u * 0.22;
+  roundRectPath(ctx, -u * 0.64, u * 0.4 + dy * 0.4, u * 1.28, u * 0.16 + dy, u * 0.04);
+  ctx.stroke();
+  if (open > 0.3) accentCoin(ctx, -u * 0.2, u * 0.5 + dy * 0.7, u * 0.1, u);
+  // Receipt grows from the top right.
+  const rl = clamp01((t - 0.3) / 0.35) * u * 0.55;
+  ctx.save();
+  accentStroke(ctx, u, 0.08);
+  ctx.beginPath();
+  ctx.moveTo(u * 0.55, -u * 0.22);
+  ctx.lineTo(u * 0.55, -u * 0.22 - rl);
+  ctx.stroke();
+  ctx.restore();
+  ctx.restore();
+};
+
+/** Bars rise one after another and a trend line draws across them. */
+const barChart: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
+  const u = size * 0.5;
+  const t = cyc(anim.phaseMs, 3600);
+  const fade = 1 - clamp01((t - 0.9) / 0.1);
+  const hs = [0.4, 0.75, 0.6, 1.15];
+  ctx.save();
+  ctx.translate(cx + shudder(anim, u * 0.03), cy);
+  bizStyle(ctx, u);
+  chartAxes(ctx, u);
+  const pts: [number, number][] = [];
+  for (let i = 0; i < 4; i++) {
+    const g = easeOut(clamp01((t - 0.05 - i * 0.12) / 0.25)) * fade;
+    const x = -u * 0.65 + i * u * 0.38;
+    const w = u * 0.26;
+    const h = hs[i]! * u * g;
+    const hf = hs[i]! * u;
+    pts.push([x + w / 2, u * 0.75 - hf - u * 0.12]);
+    if (h < u * 0.06) continue;
+    ctx.save();
+    if (i === 3) accentStroke(ctx, u, 0.1);
+    roundRectPath(ctx, x, u * 0.75 - h, w, h, u * 0.04);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.save();
+  accentStroke(ctx, u, 0.07);
+  ctx.globalAlpha = fade;
+  strokePartial(ctx, pts, clamp01((t - 0.5) / 0.3));
+  ctx.restore();
+  ctx.restore();
+};
+
+/** A price line that keeps drawing and scrolling, like a live ticker. */
+const stockLine: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
+  const u = size * 0.5;
+  const N = 16;
+  const offs = anim.phaseMs * 0.0025;
+  const frac = offs % 1;
+  const k0 = Math.floor(offs);
+  const f = (k: number): number => Math.sin(k * 1.3) * 0.22 + Math.sin(k * 0.45 + 1) * 0.28;
+  ctx.save();
+  ctx.translate(cx + shudder(anim, u * 0.03), cy);
+  bizStyle(ctx, u);
+  chartAxes(ctx, u);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(-u * 0.8, -u * 0.85, u * 1.75, u * 1.6);
+  ctx.clip();
+  accentStroke(ctx, u, 0.09);
+  ctx.beginPath();
+  let lx = 0;
+  let ly = 0;
+  for (let i = 0; i < N; i++) {
+    const x = -u * 0.8 + ((i - frac) / (N - 2)) * u * 1.6;
+    const y = u * 0.05 - f(k0 + i) * u * 1.2;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+    if (x <= u * 0.8) {
+      lx = x;
+      ly = y;
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
+  ctx.save();
+  accentStroke(ctx, u, 0.06);
+  ctx.beginPath();
+  ctx.arc(lx, ly, u * 0.09 * (1 + 0.25 * Math.sin(anim.phaseMs * 0.01)), 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+  ctx.restore();
+};
+
+/** An invoice slides in, its lines write themselves and a PAID stamp lands. */
+const invoicePaid: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
+  const u = size * 0.5;
+  const t = cyc(anim.phaseMs, 3600);
+  const inT = easeOut(clamp01(t / 0.18));
+  const out = 1 - clamp01((t - 0.9) / 0.1);
+  ctx.save();
+  ctx.translate(cx + shudder(anim, u * 0.03) - (1 - inT) * u * 0.8, cy);
+  ctx.globalAlpha = clamp01(t / 0.12) * out;
+  bizStyle(ctx, u);
+  ctx.beginPath();
+  ctx.moveTo(-u * 0.5, -u * 0.85);
+  ctx.lineTo(u * 0.2, -u * 0.85);
+  ctx.lineTo(u * 0.5, -u * 0.55);
+  ctx.lineTo(u * 0.5, u * 0.85);
+  ctx.lineTo(-u * 0.5, u * 0.85);
+  ctx.closePath();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(u * 0.2, -u * 0.85);
+  ctx.lineTo(u * 0.2, -u * 0.55);
+  ctx.lineTo(u * 0.5, -u * 0.55);
+  ctx.stroke();
+  const rows = [-0.3, -0.1, 0.1];
+  rows.forEach((y, i) => {
+    const w = i === 2 ? 0.45 : 0.7;
+    strokePartial(ctx, [[-u * 0.35, u * y], [-u * 0.35 + w * u, u * y]], (t - 0.2 - i * 0.08) / 0.12);
+  });
+  // PAID stamp drops in with a check mark.
+  const s = clamp01((t - 0.5) / 0.1);
+  if (s > 0) {
+    ctx.save();
+    ctx.globalAlpha *= s;
+    ctx.translate(u * 0.05, u * 0.5);
+    ctx.rotate(-0.22);
+    const sc = 1 + (1 - easeOut(s)) * 0.7;
+    ctx.scale(sc, sc);
+    accentStroke(ctx, u, 0.09);
+    roundRectPath(ctx, -u * 0.42, -u * 0.2, u * 0.84, u * 0.4, u * 0.06);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-u * 0.16, 0);
+    ctx.lineTo(-u * 0.04, u * 0.1);
+    ctx.lineTo(u * 0.18, -u * 0.1);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+};
+
+/** A card taps a payment terminal; the screen confirms and a signal pulses. */
+const cardPayment: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
+  const u = size * 0.5;
+  const t = cyc(anim.phaseMs, 2400);
+  const s = 0.5 - 0.5 * Math.cos(t * Math.PI * 2);
+  ctx.save();
+  ctx.translate(cx + shudder(anim, u * 0.03), cy);
+  bizStyle(ctx, u);
+  // Terminal.
+  roundRectPath(ctx, u * 0.15, -u * 0.2, u * 0.8, u * 1.05, u * 0.08);
+  ctx.stroke();
+  roundRectPath(ctx, u * 0.27, -u * 0.08, u * 0.56, u * 0.32, u * 0.04);
+  ctx.stroke();
+  ctx.save();
+  ctx.lineWidth = Math.max(1, u * 0.07);
+  for (let r = 0; r < 2; r++) {
+    for (let c = 0; c < 3; c++) {
+      ctx.beginPath();
+      ctx.arc(u * 0.33 + c * u * 0.18, u * 0.42 + r * u * 0.22, u * 0.035, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+  // Confirmation tick on the screen.
+  if (s > 0.85) {
+    ctx.save();
+    accentStroke(ctx, u, 0.07);
+    ctx.beginPath();
+    ctx.moveTo(u * 0.45, u * 0.08);
+    ctx.lineTo(u * 0.54, u * 0.17);
+    ctx.lineTo(u * 0.68, -u * 0.02);
+    ctx.stroke();
+    ctx.restore();
+  }
+  // Card approaches the terminal.
+  ctx.save();
+  ctx.translate(-u * 0.45 + s * u * 0.42, -u * 0.5 + s * u * 0.25);
+  ctx.rotate(-0.15);
+  accentStroke(ctx, u, 0.09);
+  roundRectPath(ctx, -u * 0.4, -u * 0.26, u * 0.8, u * 0.52, u * 0.07);
+  ctx.stroke();
+  ctx.lineWidth = Math.max(1, u * 0.06);
+  ctx.beginPath();
+  ctx.moveTo(-u * 0.4, -u * 0.08);
+  ctx.lineTo(u * 0.4, -u * 0.08);
+  ctx.stroke();
+  ctx.restore();
+  // Signal rings.
+  if (s > 0.7) {
+    ctx.save();
+    accentStroke(ctx, u, 0.05);
+    for (let k = 0; k < 2; k++) {
+      ctx.globalAlpha = Math.max(0, 1 - k * 0.45) * clamp01((s - 0.7) / 0.3);
+      ctx.beginPath();
+      ctx.arc(u * 0.15, -u * 0.2, u * (0.2 + k * 0.14), -Math.PI * 0.95, -Math.PI * 0.55);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  ctx.restore();
+};
+
+/** Money moves from one bank to another. */
+const bankTransfer: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
+  const u = size * 0.5;
+  const p = cyc(anim.phaseMs, 1800);
+  ctx.save();
+  ctx.translate(cx + shudder(anim, u * 0.03), cy);
+  bizStyle(ctx, u);
+  for (const bx of [-0.66, 0.66]) {
+    ctx.beginPath();
+    ctx.moveTo(bx * u - u * 0.32, -u * 0.12);
+    ctx.lineTo(bx * u, -u * 0.55);
+    ctx.lineTo(bx * u + u * 0.32, -u * 0.12);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.beginPath();
+    for (const dx of [-0.18, 0, 0.18]) {
+      ctx.moveTo(bx * u + dx * u, u * 0.0);
+      ctx.lineTo(bx * u + dx * u, u * 0.5);
+    }
+    ctx.moveTo(bx * u - u * 0.36, u * 0.62);
+    ctx.lineTo(bx * u + u * 0.36, u * 0.62);
+    ctx.stroke();
+  }
+  ctx.save();
+  accentStroke(ctx, u, 0.07);
+  ctx.beginPath();
+  ctx.moveTo(-u * 0.22, u * 0.36);
+  ctx.lineTo(u * 0.22, u * 0.36);
+  ctx.moveTo(u * 0.1, u * 0.28);
+  ctx.lineTo(u * 0.22, u * 0.36);
+  ctx.lineTo(u * 0.1, u * 0.44);
+  ctx.stroke();
+  ctx.restore();
+  ctx.save();
+  ctx.globalAlpha = Math.min(1, Math.sin(p * Math.PI) * 3);
+  accentCoin(ctx, -u * 0.2 + p * u * 0.4, u * 0.05, u * 0.12, u);
+  ctx.restore();
+  ctx.restore();
+};
+
+/** Piggy bank: a coin drops in the slot and the pig bounces. */
+const piggyBank: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
+  const u = size * 0.5;
+  const t = cyc(anim.phaseMs, 2200);
+  const drop = clamp01(t / 0.45);
+  const sq = t > 0.45 && t < 0.7 ? Math.sin(((t - 0.45) / 0.25) * Math.PI) * 0.06 : 0;
+  ctx.save();
+  ctx.translate(cx + shudder(anim, u * 0.03), cy + u * 0.05);
+  bizStyle(ctx, u);
+  ctx.save();
+  ctx.translate(0, u * 0.6);
+  ctx.scale(1 + sq, 1 - sq);
+  ctx.translate(0, -u * 0.6);
+  ctx.beginPath();
+  ctx.ellipse(0, u * 0.15, u * 0.62, u * 0.45, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.ellipse(u * 0.66, u * 0.2, u * 0.14, u * 0.12, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(u * 0.3, -u * 0.22);
+  ctx.lineTo(u * 0.4, -u * 0.5);
+  ctx.lineTo(u * 0.52, -u * 0.14);
+  ctx.moveTo(-u * 0.3, u * 0.55);
+  ctx.lineTo(-u * 0.3, u * 0.8);
+  ctx.moveTo(u * 0.3, u * 0.55);
+  ctx.lineTo(u * 0.3, u * 0.8);
+  ctx.moveTo(-u * 0.62, u * 0.1);
+  ctx.quadraticCurveTo(-u * 0.82, u * 0.14, -u * 0.8, -u * 0.1);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(u * 0.4, u * 0.0, u * 0.03, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.save();
+  accentStroke(ctx, u, 0.09);
+  ctx.beginPath();
+  ctx.moveTo(-u * 0.2, -u * 0.3);
+  ctx.lineTo(u * 0.16, -u * 0.3);
+  ctx.stroke();
+  ctx.restore();
+  ctx.restore();
+  if (drop < 1) {
+    ctx.save();
+    ctx.globalAlpha = 1 - clamp01((drop - 0.8) / 0.2);
+    accentCoin(ctx, -u * 0.02, -u * 0.85 + drop * drop * u * 0.55, u * 0.14, u);
+    ctx.restore();
+  }
+  ctx.restore();
+};
+
+/** Balance scale that tips back and forth with coins on the heavy side. */
+const balanceScale: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
+  const u = size * 0.5;
+  const a = Math.sin(anim.phaseMs * 0.003) * 0.22;
+  const px = 0;
+  const py = -u * 0.5;
+  ctx.save();
+  ctx.translate(cx + shudder(anim, u * 0.03), cy);
+  bizStyle(ctx, u);
+  ctx.beginPath();
+  ctx.moveTo(px, py);
+  ctx.lineTo(px, u * 0.75);
+  ctx.moveTo(-u * 0.35, u * 0.8);
+  ctx.lineTo(u * 0.35, u * 0.8);
+  ctx.stroke();
+  const ex = Math.cos(a) * u * 0.8;
+  const ey = Math.sin(a) * u * 0.8;
+  ctx.beginPath();
+  ctx.moveTo(px - ex, py - ey);
+  ctx.lineTo(px + ex, py + ey);
+  ctx.stroke();
+  for (const side of [-1, 1]) {
+    const x = px + side * ex;
+    const y = py + side * ey;
+    ctx.save();
+    ctx.lineWidth = Math.max(1, u * 0.05);
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x - u * 0.28, y + u * 0.5);
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + u * 0.28, y + u * 0.5);
+    ctx.stroke();
+    ctx.restore();
+    ctx.beginPath();
+    ctx.moveTo(x - u * 0.3, y + u * 0.5);
+    ctx.quadraticCurveTo(x, y + u * 0.8, x + u * 0.3, y + u * 0.5);
+    ctx.stroke();
+    const heavy = side * a > 0;
+    const n = heavy ? 3 : 1;
+    for (let i = 0; i < n; i++) {
+      accentCoin(ctx, x + (i - (n - 1) / 2) * u * 0.18, y + u * 0.4, u * 0.08, u);
+    }
+  }
+  ctx.restore();
+};
+
+/** A stack of coins grows one coin at a time, then clears and restarts. */
+const coinStack: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
+  const u = size * 0.5;
+  const t = cyc(anim.phaseMs, 3000);
+  const step = Math.min(5, t * 6);
+  const n = Math.floor(step);
+  const frac = step - n;
+  const h = u * 0.17;
+  const base = u * 0.7;
+  ctx.save();
+  ctx.translate(cx + shudder(anim, u * 0.03), cy);
+  bizStyle(ctx, u);
+  ctx.globalAlpha = 1 - clamp01((t - 0.93) / 0.07);
+  for (let i = 0; i < n; i++) {
+    ctx.save();
+    if (i === n - 1 && step >= 5) accentStroke(ctx, u, 0.1);
+    roundRectPath(ctx, -u * 0.42, base - (i + 1) * h, u * 0.84, h, h / 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+  if (step < 5) {
+    const target = base - (n + 1) * h;
+    const y = -u * 0.8 + (target + u * 0.8) * frac * frac;
+    ctx.save();
+    accentStroke(ctx, u, 0.1);
+    roundRectPath(ctx, -u * 0.42, y, u * 0.84, h, h / 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+};
+
+/** Vault / safe: the dial turns in clicks and the bolts slide. */
+const vault: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
+  const u = size * 0.5;
+  const t = cyc(anim.phaseMs, 3000);
+  const step = Math.floor(t * 4);
+  const ang = (step + easeOut(clamp01((t * 4) % 1 * 2))) * (Math.PI / 2) * 0.6;
+  ctx.save();
+  ctx.translate(cx + shudder(anim, u * 0.03), cy);
+  bizStyle(ctx, u);
+  roundRectPath(ctx, -u * 0.8, -u * 0.75, u * 1.6, u * 1.45, u * 0.1);
+  ctx.stroke();
+  roundRectPath(ctx, -u * 0.6, -u * 0.55, u * 1.2, u * 1.05, u * 0.06);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(-u * 0.55, u * 0.7);
+  ctx.lineTo(-u * 0.55, u * 0.88);
+  ctx.moveTo(u * 0.55, u * 0.7);
+  ctx.lineTo(u * 0.55, u * 0.88);
+  ctx.stroke();
+  // Bolts on the right of the door.
+  ctx.save();
+  ctx.lineWidth = Math.max(1, u * 0.07);
+  const slide = Math.sin(t * Math.PI * 2) > 0.6 ? -u * 0.06 : 0;
+  ctx.beginPath();
+  ctx.moveTo(u * 0.6 + slide, -u * 0.3);
+  ctx.lineTo(u * 0.78, -u * 0.3);
+  ctx.moveTo(u * 0.6 + slide, u * 0.3);
+  ctx.lineTo(u * 0.78, u * 0.3);
+  ctx.stroke();
+  ctx.restore();
+  // Dial with spokes.
+  ctx.save();
+  accentStroke(ctx, u, 0.09);
+  ctx.beginPath();
+  ctx.arc(0, 0, u * 0.3, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.rotate(ang);
+  ctx.lineWidth = Math.max(1, u * 0.07);
+  ctx.beginPath();
+  for (let k = 0; k < 3; k++) {
+    const a = (k * Math.PI * 2) / 3;
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(a) * u * 0.3, Math.sin(a) * u * 0.3);
+  }
+  ctx.stroke();
+  ctx.restore();
+  ctx.restore();
+};
+
+/** ATM: cash slides out of the slot. */
+const atmMachine: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
+  const u = size * 0.5;
+  const t = cyc(anim.phaseMs, 2600);
+  ctx.save();
+  ctx.translate(cx + shudder(anim, u * 0.03), cy);
+  bizStyle(ctx, u);
+  roundRectPath(ctx, -u * 0.6, -u * 0.9, u * 1.2, u * 1.35, u * 0.1);
+  ctx.stroke();
+  roundRectPath(ctx, -u * 0.42, -u * 0.72, u * 0.84, u * 0.42, u * 0.05);
+  ctx.stroke();
+  // Screen cursor blinks.
+  ctx.save();
+  accentStroke(ctx, u, 0.07);
+  if (t < 0.7) {
+    ctx.beginPath();
+    ctx.moveTo(-u * 0.28, -u * 0.5);
+    ctx.lineTo(-u * 0.28 + Math.min(0.5, t * 0.8) * u, -u * 0.5);
+    ctx.stroke();
+  }
+  ctx.restore();
+  ctx.save();
+  ctx.lineWidth = Math.max(1, u * 0.07);
+  for (let r = 0; r < 2; r++) {
+    for (let c = 0; c < 3; c++) {
+      ctx.beginPath();
+      ctx.arc(-u * 0.22 + c * u * 0.22, -u * 0.12 + r * u * 0.2, u * 0.035, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+  // Cash slot and the note sliding out.
+  ctx.beginPath();
+  ctx.moveTo(-u * 0.36, u * 0.3);
+  ctx.lineTo(u * 0.36, u * 0.3);
+  ctx.stroke();
+  const out = easeOut(clamp01((t - 0.45) / 0.3)) * (1 - clamp01((t - 0.88) / 0.12));
+  if (out > 0.02) {
+    ctx.save();
+    accentStroke(ctx, u, 0.08);
+    roundRectPath(ctx, -u * 0.28, u * 0.3 - u * 0.2 + out * u * 0.45, u * 0.56, u * 0.26, u * 0.03);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+};
+
+/** Bank building: coins drop through the roof into the vault. */
+const bankBuilding: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
+  const u = size * 0.5;
+  ctx.save();
+  ctx.translate(cx + shudder(anim, u * 0.03), cy + u * 0.05);
+  bizStyle(ctx, u);
+  ctx.beginPath();
+  ctx.moveTo(-u * 0.85, -u * 0.2);
+  ctx.lineTo(0, -u * 0.75);
+  ctx.lineTo(u * 0.85, -u * 0.2);
+  ctx.closePath();
+  ctx.stroke();
+  ctx.beginPath();
+  for (const dx of [-0.6, -0.2, 0.2, 0.6]) {
+    ctx.moveTo(dx * u, -u * 0.05);
+    ctx.lineTo(dx * u, u * 0.55);
+  }
+  ctx.moveTo(-u * 0.85, u * 0.7);
+  ctx.lineTo(u * 0.85, u * 0.7);
+  ctx.moveTo(-u * 0.75, u * 0.85);
+  ctx.lineTo(u * 0.75, u * 0.85);
+  ctx.stroke();
+  // Pediment dot pulses as a coin lands.
+  const t = cyc(anim.phaseMs, 2000);
+  ctx.save();
+  accentStroke(ctx, u, 0.07);
+  ctx.beginPath();
+  ctx.arc(0, -u * 0.38, u * (0.08 + 0.05 * Math.sin(t * Math.PI)), 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+  // Coin drops from above into the building.
+  const p = clamp01(t / 0.6);
+  if (p < 1) {
+    ctx.save();
+    ctx.globalAlpha = 1 - clamp01((p - 0.7) / 0.3);
+    accentCoin(ctx, 0, -u * 1.0 + p * p * u * 0.62, u * 0.12, u);
+    ctx.restore();
+  }
+  ctx.restore();
+};
+
+/** Interest rate: a percent sign with a rising arrow. */
+const percentRate: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
+  const u = size * 0.5;
+  const t = cyc(anim.phaseMs, 2200);
+  ctx.save();
+  ctx.translate(cx - u * 0.1 + shudder(anim, u * 0.03), cy);
+  bizStyle(ctx, u);
+  ctx.beginPath();
+  ctx.arc(-u * 0.35, -u * 0.4, u * 0.2, 0, Math.PI * 2);
+  ctx.moveTo(u * 0.55, u * 0.4);
+  ctx.arc(u * 0.35, u * 0.4, u * 0.2, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.save();
+  accentStroke(ctx, u, 0.1);
+  ctx.beginPath();
+  ctx.moveTo(u * 0.5, -u * 0.75);
+  ctx.lineTo(-u * 0.5, u * 0.75);
+  ctx.stroke();
+  ctx.restore();
+  // Rising arrow on the right grows and repeats.
+  const g = easeOut(clamp01(t / 0.6));
+  ctx.save();
+  accentStroke(ctx, u, 0.07);
+  ctx.globalAlpha = 1 - clamp01((t - 0.85) / 0.15);
+  const ax = u * 0.85;
+  const top = u * 0.7 - g * u * 1.2;
+  ctx.beginPath();
+  ctx.moveTo(ax, u * 0.7);
+  ctx.lineTo(ax, top);
+  ctx.moveTo(ax - u * 0.12, top + u * 0.14);
+  ctx.lineTo(ax, top);
+  ctx.lineTo(ax + u * 0.12, top + u * 0.14);
+  ctx.stroke();
+  ctx.restore();
+  ctx.restore();
+};
+
 export const ANIMATED_ICON_DEFS = {
   machineGear: { label: 'Gear (animated)', color: '#64748b', draw: gear },
   machinePress: { label: 'Piston press (animated)', color: '#b45309', draw: press },
@@ -1136,14 +1806,28 @@ export const ANIMATED_ICON_DEFS = {
   machinePump: { label: 'Pump (animated)', color: '#0d9488', draw: pump },
   machineFan: { label: 'Fan / turbine (animated)', color: '#16a34a', draw: fan },
   machineCrane: { label: 'Crane (animated)', color: '#ea580c', draw: crane },
-  workerHammer: { label: 'Builder hammering (animated)', color: '#ea580c', draw: workerHammer },
-  workerShovel: { label: 'Digger (animated)', color: '#a16207', draw: workerShovel },
-  workerBarrow: { label: 'Wheelbarrow worker (animated)', color: '#0891b2', draw: workerBarrow },
-  workerDesk: { label: 'Desk worker typing (animated)', color: '#4f46e5', draw: workerDesk },
-  workerCarrier: { label: 'Carrier (animated)', color: '#be185d', draw: workerCarrier },
+  workerHammer: { label: 'Builder hammering (animated)', color: '#334155', draw: workerHammer },
+  workerShovel: { label: 'Digger (animated)', color: '#334155', draw: workerShovel },
+  workerBarrow: { label: 'Wheelbarrow worker (animated)', color: '#334155', draw: workerBarrow },
+  workerDesk: { label: 'Desk worker typing (animated)', color: '#334155', draw: workerDesk },
+  workerCarrier: { label: 'Carrier (animated)', color: '#334155', draw: workerCarrier },
   checklist: { label: 'Checklist (animated)', color: '#334155', draw: checklist },
   characterLaptop: { label: 'Laptop worker (animated)', color: '#334155', draw: laptopWorker },
   characterSupport: { label: 'Support agent (animated)', color: '#334155', draw: supportAgent },
+  bizCoinFlow: { label: 'Coin flow (animated)', color: '#334155', draw: coinFlow },
+  bizRegister: { label: 'Cash register (animated)', color: '#334155', draw: cashRegister },
+  bizBarChart: { label: 'Growing bar chart (animated)', color: '#334155', draw: barChart },
+  bizStockLine: { label: 'Stock ticker line (animated)', color: '#334155', draw: stockLine },
+  bizInvoicePaid: { label: 'Invoice paid (animated)', color: '#334155', draw: invoicePaid },
+  bizCardPayment: { label: 'Card payment (animated)', color: '#334155', draw: cardPayment },
+  bizBankTransfer: { label: 'Bank transfer (animated)', color: '#334155', draw: bankTransfer },
+  bizPiggyBank: { label: 'Piggy bank (animated)', color: '#334155', draw: piggyBank },
+  bizScale: { label: 'Balance scale (animated)', color: '#334155', draw: balanceScale },
+  bizCoinStack: { label: 'Coin stack (animated)', color: '#334155', draw: coinStack },
+  bizVault: { label: 'Vault (animated)', color: '#334155', draw: vault },
+  bizATM: { label: 'ATM (animated)', color: '#334155', draw: atmMachine },
+  bizBank: { label: 'Bank building (animated)', color: '#334155', draw: bankBuilding },
+  bizPercent: { label: 'Interest rate (animated)', color: '#334155', draw: percentRate },
 } as const;
 
 export type AnimatedIconKey = keyof typeof ANIMATED_ICON_DEFS;

@@ -154,3 +154,19 @@ export function normalizeCameraScenes(scenes: CameraScene[] | undefined): Camera
     delayMs: s.delayMs ?? DEFAULT_CAMERA_SCENE_DELAY_MS,
   }));
 }
+
+
+/** Cumulative [startSec, endSec) of every scene in list order -- exactly the
+ * pacing App.tsx's Animate Scenes chain plays (transition + hold per scene).
+ * Shared by the Timeline panel's layout and by playback so the playhead,
+ * the scene blocks and the running scenes can never disagree. */
+export function cameraSceneTimings(scenes: CameraScene[]): { scene: CameraScene; startSec: number; endSec: number }[] {
+  let cursor = 0;
+  return scenes.map((scene) => {
+    const transitionMs = scene.transitionKind === 'smooth' ? CAMERA_SCENE_TRANSITION_DURATIONS_MS[scene.transitionSpeed] : 0;
+    const startSec = cursor;
+    const endSec = startSec + (transitionMs + scene.delayMs) / 1000;
+    cursor = endSec;
+    return { scene, startSec, endSec };
+  });
+}

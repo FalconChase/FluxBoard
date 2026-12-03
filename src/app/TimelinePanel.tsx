@@ -3,10 +3,12 @@ import type { OverlayClock } from './overlayClock';
 import { GUIDE_PEAKS_PER_SEC, type GuideAudio, type GuideClip } from './guideAudio';
 import type { AnnotationLayer } from './annotationLayer';
 import { hasAnnotationTimeframe } from './annotationLayer';
-import { CameraScene, CAMERA_SCENE_TRANSITION_DURATIONS_MS } from './cameraScenes';
+import { CameraScene, cameraSceneTimings } from './cameraScenes';
 import { theme } from './theme';
 import { PlayIcon, PauseIcon } from './Ribbon';
 import { hexWithAlpha } from '../skin/canvasUtil';
+import { computeTextBlocks, textBlocksEndSec, timelineContentEndSec, MIN_BLOCK_SEC, type TextBlock } from './textTimeline';
+import { TEXT_ANIM_KINDS, TEXT_ANIM_DEFAULT_DURATION_MS } from './textAnimation';
 
 /**
  * Bottom-docked Timeline panel (Falcon, 2026-09-16, phase 1 of the
@@ -51,31 +53,18 @@ const TRACK_HEIGHT = 40;
  * (same "state lives in the parent, panel is a view over it"
  * convention as timelinePanelOpen) so it survives independent of this
  * component remounting. */
-export const DEFAULT_TIMELINE_PANEL_HEIGHT = RULER_HEIGHT + TRACK_HEIGHT * 3 + 16 + 34;
+export const DEFAULT_TIMELINE_PANEL_HEIGHT = RULER_HEIGHT + TRACK_HEIGHT * 4 + 16 + 34;
 const MIN_TIMELINE_PANEL_HEIGHT = DEFAULT_TIMELINE_PANEL_HEIGHT;
 const MAX_TIMELINE_PANEL_HEIGHT = 480;
 const RESIZE_HANDLE_HEIGHT = 6;
 const TRACK_LABEL_WIDTH = 84;
+/** Text-animation track rows (one row per overlapping block). */
+const TEXT_LANE_HEIGHT = 18;
+const TEXT_LANE_GAP = 2;
 const MIN_VIEW_DURATION_SEC = 30;
 const TICK_INTERVAL_SEC = 5;
 
-function sceneDurationSec(scene: CameraScene): number {
-  const transitionMs = scene.transitionKind === 'smooth' ? CAMERA_SCENE_TRANSITION_DURATIONS_MS[scene.transitionSpeed] : 0;
-  return (transitionMs + scene.delayMs) / 1000;
-}
-
-/** Cumulative [startSec, endSec) for every scene in list order -- the
- * same order App.tsx's playSceneAtIndex chain already plays them in.
- * Pure layout math, no relation to overlayClock. */
-function sceneTimings(scenes: CameraScene[]): { scene: CameraScene; startSec: number; endSec: number }[] {
-  let cursor = 0;
-  return scenes.map((scene) => {
-    const startSec = cursor;
-    const endSec = startSec + sceneDurationSec(scene);
-    cursor = endSec;
-    return { scene, startSec, endSec };
-  });
-}
+const sceneTimings = cameraSceneTimings;
 
 export function TimelinePanel({
   overlayClock,
@@ -88,6 +77,7 @@ export function TimelinePanel({
   height,
   onResizeHeight,
   onTogglePlay,
+  onSeekEnd,
   guideAudio,
   onImportGuideAudio,
   onRelinkGuideClip,
@@ -109,6 +99,8 @@ export function TimelinePanel({
    * BOTH overlayClock and the Animate Scenes chain together -- this
    * component no longer calls overlayClock.toggle() directly. */
   onTogglePlay: () => void;
+  /** Called once a seek (ruler click/drag release, or typing a time) is done, so playback in App can re-align the running scenes to the playhead. */
+  onSeekEnd: () => void;
   /** Guide audio (2026-10-28): one reference audio line holding any number
    * of non-overlapping blocks; never exported. */
   guideAudio: GuideAudio;
@@ -154,7 +146,7 @@ export function TimelinePanel({
     // component's whole life) -- safe to omit, same reasoning as
     // App.tsx's own singleton-omission effects.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [overlayClock]);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -189,16 +181,25 @@ export function TimelinePanel({
     return Math.max(max, bound);
   }, 0);
   const alwaysVisibleCount = annotationLayer.getAll().length - annotationsWithTimeframe.length;
+  // Scene-triggered text animations (textTimeline.ts): one block per text
+  // box per streak of its scenes, hung off that scene's start.
+  const textBlocks = computeTextBlocks(
+    annotationLayer.getAll(),
+    timings.map(({ scene, startSec, endSec }) => ({ id: scene.id, startSec, endSec })),
+  );
+  const textLaneCount = textBlocks.reduce((m, b) => Math.max(m, b.lane + 1), 1);
+  const textTrackHeight = Math.max(TRACK_HEIGHT, 6 + textLaneCount * (TEXT_LANE_HEIGHT + TEXT_LANE_GAP));
+  const textEndSec = textBlocksEndSec(textBlocks);
 
   const guideClips = guideAudio.getClips();
   const guideDurationSec = guideAudio.getEndSec();
-  const viewDurationSec = Math.max(MIN_VIEW_DURATION_SEC, lastSceneEndSec + 5, lastAnnotationBoundSec + 5, guideDurationSec + 2);
+  const viewDurationSec = Math.max(MIN_VIEW_DURATION_SEC, lastSceneEndSec + 5, lastAnnotationBoundSec + 5, guideDurationSec + 2, textEndSec + 5);
   const contentWidth = viewDurationSec * PIXELS_PER_SECOND;
 
   // The actual "end of content" (unlike viewDurationSec, no padding/
   // 30s floor) -- what "reaching the last time block" means for the
   // auto-pause above.
-  const contentEndSec = Math.max(lastSceneEndSec, lastAnnotationBoundSec, guideDurationSec);
+  const contentEndSec = timelineContentEndSec(cameraScenes, annotationLayer.getAll(), guideDurationSec);
   useEffect(() => {
     contentEndSecRef.current = contentEndSec;
   }, [contentEndSec]);
@@ -235,6 +236,7 @@ export function TimelinePanel({
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      onSeekEnd();
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -302,7 +304,10 @@ export function TimelinePanel({
           value={Math.round(sec * 10) / 10}
           onChange={(e) => {
             const n = Number(e.target.value);
-            if (Number.isFinite(n)) overlayClock.seekSec(n);
+            if (Number.isFinite(n)) {
+              overlayClock.seekSec(n);
+              onSeekEnd();
+            }
           }}
           style={secondsInputStyle}
           title="Exact overlay-clock time, in seconds"
@@ -328,7 +333,7 @@ export function TimelinePanel({
         </button>
       </div>
 
-      <div ref={scrollRef} style={{ flex: 1, overflowX: 'auto', overflowY: 'hidden', position: 'relative' }}>
+      <div ref={scrollRef} style={{ flex: 1, overflowX: 'auto', overflowY: 'auto', position: 'relative' }}>
         <div style={{ display: 'flex', minWidth: TRACK_LABEL_WIDTH + contentWidth }}>
           <div style={{ flex: '0 0 auto', width: TRACK_LABEL_WIDTH }} />
           <div
@@ -387,7 +392,7 @@ export function TimelinePanel({
             </div>
 
             {/* Annotations track */}
-            <div style={{ position: 'relative', height: TRACK_HEIGHT }}>
+            <div style={{ position: 'relative', height: TRACK_HEIGHT, borderBottom: `1px solid ${theme.borderSoft}` }}>
               {annotationsWithTimeframe.map((a) => {
                 const startSec = a.startTimeSec ?? 0;
                 const openEnded = a.endTimeSec === undefined;
@@ -429,6 +434,23 @@ export function TimelinePanel({
               })}
             </div>
 
+            {/* Text animation track: one block per scene-triggered text box */}
+            <div style={{ position: 'relative', height: textTrackHeight }}>
+              {textBlocks.length === 0 && (
+                <div style={{ position: 'absolute', left: 8, top: 0, bottom: 0, display: 'flex', alignItems: 'center', fontSize: 10, color: theme.text3 }}>
+                  No scene text. Tick scenes in a text box's “Scene animation” properties.
+                </div>
+              )}
+              {textBlocks.map((b) => (
+                <TextAnimBlock
+                  key={`${b.annotationId}:${b.sceneId}`}
+                  block={b}
+                  annotationLayer={annotationLayer}
+                  onSelectAnnotation={onSelectAnnotation}
+                />
+              ))}
+            </div>
+
             {/* Playhead */}
             <div
               style={{
@@ -460,6 +482,7 @@ export function TimelinePanel({
           <div style={trackLabelStyle}>Guide audio</div>
           <div style={trackLabelStyle}>Scenes</div>
           <div style={trackLabelStyle}>Captions</div>
+          <div style={{ ...trackLabelStyle, height: textTrackHeight }}>Text anim</div>
         </div>
       </div>
     </div>
@@ -590,6 +613,84 @@ function GuideWaveform({ clip, widthPx }: { clip: GuideClip; widthPx: number }) 
       height={TRACK_HEIGHT - 6}
       style={{ position: 'absolute', left: 0, top: 0, pointerEvents: 'none' }}
     />
+  );
+}
+
+/** One scene-triggered text animation on the Text track. Drag the body to
+ * change the box's delay (it can't start before its scene), drag the right
+ * edge to change its duration. Both edit the same animDelayMs/animDurationMs
+ * the Properties panel edits. Recomputed from the ORIGINAL value + total
+ * drag distance every frame (anti-drift, like every other drag here). */
+function TextAnimBlock({
+  block,
+  annotationLayer,
+  onSelectAnnotation,
+}: {
+  block: TextBlock;
+  annotationLayer: AnnotationLayer;
+  onSelectAnnotation: (id: string) => void;
+}) {
+  const kindLabel = TEXT_ANIM_KINDS.find((k) => k.id === block.kind)?.label ?? block.kind;
+  const widthPx = Math.max(MIN_BLOCK_SEC * PIXELS_PER_SECOND, block.durationSec * PIXELS_PER_SECOND);
+
+  function startDrag(e: ReactPointerEvent<HTMLDivElement>, mode: 'move' | 'resize'): void {
+    e.stopPropagation();
+    e.preventDefault();
+    const annotation = annotationLayer.get(block.annotationId);
+    if (!annotation) return;
+    const originClientX = e.clientX;
+    const originalDelayMs = annotation.animDelayMs ?? 0;
+    const originalDurationMs = annotation.animDurationMs ?? TEXT_ANIM_DEFAULT_DURATION_MS;
+    const snap = (ms: number): number => Math.round(ms / 50) * 50;
+    function onMove(ev: PointerEvent) {
+      const deltaPx = ev.clientX - originClientX;
+      const deltaMs = (deltaPx / PIXELS_PER_SECOND) * 1000;
+      if (mode === 'move') annotationLayer.update(block.annotationId, { animDelayMs: Math.max(0, snap(originalDelayMs + deltaMs)) });
+      else annotationLayer.update(block.annotationId, { animDurationMs: Math.max(100, snap(originalDurationMs + deltaMs)) });
+    }
+    function onUp() {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      // Select it so the Properties panel re-reads the new values.
+      onSelectAnnotation(block.annotationId);
+    }
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }
+
+  return (
+    <div
+      onPointerDown={(e) => startDrag(e, 'move')}
+      title={`${block.label} — ${kindLabel}, starts ${Math.round(block.startSec * 10) / 10}s, lasts ${Math.round(block.durationSec * 100) / 100}s. Drag to change the delay; drag the right edge to change the duration.`}
+      style={{
+        position: 'absolute',
+        left: block.startSec * PIXELS_PER_SECOND,
+        width: widthPx,
+        top: 3 + block.lane * (TEXT_LANE_HEIGHT + TEXT_LANE_GAP),
+        height: TEXT_LANE_HEIGHT,
+        borderRadius: 4,
+        background: hexWithAlpha(theme.accent, 0.3),
+        border: `1px solid ${theme.accent}`,
+        boxSizing: 'border-box',
+        display: 'flex',
+        alignItems: 'center',
+        padding: '0 8px 0 5px',
+        fontSize: 9,
+        fontWeight: 600,
+        color: theme.text1,
+        whiteSpace: 'nowrap',
+        overflow: 'hidden',
+        textOverflow: 'ellipsis',
+        cursor: 'grab',
+      }}
+    >
+      {block.label}
+      <div
+        onPointerDown={(e) => startDrag(e, 'resize')}
+        title="Drag to change how long this animation takes"
+        style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: 6, cursor: 'ew-resize', background: hexWithAlpha(theme.accent, 0.6) }}
+      />
+    </div>
   );
 }
 

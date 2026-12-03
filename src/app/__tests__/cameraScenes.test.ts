@@ -31,3 +31,13 @@ describe('zoomForViewport', () => {
     expect(zoomForViewport(2, { w: 0, h: 0 }, { w: 500, h: 400 }, 9 / 16)).toBe(2);
   });
 });
+
+import { cameraSceneTimings } from '../cameraScenes';
+describe('cameraSceneTimings', () => {
+  it('lays scenes end to end using transition + hold', () => {
+    const mk = (id: string, kind: 'instant' | 'smooth', delayMs: number) =>
+      ({ id, name: id, x: 0, y: 0, zoom: 1, transitionKind: kind, transitionSpeed: 'normal', delayMs }) as import('../cameraScenes').CameraScene;
+    const t = cameraSceneTimings([mk('a', 'instant', 1000), mk('b', 'instant', 2500)]);
+    expect(t.map((x) => [x.startSec, x.endSec])).toEqual([[0, 1], [1, 3.5]]);
+  });
+});
