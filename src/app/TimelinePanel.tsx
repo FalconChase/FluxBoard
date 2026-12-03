@@ -1,14 +1,13 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import type { OverlayClock } from './overlayClock';
 import { GUIDE_PEAKS_PER_SEC, type GuideAudio, type GuideClip } from './guideAudio';
-import type { AnnotationLayer } from './annotationLayer';
-import { hasAnnotationTimeframe } from './annotationLayer';
+import { timingMode, type AnnotationLayer } from './annotationLayer';
 import { CameraScene, cameraSceneTimings } from './cameraScenes';
 import { theme } from './theme';
 import { PlayIcon, PauseIcon } from './Ribbon';
 import { hexWithAlpha } from '../skin/canvasUtil';
-import { computeTextBlocks, textBlocksEndSec, timelineContentEndSec, MIN_BLOCK_SEC, type TextBlock } from './textTimeline';
-import { TEXT_ANIM_KINDS, TEXT_ANIM_DEFAULT_DURATION_MS } from './textAnimation';
+import { timelineContentEndSec, MIN_BLOCK_SEC } from './textTimeline';
+import { clipLabel, computeClips, dragClip, type ClipDrag, type TextClip } from './textTiming';
 
 /**
  * Bottom-docked Timeline panel (Falcon, 2026-09-16, phase 1 of the
@@ -36,13 +35,13 @@ import { TEXT_ANIM_KINDS, TEXT_ANIM_DEFAULT_DURATION_MS } from './textAnimation'
  * the sequential playback model -- just a second, visual way to set
  * a value the Properties panel could already edit as a number.
  *
- * The Annotations track is READ-ONLY this phase (no drag) -- values
- * still come from/are edited via PropertiesPanel's Timeframe section
- * built last session. Clicking a block selects that annotation there,
- * same convenience the Scenes track gets for jumping the camera.
+ * The Text / Captions track shows every timelined annotation as a clip:
+ * drag it to move it in time, drag an edge to change Start or End, click it
+ * to select it on the canvas. Items that are always on the board stay off
+ * the track unless asked for.
  */
 
-const PIXELS_PER_SECOND = 26;
+const PIXELS_PER_SECOND = 40;
 const RULER_HEIGHT = 22;
 const TRACK_HEIGHT = 40;
 /** Falcon, 2026-09-16 ("resizable height, drag its top edge"): the
@@ -58,9 +57,13 @@ const MIN_TIMELINE_PANEL_HEIGHT = DEFAULT_TIMELINE_PANEL_HEIGHT;
 const MAX_TIMELINE_PANEL_HEIGHT = 480;
 const RESIZE_HANDLE_HEIGHT = 6;
 const TRACK_LABEL_WIDTH = 84;
-/** Text-animation track rows (one row per overlapping block). */
-const TEXT_LANE_HEIGHT = 18;
+/** Text / Captions track rows (one row per overlapping clip). */
+const TEXT_LANE_HEIGHT = 20;
 const TEXT_LANE_GAP = 2;
+/** A dragged clip edge snaps to the playhead or a scene boundary this close. */
+const CLIP_SNAP_SEC = 7 / PIXELS_PER_SECOND;
+/** Pointer travel before a press on a clip counts as a drag. */
+const CLIP_DRAG_PX = 3;
 const MIN_VIEW_DURATION_SEC = 30;
 const TICK_INTERVAL_SEC = 5;
 
@@ -73,6 +76,7 @@ export function TimelinePanel({
   onSelectCameraScene,
   annotationLayer,
   onSelectAnnotation,
+  selectedAnnotationId,
   onClose,
   height,
   onResizeHeight,
@@ -88,6 +92,8 @@ export function TimelinePanel({
   onSelectCameraScene: (id: string) => void;
   annotationLayer: AnnotationLayer;
   onSelectAnnotation: (id: string) => void;
+  /** The annotation selected on the canvas, highlighted here. */
+  selectedAnnotationId: string | null;
   onClose: () => void;
   /** Falcon, 2026-09-16: lives in App.tsx, not local state -- same
    * reasoning as timelinePanelOpen (LAYOUT decision, not this
@@ -131,8 +137,8 @@ export function TimelinePanel({
         // Clamp exactly to the end rather than wherever this frame
         // landed -- a slow frame could otherwise leave the playhead
         // visibly past the last block when it stops.
-        overlayClock.seekSec(end);
         overlayClock.pause();
+        overlayClock.seekSec(end);
       }
       guideAudio.sync(overlayClock.isPlaying(), overlayClock.getElapsedSec());
       setSignature(`${overlayClock.isPlaying()}|${annotationLayer.getVersion()}|${guideAudio.getVersion()}`);
@@ -176,25 +182,27 @@ export function TimelinePanel({
 
   const timings = sceneTimings(cameraScenes);
   const lastSceneEndSec = timings.length > 0 ? timings[timings.length - 1]!.endSec : 0;
-  const annotationsWithTimeframe = annotationLayer.getAll().filter(hasAnnotationTimeframe);
-  const lastAnnotationBoundSec = annotationsWithTimeframe.reduce((max, a) => {
-    const bound = a.endTimeSec ?? a.startTimeSec ?? 0;
-    return Math.max(max, bound);
-  }, 0);
-  const alwaysVisibleCount = annotationLayer.getAll().length - annotationsWithTimeframe.length;
-  // Scene-triggered text animations (textTimeline.ts): one block per text
-  // box per streak of its scenes, hung off that scene's start.
-  const textBlocks = computeTextBlocks(
-    annotationLayer.getAll(),
-    timings.map(({ scene, startSec, endSec }) => ({ id: scene.id, startSec, endSec })),
-  );
-  const textLaneCount = textBlocks.reduce((m, b) => Math.max(m, b.lane + 1), 1);
-  const textTrackHeight = Math.max(TRACK_HEIGHT, 6 + textLaneCount * (TEXT_LANE_HEIGHT + TEXT_LANE_GAP));
-  const textEndSec = textBlocksEndSec(textBlocks);
+  const spans = timings.map(({ scene, startSec, endSec }) => ({ id: scene.id, startSec, endSec }));
+  const annotations = annotationLayer.getAll();
+  const textClips = computeClips(annotations, spans);
+  const alwaysOn = annotations.filter((a) => timingMode(a) === 'always');
+  const [showAlwaysOn, setShowAlwaysOn] = useState(false);
+  const timedLaneCount = textClips.reduce((m, c) => Math.max(m, c.lane + 1), 0);
+  const laneCount = timedLaneCount + (showAlwaysOn ? alwaysOn.length : 0);
+  const textTrackHeight = Math.max(TRACK_HEIGHT * 2, 6 + laneCount * (TEXT_LANE_HEIGHT + TEXT_LANE_GAP));
+  const lastClipSec = textClips.reduce((m, c) => Math.max(m, c.endSec === Infinity ? c.startSec : c.endSec), 0);
+  // Brings the clip of whatever was picked on the canvas into view.
+  useEffect(() => {
+    if (!selectedAnnotationId) return;
+    const clip = Array.from(bodyRef.current?.querySelectorAll<HTMLElement>('[data-clip]') ?? []).find(
+      (el) => el.dataset.clip === selectedAnnotationId,
+    );
+    clip?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [selectedAnnotationId]);
 
   const guideClips = guideAudio.getClips();
   const guideDurationSec = guideAudio.getEndSec();
-  const viewDurationSec = Math.max(MIN_VIEW_DURATION_SEC, lastSceneEndSec + 5, lastAnnotationBoundSec + 5, guideDurationSec + 2, textEndSec + 5);
+  const viewDurationSec = Math.max(MIN_VIEW_DURATION_SEC, lastSceneEndSec + 5, lastClipSec + 5, guideDurationSec + 2);
   const contentWidth = viewDurationSec * PIXELS_PER_SECOND;
 
   // The actual "end of content" (unlike viewDurationSec, no padding/
@@ -309,10 +317,16 @@ export function TimelinePanel({
           ♪ Add audio
         </button>
         <div style={{ flex: 1 }} />
-        {alwaysVisibleCount > 0 && (
-          <span style={{ fontSize: 10, color: theme.text3 }}>
-            +{alwaysVisibleCount} always-visible annotation{alwaysVisibleCount === 1 ? '' : 's'} not shown
-          </span>
+        {alwaysOn.length > 0 && (
+          <button
+            type="button"
+            aria-pressed={showAlwaysOn}
+            onClick={() => setShowAlwaysOn((v) => !v)}
+            title={`${showAlwaysOn ? 'Hide' : 'Show'} the items that are always on the board`}
+            style={{ ...guideButtonStyle, height: 20, fontSize: 10, color: showAlwaysOn ? theme.accentStrong : theme.text3 }}
+          >
+            Always on: {alwaysOn.length}
+          </button>
         )}
         <button type="button" onClick={onClose} title="Close the timeline panel" style={closeButtonStyle}>
           ✕
@@ -377,65 +391,48 @@ export function TimelinePanel({
               ))}
             </div>
 
-            {/* Annotations track */}
-            <div style={{ position: 'relative', height: TRACK_HEIGHT, borderBottom: `1px solid ${theme.borderSoft}` }}>
-              {annotationsWithTimeframe.map((a) => {
-                const startSec = a.startTimeSec ?? 0;
-                const openEnded = a.endTimeSec === undefined;
-                const endSec = a.endTimeSec ?? viewDurationSec;
-                const label = a.label || (a.kind === 'custom' ? 'Custom icon' : a.kind === 'icon' ? (a.icon ?? 'Icon') : 'Text');
-                return (
-                  <div
-                    key={a.id}
-                    onClick={() => onSelectAnnotation(a.id)}
-                    title={`${label} — ${startSec}s to ${openEnded ? 'no end' : `${endSec}s`}`}
-                    style={{
-                      position: 'absolute',
-                      left: startSec * PIXELS_PER_SECOND,
-                      width: Math.max(6, (endSec - startSec) * PIXELS_PER_SECOND),
-                      top: 6,
-                      bottom: 6,
-                      borderRadius: 5,
-                      background: hexWithAlpha(theme.accent, 0.22),
-                      border: `1px solid ${theme.accent}`,
-                      borderRight: openEnded ? 'none' : `1px solid ${theme.accent}`,
-                      backgroundImage: openEnded
-                        ? `linear-gradient(to right, ${hexWithAlpha(theme.accent, 0.22)}, ${hexWithAlpha(theme.accent, 0.22)} 85%, transparent)`
-                        : undefined,
-                      display: 'flex',
-                      alignItems: 'center',
-                      padding: '0 6px',
-                      fontSize: 10,
-                      fontWeight: 600,
-                      color: theme.text1,
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {a.anchorMode === 'screen' && <ScreenAnchorIcon />}
-                    {label}
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Text animation track: one block per scene-triggered text box */}
+            {/* Text / Captions track: one clip per timelined item */}
             <div style={{ position: 'relative', height: textTrackHeight }}>
-              {textBlocks.length === 0 && (
+              {laneCount === 0 && (
                 <div style={{ position: 'absolute', left: 8, top: 0, bottom: 0, display: 'flex', alignItems: 'center', fontSize: 10, color: theme.text3 }}>
-                  No scene text. Tick scenes in a text box's “Scene animation” properties.
+                  No timed text. Drop a Text box on the canvas, or set an item's Timing to “Timelined”.
                 </div>
               )}
-              {textBlocks.map((b) => (
-                <TextAnimBlock
-                  key={`${b.annotationId}:${b.sceneId}`}
-                  block={b}
+              {textClips.map((clip) => (
+                <ClipBar
+                  key={clip.key}
+                  clip={clip}
+                  selected={clip.annotationId === selectedAnnotationId}
+                  viewDurationSec={viewDurationSec}
+                  snapPoints={() => [0, overlayClock.getElapsedSec(), ...spans.flatMap((s) => [s.startSec, s.endSec])]}
                   annotationLayer={annotationLayer}
                   onSelectAnnotation={onSelectAnnotation}
                 />
               ))}
+              {showAlwaysOn &&
+                alwaysOn.map((a, i) => (
+                  <div
+                    key={a.id}
+                    data-clip={a.id}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      onSelectAnnotation(a.id);
+                    }}
+                    title={`${clipLabel(a)} — always on the board`}
+                    style={{
+                      ...clipStyle,
+                      left: 0,
+                      width: contentWidth,
+                      top: 3 + (timedLaneCount + i) * (TEXT_LANE_HEIGHT + TEXT_LANE_GAP),
+                      border: `1px dashed ${a.id === selectedAnnotationId ? theme.accentStrong : theme.borderStrong}`,
+                      color: theme.text3,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <AnchorBadge onScreen={a.anchorMode === 'screen'} />
+                    {clipLabel(a)}
+                  </div>
+                ))}
             </div>
 
             <Playhead overlayClock={overlayClock} maxSec={viewDurationSec} />
@@ -457,8 +454,7 @@ export function TimelinePanel({
         >
           <div style={trackLabelStyle}>Guide audio</div>
           <div style={trackLabelStyle}>Scenes</div>
-          <div style={trackLabelStyle}>Captions</div>
-          <div style={{ ...trackLabelStyle, height: textTrackHeight }}>Text anim</div>
+          <div style={{ ...trackLabelStyle, height: textTrackHeight }}>Text / Captions</div>
         </div>
       </div>
     </div>
@@ -592,82 +588,151 @@ function GuideWaveform({ clip, widthPx }: { clip: GuideClip; widthPx: number }) 
   );
 }
 
-/** One scene-triggered text animation on the Text track. Drag the body to
- * change the box's delay (it can't start before its scene), drag the right
- * edge to change its duration. Both edit the same animDelayMs/animDurationMs
- * the Properties panel edits. Recomputed from the ORIGINAL value + total
- * drag distance every frame (anti-drift, like every other drag here). */
-function TextAnimBlock({
-  block,
+/** One timelined item on the Text / Captions track. With its own timing,
+ * drag the body to move it and either edge to change Start or End. A clip
+ * that follows scenes takes its edges from them; dragging it changes only
+ * the delay. Recomputed from the ORIGINAL values + total drag distance
+ * every frame (anti-drift, like every other drag here). */
+function ClipBar({
+  clip,
+  selected,
+  viewDurationSec,
+  snapPoints,
   annotationLayer,
   onSelectAnnotation,
 }: {
-  block: TextBlock;
+  clip: TextClip;
+  selected: boolean;
+  viewDurationSec: number;
+  snapPoints: () => number[];
   annotationLayer: AnnotationLayer;
   onSelectAnnotation: (id: string) => void;
 }) {
-  const kindLabel = TEXT_ANIM_KINDS.find((k) => k.id === block.kind)?.label ?? block.kind;
-  const widthPx = Math.max(MIN_BLOCK_SEC * PIXELS_PER_SECOND, block.durationSec * PIXELS_PER_SECOND);
+  const followsScene = clip.sceneId !== undefined;
+  const openEnded = clip.endSec === Infinity;
+  const shownEndSec = openEnded ? viewDurationSec : clip.endSec;
+  const widthPx = Math.max(MIN_BLOCK_SEC * PIXELS_PER_SECOND, (shownEndSec - clip.startSec) * PIXELS_PER_SECOND);
 
-  function startDrag(e: ReactPointerEvent<HTMLDivElement>, mode: 'move' | 'resize'): void {
+  function startDrag(e: ReactPointerEvent<HTMLDivElement>, mode: ClipDrag): void {
     e.stopPropagation();
     e.preventDefault();
-    const annotation = annotationLayer.get(block.annotationId);
+    const annotation = annotationLayer.get(clip.annotationId);
     if (!annotation) return;
+    onSelectAnnotation(clip.annotationId);
     const originClientX = e.clientX;
+    const original = {
+      start: annotation.startTimeSec ?? 0,
+      // Dragging the end of a clip with no end starts from where it is drawn.
+      end: annotation.endTimeSec ?? (mode === 'end' ? viewDurationSec : undefined),
+    };
     const originalDelayMs = annotation.animDelayMs ?? 0;
-    const originalDurationMs = annotation.animDurationMs ?? TEXT_ANIM_DEFAULT_DURATION_MS;
-    const snap = (ms: number): number => Math.round(ms / 50) * 50;
+    const points = snapPoints();
+    let dragging = false;
     function onMove(ev: PointerEvent) {
       const deltaPx = ev.clientX - originClientX;
-      const deltaMs = (deltaPx / PIXELS_PER_SECOND) * 1000;
-      if (mode === 'move') annotationLayer.update(block.annotationId, { animDelayMs: Math.max(0, snap(originalDelayMs + deltaMs)) });
-      else annotationLayer.update(block.annotationId, { animDurationMs: Math.max(100, snap(originalDurationMs + deltaMs)) });
+      if (!dragging && Math.abs(deltaPx) < CLIP_DRAG_PX) return;
+      dragging = true;
+      const deltaSec = deltaPx / PIXELS_PER_SECOND;
+      if (followsScene) {
+        annotationLayer.update(clip.annotationId, { animDelayMs: Math.max(0, Math.round((originalDelayMs + deltaSec * 1000) / 50) * 50) });
+      } else {
+        annotationLayer.update(clip.annotationId, { timing: 'timeline', ...dragClip(original, mode, deltaSec, points, CLIP_SNAP_SEC) });
+      }
     }
     function onUp() {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      // Select it so the Properties panel re-reads the new values.
-      onSelectAnnotation(block.annotationId);
+      window.removeEventListener('pointercancel', onUp);
+      // Select again so the Properties panel re-reads the new values.
+      if (dragging) onSelectAnnotation(clip.annotationId);
     }
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   }
+
+  const seconds = (s: number): number => Math.round(s * 100) / 100;
+  const range = `${seconds(clip.startSec)}s to ${openEnded ? 'the end' : `${seconds(clip.endSec)}s`}`;
 
   return (
     <div
+      data-clip={clip.annotationId}
       onPointerDown={(e) => startDrag(e, 'move')}
-      title={`${block.label} — ${kindLabel}, starts ${Math.round(block.startSec * 10) / 10}s, lasts ${Math.round(block.durationSec * 100) / 100}s. Drag to change the delay; drag the right edge to change the duration.`}
+      title={
+        followsScene
+          ? `${clip.label} — ${range}, follows camera scenes. Drag to change the delay.`
+          : `${clip.label} — ${range}. Drag to move; drag an edge to change Start or End.`
+      }
       style={{
-        position: 'absolute',
-        left: block.startSec * PIXELS_PER_SECOND,
+        ...clipStyle,
+        left: clip.startSec * PIXELS_PER_SECOND,
         width: widthPx,
-        top: 3 + block.lane * (TEXT_LANE_HEIGHT + TEXT_LANE_GAP),
-        height: TEXT_LANE_HEIGHT,
-        borderRadius: 4,
-        background: hexWithAlpha(theme.accent, 0.3),
-        border: `1px solid ${theme.accent}`,
-        boxSizing: 'border-box',
-        display: 'flex',
-        alignItems: 'center',
-        padding: '0 8px 0 5px',
-        fontSize: 9,
-        fontWeight: 600,
+        top: 3 + clip.lane * (TEXT_LANE_HEIGHT + TEXT_LANE_GAP),
+        background: openEnded
+          ? `linear-gradient(to right, ${hexWithAlpha(theme.accent, selected ? 0.55 : 0.28)} 80%, transparent)`
+          : hexWithAlpha(theme.accent, selected ? 0.55 : 0.28),
+        border: `${selected ? 2 : 1}px ${followsScene ? 'dashed' : 'solid'} ${selected ? theme.accentStrong : theme.accent}`,
         color: theme.text1,
-        whiteSpace: 'nowrap',
-        overflow: 'hidden',
-        textOverflow: 'ellipsis',
         cursor: 'grab',
       }}
     >
-      {annotationLayer.get(block.annotationId)?.anchorMode === 'screen' && <ScreenAnchorIcon />}
-      {block.label}
-      <div
-        onPointerDown={(e) => startDrag(e, 'resize')}
-        title="Drag to change how long this animation takes"
-        style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: 6, cursor: 'ew-resize', background: hexWithAlpha(theme.accent, 0.6) }}
-      />
+      <AnchorBadge onScreen={clip.onScreen} />
+      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{clip.label}</span>
+      {!followsScene && (
+        <>
+          <div onPointerDown={(e) => startDrag(e, 'start')} title="Drag to change Start" style={{ ...clipHandleStyle, left: 0 }} />
+          <div onPointerDown={(e) => startDrag(e, 'end')} title="Drag to change End" style={{ ...clipHandleStyle, right: 0 }} />
+        </>
+      )}
     </div>
+  );
+}
+
+const clipStyle: CSSProperties = {
+  position: 'absolute',
+  height: TEXT_LANE_HEIGHT,
+  borderRadius: 4,
+  boxSizing: 'border-box',
+  display: 'flex',
+  alignItems: 'center',
+  padding: '0 8px',
+  fontSize: 10,
+  fontWeight: 600,
+  whiteSpace: 'nowrap',
+  overflow: 'hidden',
+  userSelect: 'none',
+  touchAction: 'none',
+};
+
+const clipHandleStyle: CSSProperties = {
+  position: 'absolute',
+  top: 0,
+  bottom: 0,
+  width: 5,
+  cursor: 'ew-resize',
+  background: hexWithAlpha(theme.accent, 0.6),
+};
+
+/** Says what a clip's item is attached to. */
+function AnchorBadge({ onScreen }: { onScreen: boolean }) {
+  return (
+    <span
+      title={onScreen ? 'Attached to the screen' : 'Attached to the board'}
+      style={{
+        flex: '0 0 auto',
+        marginRight: 4,
+        padding: '0 3px',
+        borderRadius: 3,
+        border: `1px solid ${theme.borderStrong}`,
+        background: theme.bgPanel,
+        color: theme.text2,
+        fontSize: 8,
+        lineHeight: '11px',
+        textTransform: 'uppercase',
+      }}
+    >
+      {onScreen ? 'Screen' : 'Board'}
+    </span>
   );
 }
 
@@ -819,17 +884,6 @@ const closeButtonStyle: CSSProperties = {
   fontSize: 11,
   cursor: 'pointer',
 };
-
-/** Marks a block whose text is attached to the screen rather than the board. */
-function ScreenAnchorIcon() {
-  return (
-    <svg width="11" height="9" viewBox="0 0 11 9" fill="none" stroke="currentColor" style={{ flex: '0 0 auto', marginRight: 4 }}>
-      <title>Attached to the screen</title>
-      <rect x="0.5" y="0.5" width="10" height="8" rx="1.5" />
-      <path d="M3 6.5h5" />
-    </svg>
-  );
-}
 
 /** The clock's position, re-rendering the caller only when it moves. */
 function useClockSec(overlayClock: OverlayClock): number {

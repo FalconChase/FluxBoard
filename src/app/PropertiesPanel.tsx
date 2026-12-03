@@ -15,11 +15,12 @@ import type { EdgeStyle, ItemOrientationMode } from '../skin/pathSkin';
 import type { ObjectRegistry } from '../skin/ObjectRegistry';
 import type { Selection } from './selection';
 import type { Sketch, SketchLayer } from './sketchLayer';
-import type { AnnotationLayer, ScreenPreset } from './annotationLayer';
+import { timingMode, type Annotation, type AnnotationLayer, type ScreenPreset, type TimingMode } from './annotationLayer';
 import { DEFAULT_CAPTION_WIDTH, MAX_CAPTION_WIDTH, MIN_CAPTION_WIDTH, SCREEN_PRESETS, clampCaptionWidth } from './screenCaption';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
-import type { CameraScene } from './cameraScenes';
-import { TEXT_ANIM_KINDS, TEXT_ANIM_EXITS, TEXT_ANIM_DEFAULT_KIND, TEXT_ANIM_DEFAULT_DURATION_MS } from './textAnimation';
+import { cameraSceneTimings, type CameraScene } from './cameraScenes';
+import { DEFAULT_CLIP_SEC, MIN_CLIP_SEC, annotationWindows, followsScenes, newTextTiming } from './textTiming';
+import { TEXT_ANIM_KINDS, TEXT_ANIM_EXITS, TEXT_ANIM_DEFAULT_KIND, TEXT_ANIM_DEFAULT_DURATION_MS, type TextAnimExit, type TextAnimKind } from './textAnimation';
 import type { OverlayClock } from './overlayClock';
 import {
   ANNOTATION_ICON_LABEL,
@@ -302,6 +303,7 @@ export function PropertiesPanel({
         )}
         {selection?.type === 'annotation' && (
           <AnnotationProperties
+            key={selection.id}
             annotationId={selection.id}
             annotationLayer={annotationLayer}
             cameraScenes={cameraScenes}
@@ -4009,40 +4011,17 @@ function AnnotationProperties({
 }) {
   const annotation = annotationLayer.get(annotationId);
   const [label, setLabel] = useState(annotation?.label ?? '');
-  // Falcon, 2026-09-16 ("the text like overlays with timeframe"):
   const [anchorMode, setAnchorMode] = useState<'board' | 'screen'>(annotation?.anchorMode === 'screen' ? 'screen' : 'board');
   const [screenPreset, setScreenPreset] = useState(annotation?.screenPreset);
-  // Raw-text buffers, not numbers -- an empty field means "no bound"
-  // (undefined), and typing needs to allow a momentarily-empty/partial
-  // value without instantly snapping back (same typing-friction lesson
-  // as the sketch/edge curvature fix: never derive UI state from the
-  // committed value on every keystroke).
-  const [startTimeText, setStartTimeText] = useState(annotation?.startTimeSec !== undefined ? String(annotation.startTimeSec) : '');
-  const [endTimeText, setEndTimeText] = useState(annotation?.endTimeSec !== undefined ? String(annotation.endTimeSec) : '');
   const [fontSize, setFontSize] = useState(annotation?.fontSize ?? 14);
   const [fontFamily, setFontFamily] = useState(annotation?.fontFamily ?? ANNOTATION_DEFAULT_FONT_FAMILY);
   const [color, setColor] = useState(annotation?.color ?? '#1f2430');
   const [bold, setBold] = useState(annotation?.bold ?? false);
   const [italic, setItalic] = useState(annotation?.italic ?? false);
   // Falcon, 2026-09-09 ("resize icon feature" / "toggle icon badge"):
-  const [sceneIds, setSceneIds] = useState<string[]>(annotation?.sceneIds ?? []);
-  const [animDurationText, setAnimDurationText] = useState(String(annotation?.animDurationMs ?? TEXT_ANIM_DEFAULT_DURATION_MS));
-  const [animDelayText, setAnimDelayText] = useState(String(annotation?.animDelayMs ?? 0));
   const [iconSize, setIconSize] = useState(annotation?.iconSize ?? 18);
   const [badge, setBadge] = useState(annotation?.badge ?? false);
   const [badgeColor, setBadgeColor] = useState(annotation?.badgeColor ?? '#ffffff');
-
-  // The Timeline's Text track edits delay/duration directly; pull those
-  // changes into the text buffers unless the user is mid-typing something
-  // that doesn't match (empty/partial input is left alone).
-  const liveDuration = annotation?.animDurationMs ?? TEXT_ANIM_DEFAULT_DURATION_MS;
-  const liveDelay = annotation?.animDelayMs ?? 0;
-  useEffect(() => {
-    setAnimDurationText((t) => (t.trim() !== '' && Number(t) === liveDuration ? t : String(liveDuration)));
-  }, [liveDuration]);
-  useEffect(() => {
-    setAnimDelayText((t) => (t.trim() !== '' && Number(t) === liveDelay ? t : String(liveDelay)));
-  }, [liveDelay]);
 
   // Dragging and resizing on the canvas change these too.
   useEffect(() => {
@@ -4347,166 +4326,7 @@ function AnnotationProperties({
         </>
       )}
 
-      <div style={sectionTitleStyle}>Timeframe</div>
-      <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4, marginBottom: 6 }}>
-        Shows this {isText ? 'text box' : 'annotation'} only while the MANAGE tab's overlay clock is within this
-        window (independent of Camera Scenes and the simulation clock). Leave a field blank for no bound on that
-        side -- both blank means always visible, same as before this existed. Outside its window it still renders,
-        dimmed, so it stays findable while scrubbing.
-      </p>
-      <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
-        <div style={{ flex: 1 }}>
-          <label style={labelStyle}>Start (s)</label>
-          <div style={{ display: 'flex', gap: 4 }}>
-            <input
-              type="text"
-              inputMode="decimal"
-              placeholder="none"
-              value={startTimeText}
-              style={inputStyle}
-              onChange={(e) => {
-                const text = e.target.value;
-                setStartTimeText(text);
-                if (text.trim() === '') {
-                  annotationLayer.update(annotationId, { startTimeSec: undefined });
-                  return;
-                }
-                const n = Number(text);
-                if (Number.isFinite(n)) annotationLayer.update(annotationId, { startTimeSec: Math.max(0, n) });
-              }}
-            />
-            <button
-              type="button"
-              title="Set to the overlay clock's current position"
-              onClick={() => {
-                const now = Math.max(0, Math.round(overlayClock.getElapsedSec() * 10) / 10);
-                setStartTimeText(String(now));
-                annotationLayer.update(annotationId, { startTimeSec: now });
-              }}
-              style={{ ...smallButtonStyle, padding: '0 8px' }}
-            >
-              Now
-            </button>
-          </div>
-        </div>
-        <div style={{ flex: 1 }}>
-          <label style={labelStyle}>End (s)</label>
-          <div style={{ display: 'flex', gap: 4 }}>
-            <input
-              type="text"
-              inputMode="decimal"
-              placeholder="none"
-              value={endTimeText}
-              style={inputStyle}
-              onChange={(e) => {
-                const text = e.target.value;
-                setEndTimeText(text);
-                if (text.trim() === '') {
-                  annotationLayer.update(annotationId, { endTimeSec: undefined });
-                  return;
-                }
-                const n = Number(text);
-                if (Number.isFinite(n)) annotationLayer.update(annotationId, { endTimeSec: Math.max(0, n) });
-              }}
-            />
-            <button
-              type="button"
-              title="Set to the overlay clock's current position"
-              onClick={() => {
-                const now = Math.max(0, Math.round(overlayClock.getElapsedSec() * 10) / 10);
-                setEndTimeText(String(now));
-                annotationLayer.update(annotationId, { endTimeSec: now });
-              }}
-              style={{ ...smallButtonStyle, padding: '0 8px' }}
-            >
-              Now
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {isText && (
-        <>
-          <div style={sectionTitleStyle}>Scene animation</div>
-          <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4, marginBottom: 6 }}>
-            Tick the Camera Scenes this text belongs to. While Animate Scenes plays (and in the exported video) it
-            animates in when its scene starts. Leave all unticked for normal always-visible text.
-          </p>
-          {cameraScenes.length === 0 && (
-            <p style={{ fontSize: 11, color: theme.text3, marginBottom: 8 }}>No camera scenes yet -- add some in the MANAGE tab.</p>
-          )}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginBottom: 8 }}>
-            {cameraScenes.map((scene, i) => (
-              <label key={scene.id} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: theme.text1 }}>
-                <input
-                  type="checkbox"
-                  checked={sceneIds.includes(scene.id)}
-                  onChange={(e) => {
-                    const next = e.target.checked ? [...sceneIds, scene.id] : sceneIds.filter((id) => id !== scene.id);
-                    setSceneIds(next);
-                    annotationLayer.update(annotationId, { sceneIds: next.length > 0 ? next : undefined });
-                  }}
-                />
-                {i + 1}. {scene.name}
-              </label>
-            ))}
-          </div>
-          {sceneIds.length > 0 && (
-            <>
-              <label style={labelStyle}>Animation</label>
-              <select
-                value={annotation.animIn ?? TEXT_ANIM_DEFAULT_KIND}
-                style={{ ...inputStyle, marginBottom: 8 }}
-                onChange={(e) => annotationLayer.update(annotationId, { animIn: e.target.value as typeof TEXT_ANIM_KINDS[number]['id'] })}
-              >
-                {TEXT_ANIM_KINDS.map((k) => (
-                  <option key={k.id} value={k.id}>{k.label}</option>
-                ))}
-              </select>
-              <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
-                <div style={{ flex: 1 }}>
-                  <label style={labelStyle}>Duration (ms)</label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={animDurationText}
-                    style={inputStyle}
-                    onChange={(e) => {
-                      setAnimDurationText(e.target.value);
-                      const n = Number(e.target.value);
-                      if (e.target.value.trim() !== '' && Number.isFinite(n)) annotationLayer.update(annotationId, { animDurationMs: Math.max(0, n) });
-                    }}
-                  />
-                </div>
-                <div style={{ flex: 1 }}>
-                  <label style={labelStyle}>Delay (ms)</label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={animDelayText}
-                    style={inputStyle}
-                    onChange={(e) => {
-                      setAnimDelayText(e.target.value);
-                      const n = Number(e.target.value);
-                      if (e.target.value.trim() !== '' && Number.isFinite(n)) annotationLayer.update(annotationId, { animDelayMs: Math.max(0, n) });
-                    }}
-                  />
-                </div>
-              </div>
-              <label style={labelStyle}>When its scene ends</label>
-              <select
-                value={annotation.animExit ?? 'stay'}
-                style={{ ...inputStyle, marginBottom: 10 }}
-                onChange={(e) => annotationLayer.update(annotationId, { animExit: e.target.value as typeof TEXT_ANIM_EXITS[number]['id'] })}
-              >
-                {TEXT_ANIM_EXITS.map((k) => (
-                  <option key={k.id} value={k.id}>{k.label}</option>
-                ))}
-              </select>
-            </>
-          )}
-        </>
-      )}
+      <TimingSection annotationId={annotationId} annotationLayer={annotationLayer} cameraScenes={cameraScenes} overlayClock={overlayClock} />
 
       <div style={sectionTitleStyle}>Danger zone</div>
       <button
@@ -4520,6 +4340,261 @@ function AnnotationProperties({
   );
 }
 
+
+const round2 = (x: number): number => Math.round(x * 100) / 100;
+
+const hintStyle = { fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: 0, marginBottom: 8 } as const;
+
+/** A number box that commits as you type and follows outside changes (a
+ * drag on the Timeline) without fighting a half-typed value. */
+function NumberField({
+  label,
+  value,
+  placeholder,
+  accepts = (n) => n >= 0,
+  onCommit,
+  onNow,
+}: {
+  label: string;
+  value: number | undefined;
+  placeholder?: string;
+  accepts?: (n: number) => boolean;
+  /** undefined = the box was emptied (only sent when there's a placeholder). */
+  onCommit: (n: number | undefined) => void;
+  onNow?: () => void;
+}) {
+  const shown = value === undefined ? '' : String(round2(value));
+  const [text, setText] = useState(shown);
+  useEffect(() => {
+    setText((t) => (t.trim() !== '' && Number(t) === Number(shown) && shown !== '' ? t : shown));
+  }, [shown]);
+  return (
+    <div style={{ flex: 1, minWidth: 0 }}>
+      <label style={labelStyle}>{label}</label>
+      <div style={{ display: 'flex', gap: 4 }}>
+        <input
+          type="text"
+          inputMode="decimal"
+          aria-label={label}
+          placeholder={placeholder}
+          value={text}
+          style={{ ...inputStyle, minWidth: 0 }}
+          onChange={(e) => {
+            const next = e.target.value;
+            setText(next);
+            if (next.trim() === '') {
+              if (placeholder !== undefined) onCommit(undefined);
+              return;
+            }
+            const n = Number(next);
+            if (Number.isFinite(n) && accepts(n)) onCommit(n);
+          }}
+          onBlur={() => setText(shown)}
+        />
+        {onNow && (
+          <button type="button" title="Set to the playhead's position" onClick={onNow} style={{ ...smallButtonStyle, padding: '0 8px' }}>
+            Now
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Timing of one annotation: on the board always, or timed on the Timeline
+ * (by its own start/end, or by following camera scenes), plus a text box's
+ * enter/exit animation. Independent of what it is attached to. */
+function TimingSection({
+  annotationId,
+  annotationLayer,
+  cameraScenes,
+  overlayClock,
+}: {
+  annotationId: string;
+  annotationLayer: AnnotationLayer;
+  cameraScenes: CameraScene[];
+  overlayClock: OverlayClock;
+}) {
+  const [, setRevision] = useState(0);
+  const a = annotationLayer.get(annotationId);
+  if (!a) return null;
+  const change = (patch: Partial<Annotation>): void => {
+    annotationLayer.update(annotationId, patch);
+    setRevision((r) => r + 1);
+  };
+  const now = (): number => Math.max(0, Math.round(overlayClock.getElapsedSec() * 10) / 10);
+
+  const isText = a.kind === 'text';
+  const mode = timingMode(a);
+  const spans = cameraSceneTimings(cameraScenes).map((t) => ({ id: t.scene.id, startSec: t.startSec, endSec: t.endSec }));
+  const linked = followsScenes(a, spans);
+  const start = a.startTimeSec ?? 0;
+  const end = a.endTimeSec;
+  const noun = isText ? 'text' : 'annotation';
+
+  function setMode(next: TimingMode): void {
+    const current = annotationLayer.get(annotationId)!;
+    const untimed = current.startTimeSec === undefined && current.endTimeSec === undefined && !followsScenes(current, spans);
+    if (next === 'timeline' && untimed) {
+      const fresh = newTextTiming(now());
+      change(isText && !current.animIn ? fresh : { timing: next, startTimeSec: fresh.startTimeSec, endTimeSec: fresh.endTimeSec });
+    } else change({ timing: next });
+  }
+
+  /** Keeps the clip's length when its start moves. */
+  function setStart(n: number | undefined): void {
+    const s = n ?? 0;
+    change({ startTimeSec: round2(s), ...(end !== undefined ? { endTimeSec: round2(s + Math.max(MIN_CLIP_SEC, end - start)) } : {}) });
+  }
+
+  /** Leaves the scenes, keeping the time it currently shows at. */
+  function unlink(): void {
+    const w = annotationWindows(annotationLayer.get(annotationId)!, spans)?.[0];
+    const s = w?.startSec ?? now();
+    const e = w && w.endSec !== Infinity ? w.endSec : s + DEFAULT_CLIP_SEC;
+    change({ sceneIds: undefined, startTimeSec: round2(s), endTimeSec: round2(e), animDelayMs: undefined });
+  }
+
+  function toggleScene(sceneId: string, on: boolean): void {
+    const ids = a!.sceneIds ?? [];
+    const next = on ? [...ids, sceneId] : ids.filter((id) => id !== sceneId);
+    if (next.length === 0) unlink();
+    // Scenes take over the timing, so an own start/end would only clip it.
+    else change({ sceneIds: next, ...(linked ? {} : { startTimeSec: undefined, endTimeSec: undefined }) });
+  }
+
+  const windows = linked ? (annotationWindows(a, spans) ?? []) : [];
+  const exit = a.animExit ?? 'stay';
+
+  return (
+    <>
+      <div style={sectionTitleStyle}>Timing</div>
+      <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+        {(
+          [
+            ['always', 'Always on Board'],
+            ['timeline', 'Timelined'],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={mode === id}
+            onClick={() => {
+              if (mode !== id) setMode(id);
+            }}
+            style={{
+              ...smallButtonStyle,
+              flex: 1,
+              fontWeight: 700,
+              color: mode === id ? theme.accentStrong : theme.text1,
+              borderColor: mode === id ? theme.accent : theme.borderStrong,
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {mode === 'timeline' && linked && (
+        <>
+          <p style={hintStyle}>
+            Follows camera scenes:{' '}
+            {windows.map((w) => `${round2(w.startSec)}s – ${w.endSec === Infinity ? 'end' : `${round2(w.endSec)}s`}`).join(', ') || 'never shown'}.
+          </p>
+          <button type="button" onClick={unlink} style={{ ...smallButtonStyle, width: '100%', marginBottom: 8 }}>
+            Unlink and set times myself
+          </button>
+        </>
+      )}
+
+      {mode === 'timeline' && !linked && (
+        <>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+            <NumberField label="Start (s)" value={start} onCommit={setStart} onNow={() => setStart(now())} />
+            <NumberField
+              label="Duration (s)"
+              value={end === undefined ? undefined : end - start}
+              placeholder="no end"
+              accepts={(n) => n >= MIN_CLIP_SEC}
+              onCommit={(n) => change({ endTimeSec: n === undefined ? undefined : round2(start + n) })}
+            />
+          </div>
+          <div style={{ display: 'flex', marginBottom: 8 }}>
+            <NumberField
+              label="End (s)"
+              value={end}
+              placeholder="no end"
+              accepts={(n) => n >= start + MIN_CLIP_SEC}
+              onCommit={(n) => change({ endTimeSec: n === undefined ? undefined : round2(n) })}
+              onNow={() => change({ endTimeSec: round2(Math.max(start + MIN_CLIP_SEC, now())) })}
+            />
+          </div>
+        </>
+      )}
+
+      {mode === 'timeline' && (
+        <p style={hintStyle}>
+          Shown only inside this window during playback, Preview and export. While editing paused it stays faintly visible
+          outside it.
+        </p>
+      )}
+
+      {mode === 'timeline' && isText && (
+        <>
+          <label style={labelStyle}>Animation</label>
+          <select
+            value={a.animIn ?? (linked ? TEXT_ANIM_DEFAULT_KIND : 'none')}
+            style={{ ...inputStyle, marginBottom: 8 }}
+            onChange={(e) => change({ animIn: e.target.value as TextAnimKind })}
+          >
+            {TEXT_ANIM_KINDS.map((k) => (
+              <option key={k.id} value={k.id}>{k.label}</option>
+            ))}
+          </select>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+            <NumberField
+              label="Animation (ms)"
+              value={a.animDurationMs ?? TEXT_ANIM_DEFAULT_DURATION_MS}
+              onCommit={(n) => change({ animDurationMs: n })}
+            />
+            {linked && <NumberField label="Delay (ms)" value={a.animDelayMs ?? 0} onCommit={(n) => change({ animDelayMs: n })} />}
+          </div>
+          <label style={labelStyle}>{linked ? 'When its scenes end' : 'At the end'}</label>
+          <select
+            value={linked ? exit : exit === 'animate' ? 'animate' : 'cut'}
+            style={{ ...inputStyle, marginBottom: 10 }}
+            onChange={(e) => change({ animExit: e.target.value as TextAnimExit })}
+          >
+            {TEXT_ANIM_EXITS.filter((k) => linked || k.id !== 'stay').map((k) => (
+              <option key={k.id} value={k.id}>{k.label}</option>
+            ))}
+          </select>
+        </>
+      )}
+
+      {mode === 'timeline' && isText && cameraScenes.length > 0 && (
+        <>
+          <label style={labelStyle}>Follow camera scenes (optional)</label>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginBottom: 10 }}>
+            {cameraScenes.map((scene, i) => (
+              <label key={scene.id} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: theme.text1 }}>
+                <input
+                  type="checkbox"
+                  checked={a.sceneIds?.includes(scene.id) ?? false}
+                  onChange={(e) => toggleScene(scene.id, e.target.checked)}
+                />
+                {i + 1}. {scene.name}
+              </label>
+            ))}
+          </div>
+        </>
+      )}
+
+      {mode === 'always' && <p style={hintStyle}>This {noun} is on the board for the whole timeline.</p>}
+    </>
+  );
+}
 
 function EdgeProperties({
   edgeId,

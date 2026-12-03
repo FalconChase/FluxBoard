@@ -1,13 +1,21 @@
 /**
- * Pure maths for scene-triggered text animations (see sceneTextClock.ts).
+ * Pure maths for text enter/exit animations (textTiming.ts says when).
  * No canvas, no DOM -- FluxCanvas applies the result.
  */
-import type { SceneTextRun } from './sceneTextClock';
 
-export type TextAnimKind = 'fade' | 'typewriter' | 'slide' | 'pop';
+/** Where an animated text stands against its time window, in ms. */
+export interface SceneTextRun {
+  /** When it came on; absent = not yet. */
+  enterMs?: number;
+  /** When its scenes ended; absent = still in them. */
+  exitMs?: number;
+}
+
+export type TextAnimKind = 'none' | 'fade' | 'typewriter' | 'slide' | 'pop';
 export type TextAnimExit = 'stay' | 'animate' | 'cut';
 
 export const TEXT_ANIM_KINDS: { id: TextAnimKind; label: string }[] = [
+  { id: 'none', label: 'None (just appear)' },
   { id: 'fade', label: 'Fade in / out' },
   { id: 'typewriter', label: 'Typewriter' },
   { id: 'slide', label: 'Slide + fade' },
@@ -59,6 +67,8 @@ export function hasSceneTextAnimation(a: TextAnimFields): boolean {
 export function textAnimStateAt(kind: TextAnimKind, p: number): TextAnimState {
   const q = clamp01(p);
   switch (kind) {
+    case 'none':
+      return { alpha: q > 0 ? 1 : 0, dyEm: 0, scale: 1, chars: 1 };
     case 'typewriter':
       return { alpha: q > 0 ? 1 : 0, dyEm: 0, scale: 1, chars: q };
     case 'slide':

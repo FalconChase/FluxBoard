@@ -25,6 +25,7 @@ import type { TextAnimKind, TextAnimExit } from './textAnimation';
 
 export type AnchorMode = 'board' | 'screen' | 'world';
 export type ScreenPreset = 'top' | 'center' | 'bottom-third';
+export type TimingMode = 'always' | 'timeline';
 
 export interface Annotation {
   id: string;
@@ -108,6 +109,11 @@ export interface Annotation {
   screenPreset?: ScreenPreset;
   /** Screen mode, text only: wrap width as a share of the frame width. */
   maxWidthPct?: number;
+  /** 'always' = on the board at every moment; 'timeline' = only during its
+   * time window (textTiming.ts). Absent on older boards: see timingMode.
+   * Start/end and scenes are kept while 'always', so switching back
+   * restores them. */
+  timing?: TimingMode;
   /** Independent start/end timeframe (Falcon: "lets try independent
    * start/end time" -- explicitly NOT tied to Camera Scenes playback
    * and NOT the sim tick clock, see overlayClock.ts) in SECONDS on
@@ -120,9 +126,9 @@ export interface Annotation {
   startTimeSec?: number;
   endTimeSec?: number;
   /** Scene-triggered text animation (2026-11): ids of the Camera Scenes
-   * this text box belongs to. While Animate Scenes plays, the text
-   * animates in when its scene starts (see sceneTextClock.ts /
-   * textAnimation.ts). Absent/empty = not scene-driven. Text kind only. */
+   * this text box follows. Its time window then comes from those scenes
+   * and it animates in as each run of them starts (textTiming.ts).
+   * Absent/empty = timed by its own start/end. Text kind only. */
   sceneIds?: string[];
   animIn?: TextAnimKind;
   animDurationMs?: number;
@@ -130,21 +136,11 @@ export interface Annotation {
   animExit?: TextAnimExit;
 }
 
-/** Pure timeframe check shared by FluxCanvas's render/hit-test and
- * PropertiesPanel -- both bounds optional and independently
- * inclusive, so an annotation with neither set is always visible. */
-export function isWithinAnnotationTimeframe(a: Annotation, timeSec: number): boolean {
-  if (a.startTimeSec !== undefined && timeSec < a.startTimeSec) return false;
-  if (a.endTimeSec !== undefined && timeSec > a.endTimeSec) return false;
-  return true;
-}
-
-/** True when the annotation has any timeframe restriction at all --
- * used to decide whether the "outside its window" dimmed treatment
- * applies, so the overwhelming majority of annotations (no timeframe
- * set at all) never pay for the edge-case rendering path. */
-export function hasAnnotationTimeframe(a: Annotation): boolean {
-  return a.startTimeSec !== undefined || a.endTimeSec !== undefined;
+/** The annotation's timing, inferred for boards saved before `timing`
+ * existed: anything with a time frame or scenes was timed. */
+export function timingMode(a: Pick<Annotation, 'timing' | 'startTimeSec' | 'endTimeSec' | 'sceneIds'>): TimingMode {
+  if (a.timing) return a.timing;
+  return a.startTimeSec !== undefined || a.endTimeSec !== undefined || (a.sceneIds?.length ?? 0) > 0 ? 'timeline' : 'always';
 }
 
 /**

@@ -32,7 +32,7 @@ import {
 import { SketchLayer, getSketchReshapePoints, applySketchReshapePoints, type Sketch, type SketchAttachment, type SketchSegment } from './sketchLayer';
 import { AnnotationLayer, type AnnotationIconKind } from './annotationLayer';
 import { OverlayClock } from './overlayClock';
-import { SceneTextClock } from './sceneTextClock';
+import { newTextTiming } from './textTiming';
 import { timelineContentEndSec } from './textTimeline';
 import { GuideAudio, pickAudioFiles } from './guideAudio';
 import { TimelinePanel, DEFAULT_TIMELINE_PANEL_HEIGHT } from './TimelinePanel';
@@ -538,7 +538,6 @@ export function App() {
   // "stable singleton, mutated directly" convention as the store
   // above, deliberately separate from Camera Scenes/RUN/HOLD.
   const overlayClock = useMemo(() => new OverlayClock(), []);
-  const sceneTextClock = useMemo(() => new SceneTextClock(), []);
   const guideAudio = useMemo(() => new GuideAudio(), []);
   // Falcon, 2026-09-09 ("can i make my own custom icon library...
   // became preloded on the app?"): a SHARED, app-wide store -- unlike
@@ -593,8 +592,7 @@ export function App() {
    * canvas's render loop (stepScenePlayback), never by timers. */
   const playbackRef = useRef<{ index: number } | null>(null);
 
-  function stopSceneAnimation(keepSceneText = false): void {
-    if (!keepSceneText) sceneTextClock.reset();
+  function stopSceneAnimation(): void {
     playbackRef.current = null;
     setAnimatingSceneId(null);
   }
@@ -603,7 +601,6 @@ export function App() {
     const scene = cameraScenes[index];
     if (!scene) return;
     setAnimatingSceneId(scene.id);
-    sceneTextClock.startScene(scene.id);
     if (moveCamera) jumpToSceneView(scene);
   }
 
@@ -617,10 +614,7 @@ export function App() {
     const step = advancePlayback(cameraSceneTimings(cameraScenes), playback.index, overlayClock.getElapsedSec(), holdUntilSec);
     step.entered.forEach((i, n) => enterScene(i, n === step.entered.length - 1));
     if (step.index === null) {
-      // Natural end: hold the last scene's text state briefly instead of
-      // snapping every text box back to its authoring view.
-      stopSceneAnimation(true);
-      sceneTextClock.finish();
+      stopSceneAnimation();
       return;
     }
     playback.index = step.index;
@@ -825,13 +819,19 @@ export function App() {
       if (!overlayClock.isPlaying()) return;
       const end = timelineContentEndSec(cameraScenesLatestRef.current, annotationLayer.getAll(), guideAudio.getEndSec());
       if (end > 0 && overlayClock.getElapsedSec() >= end) {
-        overlayClock.seekSec(end);
+        // Pause first, so the playhead rests exactly on the end and a clip
+        // ending there still counts as on.
         overlayClock.pause();
+        overlayClock.seekSec(end);
       }
     }, 100);
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [overlayClock]);
+  const sceneSpans = useMemo(
+    () => cameraSceneTimings(cameraScenes).map((t) => ({ id: t.scene.id, startSec: t.startSec, endSec: t.endSec })),
+    [cameraScenes],
+  );
   const cursorStore = useMemo(() => new CursorStore(), []);
   const [isRunning, setIsRunning] = useState(true);
   const fluxCanvasRef = useRef<FluxCanvasHandle | null>(null);
@@ -1413,7 +1413,7 @@ export function App() {
   async function handleToggleRecording(): Promise<void> {
     if (recordingRef.current) {
       if (autoRecordRef.current) {
-        stopSceneAnimation(true);
+        stopSceneAnimation();
         overlayClock.pause();
       }
       await finishRecording();
@@ -2609,7 +2609,8 @@ export function App() {
     if (payload.kind === 'calendar') {
       annotationLayer.add({ id, position, kind: 'calendar' });
     } else if (payload.kind === 'text') {
-      annotationLayer.add({ id, position, kind: 'text' });
+      // New text is a caption on the Timeline, starting at the playhead.
+      annotationLayer.add({ id, position, kind: 'text', ...newTextTiming(overlayClock.getElapsedSec()) });
     } else if (payload.kind === 'custom') {
       annotationLayer.add({ id, position, kind: 'custom', customIconId: payload.customIconId });
     } else {
@@ -3399,7 +3400,7 @@ export function App() {
             onDropAnnotation={handleDropAnnotation}
             customIconLibrary={customIconLibrary}
             overlayClock={overlayClock}
-            sceneTextClock={sceneTextClock}
+            sceneSpans={sceneSpans}
             multiSelectArmed={multiSelectArmed}
             quickSelectFilter={quickSelectFilter}
             moveArmed={moveArmed}
@@ -3453,6 +3454,7 @@ export function App() {
           onSelectCameraScene={handleSelectCameraScene}
           annotationLayer={annotationLayer}
           onSelectAnnotation={(id) => updateSelection({ type: 'annotation', id })}
+          selectedAnnotationId={selection?.type === 'annotation' ? selection.id : null}
           onClose={() => setTimelinePanelOpen(false)}
           height={timelinePanelHeight}
           onResizeHeight={setTimelinePanelHeight}

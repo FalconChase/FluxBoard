@@ -41,10 +41,11 @@ import { isDockCompatible } from '../core/nodes/portCapacity';
 import { scheduleMonthDays, scheduleAmounts, accountOverdraftLimit } from '../core/nodes/account';
 import { normalizeMultiParts, collapseSelection, type Selection } from './selection';
 import { SketchLayer, getSketchReshapePoints, applySketchReshapePoints, type SketchAttachment, type SketchSegment } from './sketchLayer';
-import { AnnotationLayer, type Annotation, type AnnotationIconKind, isWithinAnnotationTimeframe } from './annotationLayer';
+import { AnnotationLayer, type Annotation, type AnnotationIconKind } from './annotationLayer';
 import { OverlayClock } from './overlayClock';
-import { SceneTextClock } from './sceneTextClock';
-import { sceneTextAnimState } from './textAnimation';
+import { TEXT_ANIM_VISIBLE } from './textAnimation';
+import { annotationDisplay, type AnnotationDisplay } from './textTiming';
+import type { SceneSpan } from './textTimeline';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_DEFAULT_FONT_FAMILY } from '../skin/annotationIcons';
 import { isAnimatedIcon, setIconAnimContext, resetIconAnimContext } from '../skin/animatedIcons';
@@ -216,15 +217,13 @@ interface FluxCanvasProps {
    * `customIconId` looks up into — mutated directly like every other
    * store here, read fresh every render loop. */
   customIconLibrary: CustomIconLibrary;
-  /** Falcon, 2026-09-16 ("the text like overlays with timeframe"):
-   * gates annotation visibility (dimmed when outside its own
-   * startTimeSec/endTimeSec window) and drives a screen-anchored
-   * overlay's fixed on-screen position -- mutated directly/read fresh
-   * every render loop, same "stable service object" convention as
+  /** The Timeline clock: decides which timelined annotations are on and
+   * how far into their animation (textTiming.ts) -- read fresh every
+   * render loop, same "stable service object" convention as
    * annotationLayer/sketchLayer above. */
   overlayClock: OverlayClock;
-  /** Scene-triggered text animation state (sceneTextClock.ts). */
-  sceneTextClock: SceneTextClock;
+  /** When each camera scene runs on that clock, for scene-following text. */
+  sceneSpans: readonly SceneSpan[];
 
   /** FBP014 (2026-09-05): while armed, an empty-canvas drag draws a
    * marquee (rubber-band select) instead of panning, and clicking a
@@ -424,10 +423,9 @@ function calendarSize(a: { iconSize?: number }): { w: number; h: number } {
  * size while the rest of the graph scales around it. */
 const ANNOTATION_DEFAULT_FONT_SIZE = 14;
 const ANNOTATION_DEFAULT_COLOR = '#1f2430';
-/** Falcon, 2026-09-16 ("the text like overlays with timeframe"): an
- * annotation currently outside its own startTimeSec/endTimeSec window
- * is still drawn at this opacity (never hidden outright) so it stays
- * findable/editable while scrubbing to a different moment on the
+/** Falcon, 2026-09-16 ("the text like overlays with timeframe"): while
+ * editing a paused board, an annotation outside its time window is drawn
+ * at this opacity so it stays findable/editable while scrubbing to a different moment on the
  * overlay clock -- same "never render as nothing" spirit as a missing
  * custom-icon library entry elsewhere in this file. */
 const ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA = 0.28;
@@ -545,7 +543,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     onDropAnnotation,
     customIconLibrary,
     overlayClock,
-    sceneTextClock,
+    sceneSpans,
     multiSelectArmed,
     quickSelectFilter,
     moveArmed,
@@ -648,6 +646,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
   onFrameRef.current = onFrame;
   const previewRef = useRef(preview);
   previewRef.current = preview;
+  const sceneSpansRef = useRef(sceneSpans);
+  sceneSpansRef.current = sceneSpans;
   const zoomEaseRef = useRef(new ZoomEase());
   const captureRef = useRef<VideoFormat | null>(null);
   const resizeRef = useRef<() => void>(() => {});
@@ -940,6 +940,13 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       return exportFrame(view.width, view.height, frameRatioRef.current);
     }
 
+    /** How the annotation shows right now; null = hidden, so it must not
+     * take clicks either. */
+    function displayOf(a: Annotation): AnnotationDisplay | null {
+      const live = overlayClock.isPlaying() || previewRef.current || captureRef.current !== null;
+      return annotationDisplay(a, sceneSpansRef.current, overlayClock.getElapsedSec(), live);
+    }
+
     function captionLayout(a: Annotation): CaptionLayout {
       const frame = currentFrame();
       const fontPx = captionFontPx(a.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE, frame);
@@ -956,7 +963,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       const sel = selectionRef.current;
       if (sel?.type !== 'annotation') return undefined;
       const a = annotationLayer.get(sel.id);
-      if (!a || a.kind !== 'text' || a.anchorMode !== 'screen') return undefined;
+      if (!a || a.kind !== 'text' || a.anchorMode !== 'screen' || !displayOf(a)) return undefined;
       const layout = captionLayout(a);
       const { width, size } = captionHandles(layout.box);
       const near = (p: Point): boolean => Math.hypot(p.x - local.x, p.y - local.y) <= CAPTION_HANDLE_HIT_PX;
@@ -972,7 +979,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       const frame = currentFrame();
       for (let i = all.length - 1; i >= 0; i--) {
         const a = all[i]!;
-        if (a.anchorMode !== 'screen') continue;
+        if (a.anchorMode !== 'screen' || !displayOf(a)) continue;
         const at = screenPoint(frame, a.position);
         const scale = screenScale(frame);
         if (a.kind === 'text') {
@@ -994,7 +1001,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       const all = annotationLayer.getAll();
       for (let i = all.length - 1; i >= 0; i--) {
         const a = all[i]!;
-        if (a.anchorMode === 'screen') continue;
+        if (a.anchorMode === 'screen' || !displayOf(a)) continue;
         // Falcon, 2026-09-09 ("insert textbox"): a text-kind
         // annotation has no fixed-size icon badge to click on -- a
         // rough width-from-character-count heuristic beats forcing
@@ -1858,8 +1865,6 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // --- Annotations (INSERT tab, Falcon 2026-09-09): free-
       // floating icon+label markers, no simulation meaning -- drawn
       // on top of nodes/paths/sketches so they always read clearly. ---
-      const overlayClockSec = overlayClock.getElapsedSec();
-      sceneTextClock.beginFrame();
       // Board annotations first, in world space; screen overlays on top,
       // laid out inside the export frame and untouched by the camera.
       const exportRect = exportFrame(viewport.width, viewport.height, frameRatioRef.current);
@@ -1871,23 +1876,21 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         /** Screen pixels per annotation size unit. */
         const zoom = onScreen ? screenScale(exportRect) : camera.zoom;
         const isSelected = sel?.type === 'annotation' && sel.id === annotation.id;
-        // Outside its own startTimeSec/endTimeSec window: still drawn
-        // (findable/editable while scrubbing) but heavily dimmed
-        // rather than hidden outright -- see
-        // ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA's own doc comment.
-        const timeframeVisible = isWithinAnnotationTimeframe(annotation, overlayClockSec);
-        // Recordings leave out what only exists to stay findable while
-        // editing: off-time overlays, empty text boxes, missing images.
+        // Off its time window: hidden during playback, Preview and export,
+        // faint while editing a paused board.
+        const display = displayOf(annotation);
+        if (!display) continue;
+        // Recordings also leave out what only exists to stay findable
+        // while editing: empty text boxes, missing images.
         if (
           clean &&
-          (!timeframeVisible ||
-            (annotation.kind === 'text' && !annotation.label) ||
+          ((annotation.kind === 'text' && !annotation.label) ||
             (annotation.kind === 'custom' && !(annotation.customIconId && customIconLibrary.get(annotation.customIconId))))
         ) {
           continue;
         }
         ctx!.save();
-        if (!timeframeVisible) ctx!.globalAlpha = ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA;
+        if (display.dimmed) ctx!.globalAlpha = ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA;
 
         if (annotation.kind === 'calendar') {
           const { w: cw, h: ch } = calendarSize(annotation);
@@ -1960,15 +1963,10 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           const centre = caption
             ? { x: caption.box.x + caption.box.w / 2, y: caption.box.y + caption.box.h / 2 }
             : screen;
-          // Scene-triggered animation (sceneTextClock.ts): alpha / slide /
-          // pop / typewriter on top of the normal draw. Plainly visible
-          // (state = no-op) unless Animate Scenes is playing.
-          const animSceneIds = annotation.sceneIds;
-          const anim =
-            animSceneIds && animSceneIds.length > 0
-              ? sceneTextAnimState(annotation, sceneTextClock.getRun(animSceneIds), sceneTextClock.now())
-              : null;
-          if (anim === null) {
+          // Enter/exit animation: alpha / slide / pop / typewriter on top
+          // of the normal draw.
+          const anim = display.anim;
+          if (anim === TEXT_ANIM_VISIBLE) {
             drawTextLines(ctx!, lines, centre, lineHeight, 1);
           } else if (anim.alpha > 0 && anim.scale > 0 && anim.chars > 0) {
             ctx!.save();

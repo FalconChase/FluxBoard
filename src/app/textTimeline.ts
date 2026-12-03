@@ -1,13 +1,13 @@
 /**
- * Layout maths for the Timeline panel's Text track (2026-11, "each element
- * should have a caption-like block with a duration"). Pure -- no DOM.
+ * Where scene-following text falls on the Timeline, and where the
+ * Timeline's content ends. Pure -- no DOM. (textTiming.ts builds the clips.)
  *
  * A text box assigned to scenes animates in once per STREAK of consecutive
- * assigned scenes (SceneTextClock keeps it up across them instead of
+ * assigned scenes (it stays up across them instead of
  * replaying), so a block is produced for the first scene of each streak:
  * it starts at that scene's start + the box's delay and lasts its duration.
  */
-import type { Annotation } from './annotationLayer';
+import { timingMode, type Annotation } from './annotationLayer';
 import { cameraSceneTimings, type CameraScene } from './cameraScenes';
 import { TEXT_ANIM_DEFAULT_DURATION_MS, TEXT_ANIM_DEFAULT_KIND, type TextAnimKind } from './textAnimation';
 
@@ -32,7 +32,7 @@ export interface TextBlock {
 export function computeTextBlocks(annotations: readonly Annotation[], scenes: readonly SceneSpan[]): TextBlock[] {
   const blocks: Omit<TextBlock, 'lane'>[] = [];
   for (const a of annotations) {
-    if (a.kind !== 'text' || !a.sceneIds || a.sceneIds.length === 0) continue;
+    if (a.kind !== 'text' || !a.sceneIds || a.sceneIds.length === 0 || timingMode(a) === 'always') continue;
     const ids = a.sceneIds;
     scenes.forEach((s, i) => {
       if (!ids.includes(s.id)) return;
@@ -85,7 +85,7 @@ export function timelineContentEndSec(scenes: CameraScene[], annotations: readon
   const timings = cameraSceneTimings(scenes);
   const sceneEnd = timings.length > 0 ? timings[timings.length - 1]!.endSec : 0;
   const annotationEnd = annotations.reduce((m, a) => {
-    if (a.startTimeSec === undefined && a.endTimeSec === undefined) return m;
+    if (timingMode(a) === 'always' || (a.startTimeSec === undefined && a.endTimeSec === undefined)) return m;
     // A caption with only a start stays up long enough to be read.
     return Math.max(m, a.endTimeSec ?? a.startTimeSec! + OPEN_CAPTION_HOLD_SEC);
   }, 0);
