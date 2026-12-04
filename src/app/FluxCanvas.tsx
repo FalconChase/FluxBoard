@@ -36,6 +36,7 @@ import {
   isOrderType,
   marketCardRect,
 } from '../skin/marketSkin';
+import { CORNERS, backdropBox, backdropPicture, cornerAt, cornerPoint, inBox, pictureAspect, resizeFromCorner, type Box, type Corner } from '../skin/backdrop';
 import { LadderAnimator } from '../skin/orderBlocks';
 import { drawProgressCard, progressSeries, progressSymbol } from '../skin/progressSkin';
 import { progressHistory } from '../core/nodes/progress';
@@ -233,6 +234,8 @@ interface FluxCanvasProps {
    * creation (a native HTML5 drag-and-drop, which App.tsx alone can
    * generate an id for) round-trips through a prop. */
   annotationLayer: AnnotationLayer;
+  /** A plain click landed on bare locked map, which lets it through. */
+  onLockedBackdropClick: () => void;
   onDropAnnotation: (
     payload:
       | { kind: 'icon'; icon: AnnotationIconKind }
@@ -512,6 +515,9 @@ function annotationFont(annotation: Annotation, zoom: number): string {
  * would-be-redundant second point never gets committed in the first
  * place. */
 const SKETCH_DOUBLE_CLICK_MS = 400;
+/** A backdrop's corner handles: size, and how near a press must land. */
+const BACKDROP_HANDLE_SCALE = 1.35;
+const BACKDROP_HANDLE_REACH_PX = 14;
 /** Endpoint-dot colors for a live wire/sketch drag preview (Falcon,
  * 2026-09-05: red at the fixed origin/outgoing end, green at the
  * moving head/incoming end). Previously shared with a per-node port-
@@ -576,6 +582,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     onCreateSketch,
     annotationLayer,
     onDropAnnotation,
+    onLockedBackdropClick,
     customIconLibrary,
     overlayClock,
     sceneSpans,
@@ -655,6 +662,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
   onCreateSketchRef.current = onCreateSketch;
   const onDropAnnotationRef = useRef(onDropAnnotation);
   onDropAnnotationRef.current = onDropAnnotation;
+  const onLockedBackdropClickRef = useRef(onLockedBackdropClick);
+  onLockedBackdropClickRef.current = onLockedBackdropClick;
   const multiSelectArmedRef = useRef(multiSelectArmed);
   multiSelectArmedRef.current = multiSelectArmed;
   const quickSelectFilterRef = useRef(quickSelectFilter);
@@ -833,6 +842,58 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       }
       return img;
     }
+    // Backdrops (maps, illustrations) behind the whole board. Keyed by
+    // the picture's URL, which changes with theme, tint and opacity.
+    const backdropImages = new Map<string, HTMLImageElement>();
+    const shownBackdrops = new Map<string, HTMLImageElement>();
+
+    /** The picture to draw now; the previous one covers a restyle while it loads. */
+    function backdropArt(a: Annotation): { img: HTMLImageElement; alpha: number } | undefined {
+      const entry = a.customIconId ? findPicture(customIconLibrary, a.customIconId) : undefined;
+      if (!entry || !a.backdrop) return undefined;
+      const picture = backdropPicture(entry.dataUrl, a.backdrop, boardTone(CANVAS_THEMES[canvasBackgroundRef.current].background));
+      let img = backdropImages.get(picture.url);
+      if (!img) {
+        img = new Image();
+        img.src = picture.url;
+        if (backdropImages.size > 40) backdropImages.clear();
+        backdropImages.set(picture.url, img);
+      }
+      if (img.complete && img.naturalWidth > 0) shownBackdrops.set(a.id, img);
+      const shown = shownBackdrops.get(a.id);
+      return shown ? { img: shown, alpha: picture.alpha } : undefined;
+    }
+
+    /** The whole picture's rectangle on the board, empty space included. */
+    function backdropRect(a: Annotation) {
+      const entry = a.customIconId ? findPicture(customIconLibrary, a.customIconId) : undefined;
+      const declared = entry ? pictureAspect(entry.dataUrl) : undefined;
+      const img = declared ? undefined : backdropArt(a)?.img;
+      return backdropBox(a.position, a.backdrop!, declared ?? (img ? img.naturalWidth / img.naturalHeight : 1.6));
+    }
+
+    /** Topmost backdrop under the point. Locked ones only answer a double-click. */
+    function hitTestBackdrop(worldPoint: Point, includeLocked: boolean): string | undefined {
+      const all = annotationLayer.getAll();
+      for (let i = all.length - 1; i >= 0; i--) {
+        const a = all[i]!;
+        if (!a.backdrop || (a.backdrop.locked && !includeLocked) || !displayOf(a)) continue;
+        if (inBox(backdropRect(a), worldPoint)) return a.id;
+      }
+      return undefined;
+    }
+
+    /** A resize corner of the selected, unlocked backdrop. */
+    function hitTestBackdropHandle(worldPoint: Point): { id: string; corner: Corner; box: Box } | undefined {
+      const sel = selectionRef.current;
+      if (sel?.type !== 'annotation') return undefined;
+      const a = annotationLayer.get(sel.id);
+      if (!a?.backdrop || a.backdrop.locked || !displayOf(a)) return undefined;
+      const box = backdropRect(a);
+      const corner = cornerAt(box, worldPoint, BACKDROP_HANDLE_REACH_PX / camera.zoom);
+      return corner ? { id: a.id, corner, box } : undefined;
+    }
+
     // Animation-only clock (belt scroll phase, circling item spin) —
     // deliberately separate from the sim driver's own clock and from
     // raw wall time: it only advances while the driver is actually
@@ -1051,7 +1112,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       const frame = currentFrame();
       for (let i = all.length - 1; i >= 0; i--) {
         const a = all[i]!;
-        if (a.anchorMode !== 'screen' || !displayOf(a)) continue;
+        if (a.anchorMode !== 'screen' || a.backdrop || !displayOf(a)) continue;
         const at = screenPoint(frame, a.position);
         const scale = screenScale(frame);
         if (a.kind === 'text') {
@@ -1073,7 +1134,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       const all = annotationLayer.getAll();
       for (let i = all.length - 1; i >= 0; i--) {
         const a = all[i]!;
-        if (a.anchorMode === 'screen' || !displayOf(a)) continue;
+        if (a.anchorMode === 'screen' || a.backdrop || !displayOf(a)) continue;
         // Falcon, 2026-09-09 ("insert textbox"): a text-kind
         // annotation has no fixed-size icon badge to click on -- a
         // rough width-from-character-count heuristic beats forcing
@@ -1385,7 +1446,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         if (t >= 1) cameraTweenRef.current = null;
       }
 
+      const cornerCursor = backdropResize?.corner ?? hoveredCorner;
       canvas!.style.cursor =
+        cornerCursor ? (cornerCursor === 'nw' || cornerCursor === 'se' ? 'nwse-resize' : 'nesw-resize') :
         placementKindRef.current ||
         armedEdgeStyleRef.current ||
         sketchArmedRef.current ||
@@ -1405,6 +1468,20 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       ctx!.fillRect(0, 0, viewport.width, viewport.height);
 
       if (showGridRef.current) drawGrid(ctx!, camera, viewport, gridSpacingRef.current, canvasTheme.grid);
+
+      // Backdrops: over the grid, under every wire, node and annotation.
+      for (const a of annotationLayer.getAll()) {
+        if (!a.backdrop) continue;
+        const display = displayOf(a);
+        const art = display && backdropArt(a);
+        if (!art) continue;
+        const box = backdropRect(a);
+        const at = camera.worldToScreen({ x: box.x, y: box.y }, viewport);
+        ctx!.save();
+        ctx!.globalAlpha = art.alpha * (display.dimmed ? ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA : 1);
+        ctx!.drawImage(art.img, at.x, at.y, box.w * camera.zoom, box.h * camera.zoom);
+        ctx!.restore();
+      }
 
       // Culling: only draw entities whose position intersects the
       // visible world rect (design doc §3 — virtualization).
@@ -1842,7 +1919,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       }
       const annotationFrames = new Map<string, CharacterFrame>();
       for (const a of annotationLayer.getAll()) {
-        if (a.kind !== 'custom' || !a.customIconId || !(a.reactive || isMultiState(customIconLibrary, a.customIconId))) continue;
+        if (a.kind !== 'custom' || a.backdrop || !a.customIconId || !(a.reactive || isMultiState(customIconLibrary, a.customIconId))) continue;
         annotationFrames.set(a.id, characters.frame(`a:${a.id}`, a.customIconId, a.reactive ?? {}, undefined, characterSources, moodClock, a.badge ? undefined : tone));
       }
 
@@ -2023,7 +2100,28 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // laid out inside the export frame and untouched by the camera.
       const exportRect = exportFrame(viewport.width, viewport.height, frameRatioRef.current);
       const all = annotationLayer.getAll();
-      const ordered = [...all.filter((a) => a.anchorMode !== 'screen'), ...all.filter((a) => a.anchorMode === 'screen')];
+      const ordered = [...all.filter((a) => !a.backdrop && a.anchorMode !== 'screen'), ...all.filter((a) => !a.backdrop && a.anchorMode === 'screen')];
+      // The selected backdrop's outline sits above the board so it can be seen.
+      const picked = sel?.type === 'annotation' ? annotationLayer.get(sel.id) : undefined;
+      if (picked?.backdrop && displayOf(picked)) {
+        const box = backdropRect(picked);
+        const at = camera.worldToScreen({ x: box.x, y: box.y }, viewport);
+        const w = box.w * camera.zoom;
+        const h = box.h * camera.zoom;
+        ctx!.save();
+        // White under blue dashes, so the frame reads on light and dark boards.
+        ctx!.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx!.lineWidth = 3.5;
+        ctx!.strokeRect(at.x, at.y, w, h);
+        ctx!.setLineDash([8, 5]);
+        ctx!.strokeStyle = picked.backdrop.locked ? '#f59e0b' : '#2563eb';
+        ctx!.lineWidth = 2;
+        ctx!.strokeRect(at.x, at.y, w, h);
+        ctx!.restore();
+        if (!picked.backdrop.locked) {
+          for (const corner of CORNERS) drawCardHandle(ctx!, camera.worldToScreen(cornerPoint(box, corner), viewport), BACKDROP_HANDLE_SCALE);
+        }
+      }
       for (const annotation of ordered) {
         const onScreen = annotation.anchorMode === 'screen';
         const screen = onScreen ? screenPoint(exportRect, annotation.position) : camera.worldToScreen(annotation.position, viewport);
@@ -2346,6 +2444,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       | 'sketch-down'
       | 'sketch-move'
       | 'caption-resize'
+      | 'backdrop-resize'
       | 'annotation-down'
       | 'annotation-move'
       | 'wire'
@@ -2481,6 +2580,10 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     // repositioning would apply on release. Purely a display overlay,
     // same "propose, never mutate" split as everything else here.
     let dockGapHud: { screenPoint: Point; gapWorld: number } | undefined;
+
+    let backdropResize: { id: string; corner: Corner; box: Box } | undefined;
+    /** The resize corner under a resting pointer, for the cursor. */
+    let hoveredCorner: Corner | undefined;
 
     let captionResize:
       | { id: string; handle: 'width' | 'size'; centre: Point; startDistance: number; startFontSize: number }
@@ -2652,6 +2755,13 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         return;
       }
 
+      const backdropHandle = hitTestBackdropHandle(worldPoint);
+      if (backdropHandle) {
+        pointerMode = 'backdrop-resize';
+        backdropResize = backdropHandle;
+        return;
+      }
+
       const resizeId = multiSelectArmedRef.current ? undefined : hitTestCardHandle(worldPoint);
       if (resizeId) {
         pointerMode = 'card-resize';
@@ -2701,7 +2811,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         return;
       }
 
-      const annotationHit = hitTestAnnotation(worldPoint);
+      const annotationHit = hitTestAnnotation(worldPoint) ?? (multiSelectArmedRef.current ? undefined : hitTestBackdrop(worldPoint, false));
       if (annotationHit) {
         beginAnnotationPress(annotationHit, e);
         return;
@@ -2838,6 +2948,16 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const dy = current.y - sketchMoveOriginWorld.y;
         const points = sketchMoveOriginalPoints.map((p) => ({ x: p.x + dx, y: p.y + dy }));
         sketchLayer.update(pendingSketchHitId, { points });
+      }
+
+      if (pointerMode === 'backdrop-resize' && backdropResize) {
+        const a = annotationLayer.get(backdropResize.id);
+        // A mere click on a handle leaves the size alone.
+        if (a?.backdrop && totalMove > CLICK_MOVE_THRESHOLD_PX) {
+          const { width, position } = resizeFromCorner(backdropResize.box, backdropResize.corner, toWorld(e.clientX, e.clientY));
+          annotationLayer.update(a.id, { position, backdrop: { ...a.backdrop, width } });
+        }
+        return;
       }
 
       if (pointerMode === 'caption-resize' && captionResize) {
@@ -3175,6 +3295,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         onSelectRef.current({ type: 'sketch', id: pendingSketchHitId });
       } else if (pointerMode === 'annotation-down' && isClick && pendingAnnotationHitId) {
         onSelectRef.current({ type: 'annotation', id: pendingAnnotationHitId });
+      } else if (pointerMode === 'backdrop-resize' && backdropResize) {
+        onSelectRef.current({ type: 'annotation', id: backdropResize.id });
+        backdropResize = undefined;
       } else if (pointerMode === 'caption-resize' && captionResize) {
         // A fresh selection object, so the panel re-reads size and width.
         onSelectRef.current({ type: 'annotation', id: captionResize.id });
@@ -3270,6 +3393,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         onSelectRef.current({ type: 'edge', id: pendingEdgeHitId });
       } else if (pointerMode === 'pan' && isClick) {
         onSelectRef.current(null);
+        // Say why a click on a locked map did nothing.
+        if (e.button === 0 && hitTestBackdrop(worldPoint, true)) onLockedBackdropClickRef.current();
       } else if (pointerMode === 'marquee' && marqueeOrigin && marqueeCurrent) {
         // FBP014 (2026-09-05), scoped by Falcon's quick-select filter
         // (2026-09-05): which kind of item counts as "inside" the
@@ -3413,6 +3538,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
      * every hover, dragging or not, and clears to null on pointer
      * leave. */
     function onHoverMove(e: PointerEvent): void {
+      hoveredCorner = pointerMode === 'idle' && !previewRef.current ? hitTestBackdropHandle(toWorld(e.clientX, e.clientY))?.corner : undefined;
       onCursorWorldPositionChangeRef.current?.(toWorld(e.clientX, e.clientY));
       // Falcon, 2026-09-05 ("l3 connected non linear paths"): a multi-
       // segment chain is built from individual clicks, not one
@@ -3440,6 +3566,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       }
     }
     function onHoverLeave(): void {
+      hoveredCorner = undefined;
       onCursorWorldPositionChangeRef.current?.(null);
     }
 
@@ -3460,6 +3587,19 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       }
     }
 
+    // A locked backdrop ignores clicks and drags; double-clicking bare
+    // map unlocks and selects it.
+    function onDoubleClick(e: MouseEvent): void {
+      if (previewRef.current || sketchArmedRef.current || measureArmedRef.current || multiSelectArmedRef.current) return;
+      const worldPoint = toWorld(e.clientX, e.clientY);
+      if (hitTestNode(worldPoint) || hitTestEdge(worldPoint) || hitTestSketch(worldPoint) || hitTestAnnotation(worldPoint)) return;
+      const id = hitTestBackdrop(worldPoint, true);
+      if (!id) return;
+      const backdrop = annotationLayer.get(id)!.backdrop!;
+      if (backdrop.locked) annotationLayer.update(id, { backdrop: { ...backdrop, locked: false } });
+      onSelectRef.current({ type: 'annotation', id });
+    }
+    canvas.addEventListener('dblclick', onDoubleClick);
     canvas.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
@@ -3508,6 +3648,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       cameraRef.current = null;
       window.removeEventListener('resize', resize);
       resizeObserver?.disconnect();
+      canvas.removeEventListener('dblclick', onDoubleClick);
       canvas.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);

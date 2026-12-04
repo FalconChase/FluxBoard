@@ -6,6 +6,7 @@ import { advancePlayback, sceneIndexAt } from './scenePlayback';
 import { createAutosave } from './autosave';
 import { createCommitScheduler } from './commitScheduler';
 import { ProjectsHub, type HubTab } from './ProjectsHub';
+import { findMap } from '../skin/maps';
 import { nodeKindLabel } from '../skin/nodeSkin';
 import { MAX_ORDER_BOOKS, nextCompany, MARKET_VERBS, type MarketVerb } from '../core/market';
 import { NameProjectDialog, SaveTemplateDialog } from './TemplateDialogs';
@@ -787,7 +788,7 @@ export function App() {
   // sideward"): LeftPanel shows a full tool list when a "More" (or
   // "Scenes") tile asks for it. 'none' = no rail, the canvas gets the
   // width. Changing ribbon tab closes it, except onto INSERT.
-  const [leftPanelView, setLeftPanelView] = useState<'icons' | 'nodes' | 'paths' | 'modify' | 'cameraScenes' | 'none'>('none');
+  const [leftPanelView, setLeftPanelView] = useState<'icons' | 'nodes' | 'paths' | 'modify' | 'cameraScenes' | 'objects' | 'none'>('none');
   const [armedEdgeStyle, setArmedEdgeStyle] = useState<EdgeStyle | null>(null);
   // Planning sketches (Falcon, 2026-09-03): pure visual scratch lines,
   // no simulation meaning, not tied to any node — sketchArmed mirrors
@@ -1939,6 +1940,10 @@ export function App() {
    * ~2.6s, then reverts to whatever contextual hint would normally be
    * there — used at every silent-rejection point below (Falcon,
    * 2026-09-05). */
+  function toggleObjectsPanel(): void {
+    setLeftPanelView((view) => (view === 'objects' ? 'none' : 'objects'));
+  }
+
   function flashMessage(message: string): void {
     setTransientMessage(message);
     if (transientMessageTimeoutRef.current !== null) window.clearTimeout(transientMessageTimeoutRef.current);
@@ -2917,12 +2922,22 @@ export function App() {
     } else if (payload.kind === 'text') {
       // New text is a caption on the Timeline, starting at the playhead.
       annotationLayer.add({ id, position, kind: 'text', ...newTextTiming(overlayClock.getElapsedSec()) });
+    } else if (payload.kind === 'custom' && findMap(payload.customIconId)) {
+      // Maps arrive as backdrops, unlocked so they can be placed first.
+      annotationLayer.add({ id, position, kind: 'custom', customIconId: payload.customIconId, backdrop: { width: findMap(payload.customIconId)!.boardWidth } });
     } else if (payload.kind === 'custom') {
       annotationLayer.add({ id, position, kind: 'custom', customIconId: payload.customIconId, ...(character ? { iconSize: freeCharacterSize(character) } : {}) });
     } else {
       annotationLayer.add({ id, position, kind: 'icon', icon: payload.icon });
     }
     updateSelection({ type: 'annotation', id });
+  }
+
+  function handleUnlockBackdrops(): void {
+    const locked = annotationLayer.getAll().filter((a) => a.backdrop?.locked);
+    for (const a of locked) annotationLayer.update(a.id, { backdrop: { ...a.backdrop!, locked: false } });
+    const top = locked[locked.length - 1];
+    if (top) updateSelection({ type: 'annotation', id: top.id });
   }
 
   /** Falcon, 2026-09-09 ("import svgs or images for user custom" —
@@ -3575,7 +3590,8 @@ export function App() {
         activeTab={activeRibbonTab}
         onTabChange={(tab) => {
           setActiveRibbonTab(tab);
-          if (tab !== 'insert') setLeftPanelView('none');
+          // The objects list stays up whichever tab is showing.
+          if (tab !== 'insert') setLeftPanelView((view) => (view === 'objects' ? view : 'none'));
         }}
         armedKind={placementKind}
         onArmKind={handleArmNodeKind}
@@ -3629,10 +3645,13 @@ export function App() {
         onImportCustomIcon={handleImportCustomIcon}
         onDeleteCustomIcon={handleDeleteCustomIcon}
         onShowMoreIcons={() => setLeftPanelView('icons')}
+        onUnlockBackdrops={handleUnlockBackdrops}
         onShowMoreNodes={() => setLeftPanelView('nodes')}
         onShowMorePaths={() => setLeftPanelView('paths')}
         onShowMoreModify={() => setLeftPanelView('modify')}
         onShowCameraScenes={() => setLeftPanelView('cameraScenes')}
+        onShowObjects={toggleObjectsPanel}
+        objectsShown={leftPanelView === 'objects'}
         isAnimatingScenes={animatingSceneId !== null}
         canAnimateScenes={cameraScenes.length > 0}
         onToggleSceneAnimation={handleToggleSceneAnimation}
@@ -3647,6 +3666,15 @@ export function App() {
         <div style={editorChrome}>
         <LeftPanel
           view={leftPanelView}
+          objects={{
+            sources: { graph, floorLayout, skinConfig, annotationLayer, sketchLayer, customIconLibrary },
+            selection,
+            onSelect: updateSelection,
+            onLocate: (at) => {
+              const view = fluxCanvasRef.current?.getCameraSnapshot();
+              if (view) fluxCanvasRef.current?.jumpToCamera(at.x, at.y, view.zoom, { kind: 'smooth', speed: 'fast' });
+            },
+          }}
           onClose={() => setLeftPanelView('none')}
           cameraScenes={cameraScenes}
           activeCameraSceneId={selectedCameraSceneId}
@@ -3720,6 +3748,7 @@ export function App() {
             onCreateSketch={handleCreateSketch}
             annotationLayer={annotationLayer}
             onDropAnnotation={handleDropAnnotation}
+            onLockedBackdropClick={() => flashMessage('That map is locked. Double-click it, or open Objects (bottom left), to unlock it.')}
             customIconLibrary={customIconLibrary}
             overlayClock={overlayClock}
             sceneSpans={sceneSpans}
@@ -3867,6 +3896,8 @@ export function App() {
       <div style={editorChrome}>
       <StatusBar
         isRunning={isRunning}
+        onToggleObjects={toggleObjectsPanel}
+        objectsShown={leftPanelView === 'objects'}
         onPlayPauseClick={handlePlayPauseClick}
         onResetClick={requestResetSimulation}
         instructionText={instructionText}

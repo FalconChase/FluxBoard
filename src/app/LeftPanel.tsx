@@ -1,6 +1,7 @@
 import { IconLibraryPanel } from './IconLibraryPanel';
 import { NodesOverflowPanel, PathsOverflowPanel, ModifyOverflowPanel, type QuickSelectKind } from './Ribbon';
 import { CameraScenesPanel } from './CameraScenesPanel';
+import { ObjectsPanel, type ObjectsPanelProps } from './ObjectsPanel';
 import type { CameraScene } from './cameraScenes';
 import type { NodeKind } from '../core/types';
 import type { EdgeStyle } from '../skin/pathSkin';
@@ -14,7 +15,9 @@ interface LeftPanelProps {
    * rail is only mounted while one is open (App.tsx owns the state), so
    * the canvas otherwise reaches the window's left edge. Projects live
    * in ProjectsHub. */
-  view: 'icons' | 'nodes' | 'paths' | 'modify' | 'cameraScenes';
+  view: 'icons' | 'nodes' | 'paths' | 'modify' | 'cameraScenes' | 'objects';
+  /** The 'objects' view's data/handlers. */
+  objects: ObjectsPanelProps;
   onClose: () => void;
 
   /** Camera Scenes (2026-09-15, second pass, cameraScenes.ts) — the
@@ -60,6 +63,7 @@ interface LeftPanelProps {
  * the icons to be in the left side pannel never to collapse the ribbon"). */
 export function LeftPanel({
   view,
+  objects,
   onClose,
   cameraScenes,
   activeCameraSceneId,
@@ -147,6 +151,7 @@ export function LeftPanel({
           onBack={onClose}
         />
       )}
+      {view === 'objects' && <ObjectsPanel {...objects} onClose={onClose} />}
       {view === 'cameraScenes' && (
         <>
           <button type="button" onClick={onClose} style={{ ...overflowBackButtonStyle, margin: '10px 10px 0' }}>

@@ -9,6 +9,9 @@ import { scheduleMonthDays, scheduleAmounts } from '../core/nodes/account';
 import { hasSignalInput, watchedNodeIds, defaultVerbForTargetKind, resolveOperandEdges } from '../core/nodes/index';
 import { MOOD_VERBS, isMoodVerb } from '../core/nodes/mood';
 import { NodeCharacterFields, ReactiveFields, type ImportPicture } from './CharacterFields';
+import { BackdropFields } from './BackdropFields';
+import { BACKDROP_LIMITS } from '../skin/backdrop';
+import { findMap } from '../skin/maps';
 import { findPicture, isMultiState, moodPicture } from '../skin/reactiveCharacter';
 import { compassLabel } from '../skin/octagon';
 import { returnHandling } from '../core/returnHandling';
@@ -4145,6 +4148,30 @@ function AnnotationProperties({
   const customEntry = isCustom && annotation.customIconId ? findPicture(customIconLibrary, annotation.customIconId) : undefined;
   const isCharacter = !!customEntry && isMultiState(customIconLibrary, customEntry.id);
 
+  /** Turns a picture into a locked map behind the board. */
+  function lockAsBackground(): void {
+    const a = annotationLayer.get(annotationId);
+    if (!a) return;
+    const position = a.anchorMode === 'screen' ? (a.boardPosition ?? { x: 0, y: 0 }) : a.position;
+    annotationLayer.update(annotationId, { anchorMode: 'board', position, reactive: undefined, backdrop: { width: BACKDROP_LIMITS.defaultW, locked: true } });
+    setReactiveRevision((n) => n + 1);
+  }
+
+  if (annotation.backdrop && customEntry) {
+    return (
+      <div>
+        <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 2 }}>Map / backdrop · {customEntry.name}</div>
+        <p style={{ fontSize: 12, color: theme.text3, lineHeight: 1.5 }}>An illustration behind the board — no ports, no simulation effect.</p>
+        <BackdropFields annotationId={annotationId} annotationLayer={annotationLayer} dataUrl={customEntry.dataUrl} removable={!findMap(customEntry.id)} onRemoved={() => setReactiveRevision((n) => n + 1)} />
+        <TimingSection annotationId={annotationId} annotationLayer={annotationLayer} cameraScenes={cameraScenes} overlayClock={overlayClock} />
+        <div style={sectionTitleStyle}>Danger zone</div>
+        <button type="button" onClick={onDelete} style={{ ...smallButtonStyle, width: '100%', color: theme.danger, borderColor: theme.dangerSoft }}>
+          Delete map
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div>
       <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 2 }}>
@@ -4166,6 +4193,15 @@ function AnnotationProperties({
         <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 10 }}>
           <img src={moodPicture(customIconLibrary, customEntry.id, undefined, 'neutral')} alt={customEntry.name} style={{ width: 48, height: 48, objectFit: 'contain', background: isCharacter ? '#ffffff' : undefined, borderRadius: 6 }} />
         </div>
+      )}
+
+      {isCustom && customEntry && !isCharacter && (
+        <>
+          <button type="button" onClick={lockAsBackground} style={{ ...smallButtonStyle, width: '100%', fontWeight: 700, marginBottom: 4 }}>
+            🔓 Lock as Background
+          </button>
+          <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5 }}>For a map or illustration: enlarges it behind all nodes and wires, with its own width, line opacity and tint.</p>
+        </>
       )}
 
       {isCustom && customEntry && (

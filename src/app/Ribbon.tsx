@@ -21,7 +21,9 @@ import { hexWithAlpha } from '../skin/canvasUtil';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_ICON_LABEL, ANNOTATION_ICON_ORDER } from '../skin/annotationIcons';
 import type { AnnotationIconKind } from './annotationLayer';
 import { FEATURED_CHARACTERS } from '../skin/characters';
-import { imageStates, moodImageUrl } from '../skin/reactiveSvg';
+import { MAPS, findMap } from '../skin/maps';
+import { backdropPicture } from '../skin/backdrop';
+import { INK_ON_PAPER, imageStates, moodImageUrl } from '../skin/reactiveSvg';
 import type { CustomIconDef, CustomIconLibrary } from '../skin/customIconLibrary';
 import { InfoTooltip } from './InfoTooltip';
 import { overflowRowStyle, overflowRowLabelStyle, overflowPanelListStyle, overflowBackButtonStyle, overflowSectionLabelStyle } from './overflowRowStyle';
@@ -274,6 +276,7 @@ interface RibbonProps {
    * the Icons group below) -- this opens LeftPanel's full icon
    * library view (App.tsx owns that state) for the rest. */
   onShowMoreIcons: () => void;
+  onUnlockBackdrops: () => void;
   /** Falcon, 2026-09-09 ("the same from nodes sections, paths and
    * modify... for uniformity"): same idea, one overflow view per
    * group -- each opens LeftPanel's full list for that group. */
@@ -288,6 +291,8 @@ interface RibbonProps {
    * the one entry point into it, same role onShowMoreNodes etc. play
    * for their own overflow views. */
   onShowCameraScenes: () => void;
+  onShowObjects: () => void;
+  objectsShown: boolean;
   onNewFromTemplate: () => void;
   onSaveAsTemplate: () => void;
   /** Animate Scenes (Falcon, third pass: "Animations section on the
@@ -420,10 +425,13 @@ export function Ribbon({
   onImportCustomIcon,
   onDeleteCustomIcon,
   onShowMoreIcons,
+  onUnlockBackdrops,
   onShowMoreNodes,
   onShowMorePaths,
   onShowMoreModify,
   onShowCameraScenes,
+  onShowObjects,
+  objectsShown,
   onNewFromTemplate,
   onSaveAsTemplate,
   isAnimatingScenes,
@@ -724,6 +732,17 @@ export function Ribbon({
               </div>
             </RibbonGroup>
             <RibbonGroup
+              title="Maps / Backdrops"
+              info="Drag a map onto the canvas. Place and size it, then Lock as Background in Properties and build on top of it. Double-click a locked map, or press Unlock, to unlock it again. For another country, import its .svg under Custom, drag it on, and choose Lock as Background."
+            >
+              <div style={{ display: 'flex', gap: 4, alignItems: 'flex-start' }}>
+                {MAPS.map((map) => (
+                  <CustomIconSwatchButton key={map.id} icon={map} />
+                ))}
+                <MoreTileButton label="Unlock" title="Unlock every locked background" onClick={onUnlockBackdrops} />
+              </div>
+            </RibbonGroup>
+            <RibbonGroup
               title="Custom (shared)"
               info="Import your own SVG or image (e.g. from Iconbuddy) — available in every project from then on, not just this one. Drag onto the canvas the same way as a built-in icon."
             >
@@ -852,7 +871,14 @@ export function Ribbon({
           </RibbonGroup>
         )}
 
-        {activeTab === 'layers' && <PlaceholderTabContent tab={activeTab} />}
+        {activeTab === 'layers' && (
+          <>
+            <RibbonGroup title="Objects" info="Lists everything on the canvas: maps, nodes, paths, text and sketches. Click a row to select it, the padlock to lock or unlock it, the target to centre it on screen. Also on the status bar.">
+              <MoreTileButton label={objectsShown ? 'Hide' : 'Objects'} title="List everything on the canvas" onClick={onShowObjects} />
+            </RibbonGroup>
+            <PlaceholderTabContent tab={activeTab} />
+          </>
+        )}
       </div>
     </div>
   );
@@ -1656,6 +1682,9 @@ function TextBoxSwatchButton() {
  * raster import). A small "×" appears on hover to delete it from the
  * shared library — no confirmation dialog (matches this app's other
  * single-click destructive actions, e.g. Delete node/edge/sketch). */
+/** A map's outline is too fine for a tile, so tiles show its silhouette. */
+const THUMB_BACKDROP = { width: 100, tint: '#475569', fillOpacity: 1, lineOpacity: 1 };
+
 function CustomIconSwatchButton({ icon, onDelete }: { icon: CustomIconDef; onDelete?: () => void }) {
   const [hovered, setHovered] = useState(false);
   return (
@@ -1675,9 +1704,9 @@ function CustomIconSwatchButton({ icon, onDelete }: { icon: CustomIconDef; onDel
         style={swatchButtonStyle(false)}
       >
         <img
-          src={moodImageUrl(icon.dataUrl, 'neutral')}
+          src={findMap(icon.id) ? backdropPicture(icon.dataUrl, THUMB_BACKDROP, INK_ON_PAPER).url : moodImageUrl(icon.dataUrl, 'neutral')}
           alt={icon.name}
-          style={{ width: 28, height: 28, objectFit: 'contain', background: imageStates(icon.dataUrl).length > 0 ? '#ffffff' : undefined, borderRadius: 4 }}
+          style={{ width: 28, height: 28, objectFit: 'contain', background: imageStates(icon.dataUrl).length > 0 || findMap(icon.id) ? '#ffffff' : undefined, borderRadius: 4 }}
         />
         <span style={{ ...swatchLabelStyle, maxWidth: 44, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {icon.name}

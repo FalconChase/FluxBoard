@@ -1,6 +1,7 @@
 import { MoodTracker, commandedMood, moodSubject, readMood, MOODS, type Mood, type MoodDeps, type MoodSetting } from '../core/nodes/mood';
 import type { EdgeId, NodeId } from '../core/types';
 import { BUILTIN_CHARACTERS, isBuiltinCharacter, isCartoon } from './characters';
+import { findMap } from './maps';
 import { isFigure } from './figures';
 import type { CustomIconDef, CustomIconLibrary } from './customIconLibrary';
 import { moodMotion, STILL, type MoodMotion } from './moodMotion';
@@ -53,7 +54,7 @@ export function boardTone(background: string): Tone {
 export const MOOD_BADGE: Record<Mood, string> = { neutral: '#ffffff', happy: '#dcfce7', worried: '#fef3c7', sad: '#fee2e2' };
 
 export function findPicture(library: CustomIconLibrary, id: string): CustomIconDef | undefined {
-  return BUILTIN_CHARACTERS.find((c) => c.id === id) ?? library.get(id);
+  return BUILTIN_CHARACTERS.find((c) => c.id === id) ?? findMap(id) ?? library.get(id);
 }
 
 /** Whether a library picture changes with mood by itself. */

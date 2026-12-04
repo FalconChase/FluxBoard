@@ -7,6 +7,9 @@ interface StatusBarProps {
   onPlayPauseClick: () => void;
   /** Opens the "Reset to Day 1?" confirmation. */
   onResetClick: () => void;
+  /** Shows or hides the list of everything on the canvas. */
+  onToggleObjects: () => void;
+  objectsShown: boolean;
   instructionText: string;
   /** Live world-space cursor position. A store rather than a value, so
    * hovering the canvas re-renders only the readout. */
@@ -28,7 +31,7 @@ interface StatusBarProps {
  * visibility now that the toggle itself moved into the ribbon's VIEW
  * tab.
  */
-export function StatusBar({ isRunning, onPlayPauseClick, onResetClick, instructionText, cursorStore, snapToGrid, gridSpacing, isWarning }: StatusBarProps) {
+export function StatusBar({ isRunning, onPlayPauseClick, onResetClick, onToggleObjects, objectsShown, instructionText, cursorStore, snapToGrid, gridSpacing, isWarning }: StatusBarProps) {
   return (
     <footer
       style={{
@@ -43,6 +46,26 @@ export function StatusBar({ isRunning, onPlayPauseClick, onResetClick, instructi
         flexShrink: 0,
       }}
     >
+      <button
+        type="button"
+        onClick={onToggleObjects}
+        aria-pressed={objectsShown}
+        title="List everything on the canvas, to select, find or unlock it"
+        style={{
+          flexShrink: 0,
+          padding: '5px 12px',
+          fontSize: 13,
+          fontWeight: 600,
+          fontFamily: 'system-ui, sans-serif',
+          border: `1px solid ${objectsShown ? theme.accent : theme.borderStrong}`,
+          borderRadius: 6,
+          background: theme.bgPanel2,
+          color: objectsShown ? theme.accentStrong : theme.text1,
+          cursor: 'pointer',
+        }}
+      >
+        ☰ Objects
+      </button>
       <button
         type="button"
         onClick={onPlayPauseClick}
