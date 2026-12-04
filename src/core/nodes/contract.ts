@@ -1,4 +1,4 @@
-import type { MarketVerb } from '../market';
+import type { MarketVerb, PaceVerb } from '../market';
 import type { Mood } from './mood';
 import type { Item, NodeDef, EdgeDef, NodeId, EdgeId } from '../types';
 import type { RuntimeState } from '../NodeRuntimeState';
@@ -90,7 +90,7 @@ export type Action =
   | { type: 'pulse'; edgeId: string }
   | { type: 'resetSignal'; edgeId: string; value: boolean }
   /** A one-shot instruction to a Market Agent or Order Book. */
-  | { type: 'command'; edgeId: string; verb: MarketVerb }
+  | { type: 'command'; edgeId: string; verb: MarketVerb | PaceVerb }
   /** A Command setting (or letting go of) the target's character mood. */
   | { type: 'mood'; edgeId: string; mood: Mood | 'auto' | null };
 

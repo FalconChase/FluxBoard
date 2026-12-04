@@ -1,6 +1,6 @@
 import { GraphModel } from './GraphModel';
 import { NodeRuntimeStateStore } from './NodeRuntimeState';
-import { withMarketCommand, type MarketVerb } from './market';
+import { withMarketCommand, type MarketVerb, type PaceVerb } from './market';
 import { withMood } from './nodes/mood';
 import { nodeHandlers, type Action, type NodeTickContext } from './nodes/index';
 import type { EdgeDef, EdgeId, Item, NodeDef } from './types';
@@ -199,7 +199,7 @@ export class SimEngine {
   /** Current day of the shared calendar (1-based) -- display only (Calendar asset). */
   /** Tells a Market Agent or Order Book to do something; it acts on the next
    * tick. Held in runtime state, so Reset forgets it. */
-  commandNode(nodeId: string, verb: MarketVerb): void {
+  commandNode(nodeId: string, verb: MarketVerb | PaceVerb): void {
     this.runtime.set(nodeId, withMarketCommand(this.runtime.get(nodeId) ?? {}, verb));
   }
 

@@ -97,6 +97,40 @@ export const MARKET_VERBS = [
 export type MarketVerb = (typeof MARKET_VERBS)[number]['value'];
 export const isMarketVerb = (v: unknown): v is MarketVerb => MARKET_VERBS.some((o) => o.value === v);
 
+/** Teaching pace: the share of normal speed a book and its Agents trade at. */
+export const PACE_PRESETS = [
+  { value: 1, label: 'Normal (1.0x)' },
+  { value: 0.5, label: 'Teaching (0.5x)' },
+  { value: 0.25, label: 'Slow-Mo (0.25x)' },
+  { value: 0.1, label: 'Ultra Slow-Mo (0.1x)' },
+] as const;
+export const MIN_PACE = 0.1;
+export const MAX_PACE = 1;
+export const DEFAULT_SLOW_PACE = 0.25;
+
+/** What a Command can tell an Order Book about its pace. */
+export const PACE_VERBS = [
+  { value: 'slowOn', label: 'Slow-Mo On' },
+  { value: 'slowOff', label: 'Normal Speed' },
+] as const;
+/** 'slowRelease' hands the pace back to the book's own setting. */
+export type PaceVerb = (typeof PACE_VERBS)[number]['value'] | 'slowRelease';
+export const isPaceVerb = (v: unknown): v is PaceVerb => v === 'slowRelease' || PACE_VERBS.some((o) => o.value === v);
+export type PaceCue = 'slow' | 'normal';
+
+export const clampPace = (v: unknown, fallback: number): number =>
+  typeof v === 'number' && Number.isFinite(v) ? Math.min(MAX_PACE, Math.max(MIN_PACE, v)) : fallback;
+
+/** The pace an Order Book is trading at now: its setting, unless a cue
+ * (state.paceCue) has switched slow-mo on or off. */
+export function bookPace(config: Record<string, unknown>, state: RuntimeState | undefined): number {
+  const set = clampPace(config.pace, MAX_PACE);
+  const cue = state?.paceCue as PaceCue | undefined;
+  if (cue === 'normal') return MAX_PACE;
+  if (cue === 'slow') return Math.min(set, clampPace(config.slowPace, DEFAULT_SLOW_PACE));
+  return set;
+}
+
 /** Commands received since Day 1: counts of triggers, and the last Auto
  * switch. Agents compare them with what they have already acted on. */
 export interface CommandSignals {
@@ -112,7 +146,11 @@ export function commandSignals(state: RuntimeState | undefined): CommandSignals 
 }
 
 /** A node's state after it is told `verb`. */
-export function withMarketCommand(state: RuntimeState, verb: MarketVerb): RuntimeState {
+export function withMarketCommand(state: RuntimeState, verb: MarketVerb | PaceVerb): RuntimeState {
+  if (isPaceVerb(verb)) {
+    const paceCue: PaceCue | undefined = verb === 'slowOn' ? 'slow' : verb === 'slowOff' ? 'normal' : undefined;
+    return { ...state, paceCue };
+  }
   const s = { ...commandSignals(state) };
   if (verb === 'trigger') s.step += 1;
   else if (verb === 'buy') s.buy += 1;

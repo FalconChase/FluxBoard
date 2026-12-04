@@ -1,6 +1,6 @@
 import type { RuntimeState } from '../NodeRuntimeState';
 import type { Item, NodeDef, OrderLeg } from '../types';
-import { commandSignals, hashText, marketSettings, type CommandSignals, type Market, type RestingOrder, type Side } from '../market';
+import { bookPace, commandSignals, hashText, marketSettings, type CommandSignals, type Market, type RestingOrder, type Side } from '../market';
 import { pesoToCentavos } from '../money';
 import type { Action, NodeBehavior, OnItemArrival, PerTickHook } from './contract';
 import { debtOwed } from './debt';
@@ -23,6 +23,9 @@ import { lendersOf, marginView, repaymentInFlight, type Liquidation, type Repayi
  * still owed. When the price reaches the liquidation price the Agent stops,
  * force-sells everything and sends the proceeds back to the Debt along the
  * path that joins them.
+ *
+ * Its automatic rhythm is counted in `state.ticks`, which advances by its
+ * book's pace, so a slowed book slows its Agents with it.
  *
  * Triggers and Auto On/Off come from `state.command` (market.ts), written by
  * a Command wire or a Properties button, either on the Agent or on its Order
@@ -310,7 +313,6 @@ const seenOf = (s: CommandSignals): Seen => ({ step: s.step, buy: s.buy, sell: s
 const onTick: PerTickHook = (node, state, outputEdges, _dt, makeItemId, ctx) => {
   const s = agentSettings(node.config);
   const account = agentAccount(node.config, state);
-  const ticks = num(state.ticks, 0) + 1;
   // Balances are only stored once something has moved them, so until then an
   // edit to the role or starting amounts shows straight away.
   const start = agentAccount(node.config, {});
@@ -322,6 +324,8 @@ const onTick: PerTickHook = (node, state, outputEdges, _dt, makeItemId, ctx) => 
   const book = route?.book;
   const bookState = book ? ctx?.getNodeState(book.id) : undefined;
   const m = bookState?.market as Market | undefined;
+  const pace = book ? bookPace(book.config, bookState) : 1;
+  const ticks = Math.round((num(state.ticks, 0) + pace) * 1000) / 1000;
 
   // Instructions, from this Agent's own Command wire and from its book's.
   const own = commandSignals(state);
@@ -330,7 +334,7 @@ const onTick: PerTickHook = (node, state, outputEdges, _dt, makeItemId, ctx) => 
   const lastBook = state.seenBook as (Seen & { id: string }) | undefined;
   // An Agent wired up mid-run doesn't replay the book's old triggers.
   const seenBook: Seen =
-    lastBook && lastBook.id === book?.id ? lastBook : (m?.ticks ?? 0) <= 1 ? NOTHING_SEEN : { ...seenOf(shared), autoSeq: 0 };
+    lastBook && lastBook.id === book?.id ? lastBook : num(bookState?.age, m?.ticks ?? 0) <= 1 ? NOTHING_SEEN : { ...seenOf(shared), autoSeq: 0 };
 
   let override = state.override as boolean | undefined;
   if (state.configMode !== undefined && state.configMode !== s.mode) override = undefined;
@@ -435,7 +439,7 @@ const onTick: PerTickHook = (node, state, outputEdges, _dt, makeItemId, ctx) => 
 
   // The first thing an Agent sends is its resting positions; turns follow.
   const autoTurns = num(state.autoTurns, 0);
-  const due = autoDue !== undefined && ticks >= autoDue && (s.maxTurns === 0 || autoTurns < s.maxTurns);
+  const due = autoDue !== undefined && ticks >= autoDue - 1e-6 && (s.maxTurns === 0 || autoTurns < s.maxTurns);
   const turn: AgentTurn | undefined = !posted ? undefined : (queue[0] ?? (due ? 'step' : undefined));
   if (posted && !turn) return { newState: { ...next, ...held() }, actions: [] };
   const fromQueue = turn !== undefined && queue.length > 0;

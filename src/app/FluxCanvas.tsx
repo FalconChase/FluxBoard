@@ -17,7 +17,7 @@ import {
   type CaptionLayout,
 } from './screenCaption';
 import { GraphModel } from '../core/GraphModel';
-import type { MarketVerb } from '../core/market';
+import type { MarketVerb, PaceVerb } from '../core/market';
 import { SimEngine, type SimSnapshot } from '../core/SimEngine';
 import type { EdgeDef, EdgeId, ItemType, NodeDef, NodeId, NodeKind } from '../core/types';
 import { curveBetween, BezierPath, shapeCenter, translatePoints, rotatePoints, type Point } from '../floor/bezier';
@@ -373,7 +373,7 @@ export interface FluxCanvasHandle {
   /** Restore a saved simulation; undefined = reset to day 1. */
   setSimState: (state: SimSnapshot | undefined) => void;
   /** Tells a Market Agent or Order Book to do something on the next tick. */
-  commandNode: (nodeId: NodeId, verb: MarketVerb) => void;
+  commandNode: (nodeId: NodeId, verb: MarketVerb | PaceVerb) => void;
   /** A node's live runtime state, for panels that read it out. */
   getNodeState: (nodeId: NodeId) => Record<string, unknown> | undefined;
   getCameraSnapshot: () => { x: number; y: number; zoom: number; viewW: number; viewH: number } | null;
@@ -788,7 +788,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       driverRef.current?.resync();
     }
   }
-  function commandNode(nodeId: NodeId, verb: MarketVerb): void {
+  function commandNode(nodeId: NodeId, verb: MarketVerb | PaceVerb): void {
     engineRef.current?.commandNode(nodeId, verb);
   }
   function getNodeState(nodeId: NodeId) {

@@ -1,6 +1,6 @@
 import type { RuntimeState } from '../NodeRuntimeState';
 import type { NodeDef } from '../types';
-import { RESTING_TTL, SHOCK_OWNER, SIM_OWNER, applyShock, blockTrade, cancelOrders, cloneMarket, createMarket, forceSell, marketSettings, submitOrder, tickMarket, type Market } from '../market';
+import { RESTING_TTL, SHOCK_OWNER, SIM_OWNER, applyShock, blockTrade, bookPace, cancelOrders, cloneMarket, createMarket, forceSell, marketSettings, submitOrder, tickMarket, type Market } from '../market';
 import type { NodeBehavior, OnItemArrival, PerTickHook } from './contract';
 
 /**
@@ -15,6 +15,11 @@ import type { NodeBehavior, OnItemArrival, PerTickHook } from './contract';
  * other verbs are relayed to every wired Agent (they read `state.command`).
  * The built-in simulator (`config.simulator`, off by default) trades on its
  * own, so the chart can also move with nothing wired to it.
+ *
+ * Teaching pace (bookPace): below 1x the market clock only advances on a
+ * share of the sim ticks, which slows the simulator, order expiry and the
+ * candles; its Agents slow their automatic turns to match. Orders that
+ * arrive are still matched at once.
  */
 
 function number(v: unknown, fallback: number): number {
@@ -62,8 +67,24 @@ const onTick: PerTickHook = (node, state, _outputEdges, _dt, _makeItemId, ctx) =
   if (open && state.shockOpen !== true) fired += 1;
   const side = node.config.signalShock === 'supply' ? 'sell' : 'buy';
   for (let i = 0; i < fired; i++) applyShock(m, side, shockUnits(node.config));
-  tickMarket(m, marketSettings(node.config));
-  return { newState: { ...state, market: m, shockOpen: open, shockPulseSeq: pulses }, actions: [] };
+  let clock = number(state.paceClock, 0) + bookPace(node.config, state);
+  // A rounding hair short of a whole tick still counts.
+  for (; clock >= 1 - 1e-9; clock -= 1) tickMarket(m, marketSettings(node.config));
+  return {
+    newState: {
+      ...state,
+      market: m,
+      shockOpen: open,
+      shockPulseSeq: pulses,
+      paceClock: Math.max(0, clock),
+      /** Sim ticks it has run, however slowly the market clock goes. */
+      age: number(state.age, 0) + 1,
+      /** Units traded since the last tick, for a Sensor to watch. */
+      traded: m.volume - number(state.seenVolume, 0),
+      seenVolume: m.volume,
+    },
+    actions: [],
+  };
 };
 
 export const orderBookBehavior: NodeBehavior = { onItemArrival, onTick };

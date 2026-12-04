@@ -1,5 +1,5 @@
 import type { NodeDef } from '../types';
-import { isMarketVerb } from '../market';
+import { isMarketVerb, isPaceVerb } from '../market';
 import type { Action, NodeBehavior, PerTickHook } from './contract';
 import { isMoodVerb, moodOfVerb, type Mood } from './mood';
 
@@ -134,6 +134,15 @@ const evaluateSignals: PerTickHook = (node, state, outputEdges, _dt, _makeItemId
   }
 
   const verb = chosen ?? defaultVerbForTargetKind(targetKind);
+
+  // Slow-Mo cues: 'latch' holds the cue while the Sensor's condition is true,
+  // then hands the pace back; 'pulse' switches on each rising edge and stays.
+  if (targetKind === 'orderbook' && isPaceVerb(verb)) {
+    const rising = sensorLevel && state.lastCommandedOn !== true;
+    const released = !sensorLevel && state.lastCommandedOn === true && node.config.duration !== 'pulse';
+    const actions: Action[] = out && (rising || released) ? [{ type: 'command', edgeId: out.id, verb: rising ? verb : 'slowRelease' }] : [];
+    return { newState: { ...state, lastCommandedOn: sensorLevel }, actions };
+  }
 
   // Market instructions are one-shot: sent on each rising edge, whatever the
   // duration setting says.

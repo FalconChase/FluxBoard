@@ -74,6 +74,21 @@ export function watchedNodeIds(inputEdges: EdgeDef[]): NodeId[] {
 }
 
 function readMetric(metric: unknown, watchedState: Record<string, unknown> | undefined): number {
+  // 1 from the moment a Market Agent is margin called until it is closed out.
+  if (metric === 'marginCall') {
+    const liquidation = watchedState?.liquidation as { stage?: string } | undefined;
+    return liquidation && liquidation.stage !== 'closed' ? 1 : 0;
+  }
+  // Units an Order Book traded in the last tick.
+  if (metric === 'tradedUnits') {
+    const traded = watchedState?.traded;
+    return typeof traded === 'number' ? traded : 0;
+  }
+  // An Order Book's last price, in whole units of its currency.
+  if (metric === 'price') {
+    const last = (watchedState?.market as { last?: number } | undefined)?.last;
+    return typeof last === 'number' ? last / 100 : 0;
+  }
   if (metric === 'queueLength' || metric === undefined) {
     const queue = watchedState?.queue;
     return Array.isArray(queue) ? queue.length : 0;

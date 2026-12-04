@@ -1,7 +1,7 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import type { GraphModel } from '../core/GraphModel';
 import type { NodeDef, NodeId } from '../core/types';
-import { COMPANIES, MARKET_UNITS, formatMarket, marketSettings, marketSymbol, type Market, type MarketVerb } from '../core/market';
+import { COMPANIES, DEFAULT_SLOW_PACE, MARKET_UNITS, MAX_PACE, MIN_PACE, PACE_PRESETS, clampPace, formatMarket, marketSettings, marketSymbol, type Market, type MarketVerb, type PaceVerb } from '../core/market';
 import { formatLeverage, maintenancePct, marginView, type Liquidation } from '../core/nodes/margin';
 import type { RuntimeState } from '../core/NodeRuntimeState';
 import { AGENT_BEHAVIORS, AGENT_ROLES, agentSettings, isShockRole, sidesToRest } from '../core/nodes/agent';
@@ -16,7 +16,7 @@ interface FieldsProps {
   node: NodeDef;
   graph: GraphModel;
   onChange: (fields: Record<string, unknown>) => void;
-  onCommand: (verb: MarketVerb) => void;
+  onCommand: (verb: MarketVerb | PaceVerb) => void;
 }
 
 export function AgentFields({ node, graph, getNodeState, onChange, onCommand }: FieldsProps & { getNodeState: (id: NodeId) => RuntimeState | undefined }) {
@@ -300,6 +300,8 @@ export function OrderBookFields({ node, graph, onChange, onCommand }: FieldsProp
         </button>
       </div>
 
+      <PacingFields node={node} onChange={onChange} onCommand={onCommand} />
+
       <div style={headingStyle}>Chart and ladder</div>
       <Row label="View">
         <select aria-label="View" value={ladder.view} style={inputStyle} onChange={(e) => onChange({ cardView: e.target.value })}>
@@ -396,6 +398,57 @@ export function OrderBookFields({ node, graph, onChange, onCommand }: FieldsProp
         {objects && <Num label="Units per object" value={itemShockUnits(node.config)} onCommit={(v) => onChange({ itemUnits: Math.round(v) })} />}
       </div>
     </div>
+  );
+}
+
+function PacingFields({ node, onChange, onCommand }: Pick<FieldsProps, 'node' | 'onChange' | 'onCommand'>) {
+  const pace = clampPace(node.config.pace, MAX_PACE);
+  const slowPace = clampPace(node.config.slowPace, DEFAULT_SLOW_PACE);
+  const preset = PACE_PRESETS.find((p) => p.value === pace);
+  const percent = Math.round(pace * 100);
+  return (
+    <>
+      <div style={headingStyle}>Pacing / Slow-Mo</div>
+      <Row label="Market speed">
+        <select aria-label="Market speed" value={preset ? String(pace) : ''} style={inputStyle} onChange={(e) => e.target.value && onChange({ pace: Number(e.target.value) })}>
+          {!preset && <option value="">Own speed ({pace}x)</option>}
+          {PACE_PRESETS.map((p) => (
+            <option key={p.value} value={String(p.value)}>
+              {p.label}
+            </option>
+          ))}
+        </select>
+      </Row>
+      <Row label={`Fine tune: ${percent}%`}>
+        <input type="range" aria-label="Market speed percent" min={MIN_PACE * 100} max={MAX_PACE * 100} step={5} value={percent} style={{ width: '100%' }} onChange={(e) => onChange({ pace: Number(e.target.value) / 100 })} />
+      </Row>
+      <p style={hintStyle}>
+        Slows this book's trading, its Agents' automatic orders and the block animations. Camera scenes, captions and voiceover keep their own time.
+      </p>
+      <Row label="Speed for a Slow-Mo cue">
+        <select aria-label="Speed for a Slow-Mo cue" value={String(slowPace)} style={inputStyle} onChange={(e) => onChange({ slowPace: Number(e.target.value) })}>
+          {!PACE_PRESETS.some((p) => p.value === slowPace) && <option value={String(slowPace)}>Own speed ({slowPace}x)</option>}
+          {PACE_PRESETS.filter((p) => p.value < MAX_PACE).map((p) => (
+            <option key={p.value} value={String(p.value)}>
+              {p.label}
+            </option>
+          ))}
+        </select>
+      </Row>
+      <div style={buttonRowStyle}>
+        <button type="button" style={buttonStyle} onClick={() => onCommand('slowOn')}>
+          Slow-Mo On
+        </button>
+        <button type="button" style={buttonStyle} onClick={() => onCommand('slowOff')}>
+          Normal Speed
+        </button>
+        <button type="button" style={buttonStyle} onClick={() => onCommand('slowRelease')}>
+          Use setting
+        </button>
+      </div>
+      <p style={hintStyle}>These switch the speed mid-run, as a Command wire does. “Use setting” and Reset go back to the speed above.</p>
+      <Check label="Show slow-mo badge on the card" checked={node.config.showPaceBadge !== false} onChange={(showPaceBadge) => onChange({ showPaceBadge })} />
+    </>
   );
 }
 

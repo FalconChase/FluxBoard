@@ -38,7 +38,7 @@ import {
   type AnnotationIconKind,
 } from '../skin/annotationIcons';
 import { theme } from './theme';
-import { MARKET_VERBS, type MarketVerb } from '../core/market';
+import { MARKET_VERBS, PACE_VERBS, isPaceVerb, type MarketVerb, type PaceVerb } from '../core/market';
 import { isSideEdge } from '../core/nodes/margin';
 import { ProgressFields } from './ProgressFields';
 import { AgentFields, DeskFields, OrderBookFields } from './MarketFields';
@@ -60,7 +60,7 @@ interface PropertiesPanelProps {
   annotationLayer: AnnotationLayer;
   cameraScenes: CameraScene[];
   /** Triggers a Market Agent (or every Agent on an Order Book) right now. */
-  onMarketCommand: (nodeId: string, verb: MarketVerb) => void;
+  onMarketCommand: (nodeId: string, verb: MarketVerb | PaceVerb) => void;
   getNodeState: (nodeId: string) => Record<string, unknown> | undefined;
   /** Edits an annotation's free-text label in place. */
   onUpdateAnnotationLabel: (id: string, label: string) => void;
@@ -561,7 +561,7 @@ function NodeProperties({
   objectRegistry: ObjectRegistry;
   onDelete: () => void;
   onDuplicate: () => void;
-  onMarketCommand: (nodeId: string, verb: MarketVerb) => void;
+  onMarketCommand: (nodeId: string, verb: MarketVerb | PaceVerb) => void;
   getNodeState: (nodeId: string) => Record<string, unknown> | undefined;
 }) {
   // The graph is mutated in place, so a config edit has to ask for a redraw
@@ -2228,7 +2228,7 @@ const COMMAND_VERB_OPTIONS: Partial<Record<NodeDef['kind'], { value: string; lab
     ...MOOD_VERBS,
   ],
   agent: [...MARKET_VERBS, ...MOOD_VERBS],
-  orderbook: [{ value: 'shock', label: 'Price shock' }, ...MARKET_VERBS, ...MOOD_VERBS],
+  orderbook: [{ value: 'shock', label: 'Price shock' }, ...PACE_VERBS, ...MARKET_VERBS, ...MOOD_VERBS],
   account: [...MOOD_VERBS],
   yield: [...MOOD_VERBS],
   debt: [...MOOD_VERBS],
@@ -2346,6 +2346,22 @@ function CommandFields({
                 the character's own settings wins over a Command.
               </p>
             </>
+          ) : targetKind === 'orderbook' && isPaceVerb(verb) ? (
+            <>
+              <div style={rowStyle}>
+                <label style={labelStyle}>Duration</label>
+                <select aria-label="Duration" value={duration} style={inputStyle} onChange={(e) => onChange({ duration: e.target.value })}>
+                  <option value="latch">Hold while the condition is true</option>
+                  <option value="pulse">Switch once and keep it</option>
+                </select>
+              </div>
+              <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4 }}>
+                {verb === 'slowOn' ? "Drops the Order Book to its Slow-Mo cue speed" : 'Runs the Order Book at normal speed'}
+                {duration === 'latch'
+                  ? ', then hands back to the book’s own setting when the condition turns false.'
+                  : ' each time the condition turns true, until another cue or Reset.'}
+              </p>
+            </>
           ) : isMarket ? (
             <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4 }}>
               {verb === 'shock'
@@ -2406,6 +2422,9 @@ const SENSOR_METRIC_LABEL: Record<string, string> = {
   count: 'Count (items passed)',
   timeValue: 'Time value (clock reading)',
   spawnedCount: 'Spawned count (Source)',
+  marginCall: 'Margin call (Market Agent, 1 while on)',
+  tradedUnits: 'Units traded this tick (Order Book)',
+  price: 'Last price (Order Book)',
 };
 
 /** Sensor (design doc §4.8; auto-watch extended §5.7, 2026-09-09
@@ -2499,7 +2518,11 @@ function SensorFields({
                     ? 'timeValue'
                     : picked?.kind === 'source'
                       ? 'spawnedCount'
-                      : 'queueLength';
+                      : picked?.kind === 'agent'
+                        ? 'marginCall'
+                        : picked?.kind === 'orderbook'
+                          ? 'tradedUnits'
+                          : 'queueLength';
               setMetric(nextMetric);
               onChange({ watchNodeId: id || undefined, metric: nextMetric });
             }}

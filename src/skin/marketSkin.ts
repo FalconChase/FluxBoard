@@ -5,7 +5,7 @@
  */
 import type { NodeDef } from '../core/types';
 import type { RuntimeState } from '../core/NodeRuntimeState';
-import { createMarket, depthLevels, formatMarket, marketSettings, marketSymbol, type Candle, type Market } from '../core/market';
+import { bookPace, createMarket, depthLevels, formatMarket, marketSettings, marketSymbol, type Candle, type Market } from '../core/market';
 import { AGENT_ROLES, agentHoldings, agentIsAuto, agentRoleOf } from '../core/nodes/agent';
 import { formatLeverage, type Liquidation, type MarginView } from '../core/nodes/margin';
 import { NODE_RADIUS } from '../floor/floorLayout';
@@ -147,7 +147,10 @@ export function drawMarketCard(ctx: CanvasRenderingContext2D, node: NodeDef, sta
   text(ctx, delta, 10, 37, 11, changeColor, 'left', 700);
   const deltaW = ctx.measureText(delta).width;
   text(ctx, `Vol ${m.volume.toLocaleString('en-US')}`, 22 + deltaW, 37, 11, TEXT, 'left', 600);
-  if (config.simulator === true) text(ctx, 'SIMULATOR', w - 10, 17, 8, DIM, 'right', 700);
+  const pace = bookPace(config, state);
+  ctx.font = `800 18px ${FONT}`;
+  const priceEnd = 18 + nameW + ctx.measureText(money(m.last)).width;
+  drawHeaderTags(ctx, w, priceEnd, config.simulator === true, pace < 1 && config.showPaceBadge !== false ? pace : undefined);
 
   if (layout.chart) drawChart(ctx, m, layout.chart, { style, change, money, simulated: config.simulator === true });
   if (layout.ladder) {
@@ -161,7 +164,7 @@ export function drawMarketCard(ctx: CanvasRenderingContext2D, node: NodeDef, sta
     }
     if (settings.style === 'bars') drawLadder(ctx, m, layout.ladder, money);
     else {
-      const view = clock.animator.view(node.id, m, settings, clock.nowMs, clock.running);
+      const view = clock.animator.view(node.id, m, settings, clock.nowMs, clock.running, pace);
       if (layout.ladder.w < w) {
         ctx.strokeStyle = '#1e293b';
         ctx.lineWidth = 1;
@@ -176,6 +179,26 @@ export function drawMarketCard(ctx: CanvasRenderingContext2D, node: NodeDef, sta
     }
   }
   ctx.restore();
+}
+
+/** The header's right corner: the slow-motion badge, then "SIMULATOR" beside
+ * it while there is room clear of the price (which ends at `priceEnd`). */
+function drawHeaderTags(ctx: CanvasRenderingContext2D, w: number, priceEnd: number, simulator: boolean, pace: number | undefined): void {
+  let right = w - 10;
+  if (pace !== undefined) {
+    ctx.font = `800 8px ${FONT}`;
+    const long = `SLOW-MO ${pace}×`;
+    const value = right - ctx.measureText(long).width - 10 > priceEnd + 6 ? long : `${pace}×`;
+    const width = ctx.measureText(value).width + 10;
+    roundRectPath(ctx, right - width, 10, width, 14, 7);
+    ctx.fillStyle = '#facc15';
+    ctx.fill();
+    text(ctx, value, right - width / 2, 17.5, 8, '#0b1220', 'center', 800);
+    right -= width + 6;
+  }
+  if (!simulator) return;
+  ctx.font = `700 8px ${FONT}`;
+  if (pace === undefined || right - ctx.measureText('SIMULATOR').width > priceEnd + 6) text(ctx, 'SIMULATOR', right, 17, 8, DIM, 'right', 700);
 }
 
 function drawChart(ctx: CanvasRenderingContext2D, m: Market, area: CardRect, o: { style: ChartStyle; change: number; money: (cents: number) => string; simulated: boolean }): void {

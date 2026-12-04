@@ -140,6 +140,53 @@ describe('ladder animation', () => {
     expect(level.overflow).toBe(60 - MAX_BLOCKS);
   });
 
+  /** Eight sell blocks across two prices, then a buy that takes them all. */
+  const sweep = () => {
+    const before = after(empty(), { owner: 'a', side: 'sell', qty: 40, limit: 10100 }, { owner: 'a', side: 'sell', qty: 40, limit: 10200 });
+    return { before, next: after(before, { owner: 'buyer', side: 'buy', qty: 80 }) };
+  };
+  const waiting = (view: LadderView): number => view.rungs.flatMap((r) => r.blocks).filter((b) => b.kind === 'rest').length;
+
+  it('stretches the eating, flash and price walk by the pace', () => {
+    for (const [pace, whole] of [[1, 600], [0.25, 2400], [0.1, 6000]] as const) {
+      const { before, next } = sweep();
+      const ladder = new LadderAnimator();
+      ladder.view('b', before, settings, 0, true, pace);
+      ladder.view('b', next, settings, 1000, true, pace);
+      const half = ladder.view('b', next, settings, 1000 + whole / 2, true, pace);
+      expect(waiting(half)).toBe(3);
+      expect(half.price).toBe(10200);
+      const last = ladder.view('b', next, settings, 1000 + (whole * 7) / 8 + 1, true, pace);
+      expect(waiting(last)).toBe(0);
+      // The last block is still popping, for FLASH + POP stretched the same way.
+      const life = (FLASH_MS + POP_MS) / pace;
+      expect(ladder.view('b', next, settings, 1000 + (whole * 7) / 8 + life - 5, true, pace).rungs).not.toEqual([]);
+      expect(ladder.view('b', next, settings, 1000 + (whole * 7) / 8 + life + 5, true, pace).rungs).toEqual([]);
+    }
+  });
+
+  it('reports a slowed block on the normal time scale', () => {
+    const ladder = new LadderAnimator();
+    const m = empty();
+    ladder.view('b', m, settings, 0, true, 0.25);
+    const next = after(m, { owner: 'a', side: 'buy', qty: 10, limit: 9900 });
+    ladder.view('b', next, settings, 100, true, 0.25);
+    expect(rung(ladder.view('b', next, settings, 500, true, 0.25), 'buy', 9900)!.blocks[0]).toMatchObject({ kind: 'arrive', age: 100 });
+    expect(kinds(ladder.view('b', next, settings, 100 + SLIDE_MS * 4, true, 0.25), 'buy', 9900)).toEqual(['rest']);
+  });
+
+  it('queues a second slowed order behind the first, so no block is skipped', () => {
+    const { before } = sweep();
+    const first = after(before, { owner: 'buyer', side: 'buy', qty: 40 });
+    const second = after(first, { owner: 'buyer', side: 'buy', qty: 20 });
+    const ladder = new LadderAnimator();
+    ladder.view('b', before, settings, 0, true, 0.25);
+    ladder.view('b', first, settings, 1000, true, 0.25);
+    const view = ladder.view('b', second, settings, 1100, true, 0.25);
+    expect(kinds(view, 'sell', 10200)).toEqual(['rest', 'rest', 'rest', 'rest']);
+    expect(view.price).toBe(10100);
+  });
+
   it('just shows the book after a Reset or a change made on HOLD', () => {
     const ladder = new LadderAnimator();
     const m = after(empty(), { owner: 'a', side: 'buy', qty: 20, limit: 9900 });

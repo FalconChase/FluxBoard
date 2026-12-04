@@ -9,7 +9,7 @@ import { createCommitScheduler } from './commitScheduler';
 import { ProjectsHub, type HubTab } from './ProjectsHub';
 import { findMap } from '../skin/maps';
 import { nodeKindLabel } from '../skin/nodeSkin';
-import { MAX_ORDER_BOOKS, nextCompany, MARKET_VERBS, type MarketVerb } from '../core/market';
+import { MAX_ORDER_BOOKS, nextCompany, MARKET_VERBS, PACE_VERBS, isPaceVerb, type MarketVerb, type PaceVerb } from '../core/market';
 import { NameProjectDialog, SaveTemplateDialog } from './TemplateDialogs';
 import { aspectLabel, cloneFromTemplate, saveTemplate, templateData, type Template, type TemplateCamera } from './templates';
 import { CursorStore } from './cursorStore';
@@ -3522,8 +3522,13 @@ export function App() {
 
   /** A trigger or Auto switch pressed in Properties. Runtime only, so Reset
    * and Record From Start don't replay it (a Command wire does). */
-  function handleMarketCommand(nodeId: NodeId, verb: MarketVerb): void {
+  function handleMarketCommand(nodeId: NodeId, verb: MarketVerb | PaceVerb): void {
     fluxCanvasRef.current?.commandNode(nodeId, verb);
+    // A speed switch takes hold at once, running or not.
+    if (isPaceVerb(verb)) {
+      flashMessage(PACE_VERBS.find((v) => v.value === verb)?.label ?? "Back to the book's own speed");
+      return;
+    }
     const label = MARKET_VERBS.find((v) => v.value === verb)!.label;
     flashMessage(isRunningRef.current ? `${label} sent` : `${label} queued — it fires when you press Play`);
   }

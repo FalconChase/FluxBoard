@@ -3,7 +3,8 @@
  * blocks, one rung per price. LadderAnimator watches the book from frame to
  * frame and times what changed (a block snapping in, being eaten, being
  * pulled); drawOrderBlocks paints that. Times are the canvas's animation
- * clock, so it all holds still on HOLD and records as it played.
+ * clock, so it all holds still on HOLD and records as it played. A slowed
+ * book (market.ts bookPace) stretches every movement by 1 / pace.
  */
 import { depthLevels, type Market, type Side } from '../core/market';
 import { roundRectPath } from './canvasUtil';
@@ -77,6 +78,8 @@ interface Moving {
   start: number;
   /** Not moving in: only part of it traded, so it flashes where it is. */
   nibble?: boolean;
+  /** How many times longer than normal this movement takes. */
+  stretch: number;
 }
 
 interface Leaving extends Moving {
@@ -92,6 +95,7 @@ interface Level {
   rankFrom: number;
   rank: number;
   rankAt: number;
+  rankStretch: number;
 }
 
 interface Book {
@@ -103,8 +107,13 @@ interface Book {
   levels: Map<string, Level>;
   /** The price marker follows the eating, one trade at a time. */
   price: number;
-  steps: { at: number; price: number }[];
+  steps: { at: number; price: number; stretch: number }[];
   movedAt: number;
+  movedStretch: number;
+  /** 1 / the book's pace. */
+  stretch: number;
+  /** When the eating already under way is done. */
+  busyUntil: number;
   direction: 1 | -1;
 }
 
@@ -144,7 +153,7 @@ const ease = (t: number): number => 1 - Math.pow(1 - Math.min(1, Math.max(0, t))
 const keyOf = (side: Side, price: number): string => `${side}:${price}`;
 const allLevels = (m: Market, side: Side) => depthLevels(side === 'buy' ? m.bids : m.asks, Number.MAX_SAFE_INTEGER);
 
-const rankNow = (l: Level, nowMs: number): number => l.rankFrom + (l.rank - l.rankFrom) * ease((nowMs - l.rankAt) / SHIFT_MS);
+const rankNow = (l: Level, nowMs: number): number => l.rankFrom + (l.rank - l.rankFrom) * ease((nowMs - l.rankAt) / (SHIFT_MS * l.rankStretch));
 
 function rankLevels(book: Book, nowMs: number): void {
   for (const side of ['buy', 'sell'] as const) {
@@ -155,14 +164,15 @@ function rankLevels(book: Book, nowMs: number): void {
       l.rankFrom = l.rank < 0 ? i : rankNow(l, nowMs);
       l.rank = i;
       l.rankAt = nowMs;
+      l.rankStretch = book.stretch;
     });
   }
 }
 
-const newLevel = (side: Side, price: number): Level => ({ side, price, qty: 0, arriving: [], leaving: [], rankFrom: 0, rank: -1, rankAt: -Infinity });
+const newLevel = (side: Side, price: number): Level => ({ side, price, qty: 0, arriving: [], leaving: [], rankFrom: 0, rank: -1, rankAt: -Infinity, rankStretch: 1 });
 
-function freshBook(m: Market, unit: number, nowMs: number): Book {
-  const book: Book = { market: m, unit, ticks: m.ticks, trades: m.trades, nowMs, levels: new Map(), price: m.last, steps: [], movedAt: -Infinity, direction: m.last >= m.open ? 1 : -1 };
+function freshBook(m: Market, unit: number, nowMs: number, stretch: number): Book {
+  const book: Book = { market: m, unit, ticks: m.ticks, trades: m.trades, nowMs, levels: new Map(), price: m.last, steps: [], movedAt: -Infinity, movedStretch: 1, stretch, busyUntil: 0, direction: m.last >= m.open ? 1 : -1 };
   for (const side of ['buy', 'sell'] as const) {
     for (const level of allLevels(m, side)) book.levels.set(keyOf(side, level.price), { ...newLevel(side, level.price), qty: level.qty });
   }
@@ -190,28 +200,37 @@ function advance(book: Book, m: Market, nowMs: number): void {
     const had = book.levels.get(key)?.qty ?? 0;
     toEat += blockCount(had, unit) - blockCount(had - e.qty, unit);
   }
-  const step = Math.min(EAT_STEP_MS, EAT_TOTAL_MS / Math.max(1, toEat));
+  const stretch = book.stretch;
+  const slowed = stretch > 1;
+  const step = Math.min(EAT_STEP_MS, EAT_TOTAL_MS / Math.max(1, toEat)) * stretch;
+  // In slow motion new eating waits for the last lot (never by more than one
+  // lot's length), so every block is still seen going in order.
+  let clock = slowed ? Math.min(Math.max(nowMs, book.busyUntil), nowMs + EAT_TOTAL_MS * stretch) : nowMs;
   // Newer trades overtake any price walk still queued from before.
-  if (fills.length > 0) book.steps = [];
-  let clock = nowMs;
+  if (fills.length > 0) book.steps = slowed ? book.steps.filter((s) => s.at < clock) : [];
   const doneAt = new Map<string, number>();
   for (const [key, e] of eaten) {
     const level = book.levels.get(key);
     if (!level || e.qty === 0) continue;
     const before = blockCount(level.qty, unit);
     const after = blockCount(level.qty - e.qty, unit);
-    book.steps.push({ at: clock, price: e.price });
+    book.steps.push({ at: clock, price: e.price, stretch });
     // A nibble that takes no whole block still flashes the last one.
-    if (before === after) level.arriving.push({ index: before - 1, start: clock, nibble: true });
+    if (before === after) {
+      level.arriving.push({ index: before - 1, start: clock, nibble: true, stretch });
+      if (slowed) clock += step;
+    }
     for (let i = before - 1; i >= after; i--) {
-      level.leaving.push({ index: i, start: clock, kind: 'fill' });
+      level.leaving.push({ index: i, start: clock, kind: 'fill', stretch });
       clock += step;
     }
     level.qty -= e.qty;
     doneAt.set(key, clock);
   }
-  if (fills.length > 0) book.steps.push({ at: clock, price: m.last });
-  else if (m.last !== book.price && book.steps.length === 0) book.steps.push({ at: nowMs, price: m.last });
+  if (fills.length > 0) {
+    book.steps.push({ at: clock, price: m.last, stretch });
+    book.busyUntil = clock;
+  } else if (m.last !== book.price && book.steps.length === 0) book.steps.push({ at: nowMs, price: m.last, stretch });
 
   for (const key of new Set([...book.levels.keys(), ...now.keys()])) {
     const target = now.get(key);
@@ -222,9 +241,14 @@ function advance(book: Book, m: Market, nowMs: number): void {
     if (after > before) {
       const from = doneAt.get(key) ?? nowMs;
       level.arriving = level.arriving.filter((a) => a.index < before);
-      for (let i = before; i < after; i++) level.arriving.push({ index: i, start: from + (i - before) * ARRIVE_STEP_MS });
+      for (let i = before; i < after; i++) {
+        let start = from + (i - before) * ARRIVE_STEP_MS * stretch;
+        // A slot still waiting to be eaten is refilled only after its flash.
+        if (slowed) for (const l of level.leaving) if (l.index === i && l.kind === 'fill') start = Math.max(start, l.start + FLASH_MS * l.stretch);
+        level.arriving.push({ index: i, start, stretch });
+      }
     } else if (after < before) {
-      for (let i = before - 1; i >= after; i--) level.leaving.push({ index: i, start: nowMs, kind: 'cancel' });
+      for (let i = before - 1; i >= after; i--) level.leaving.push({ index: i, start: nowMs, kind: 'cancel', stretch });
       level.arriving = level.arriving.filter((a) => a.index < after);
     }
     level.qty = target?.qty ?? 0;
@@ -234,11 +258,11 @@ function advance(book: Book, m: Market, nowMs: number): void {
   book.trades = m.trades;
 }
 
-const lifeOf = (l: Leaving): number => (l.kind === 'fill' ? FLASH_MS + POP_MS : FADE_MS);
+const lifeOf = (l: Leaving): number => (l.kind === 'fill' ? FLASH_MS + POP_MS : FADE_MS) * l.stretch;
 
 function settle(book: Book, nowMs: number): void {
   for (const [key, level] of book.levels) {
-    level.arriving = level.arriving.filter((a) => nowMs - a.start < SLIDE_MS);
+    level.arriving = level.arriving.filter((a) => nowMs - a.start < SLIDE_MS * a.stretch);
     level.leaving = level.leaving.filter((l) => nowMs - l.start < lifeOf(l));
     if (level.qty === 0 && level.leaving.length === 0) book.levels.delete(key);
   }
@@ -247,6 +271,7 @@ function settle(book: Book, nowMs: number): void {
     if (next.price !== book.price) {
       book.direction = next.price > book.price ? 1 : -1;
       book.movedAt = next.at;
+      book.movedStretch = next.stretch;
       book.price = next.price;
     }
   }
@@ -264,15 +289,15 @@ function viewOf(book: Book, m: Market, rungs: number, nowMs: number): LadderView
       const arriving = level.arriving.find((a) => a.index === i);
       if (!arriving) blocks.push({ index: i, kind: 'rest', age: 0 });
       // Not in yet: it follows the blocks ahead of it.
-      else if (nowMs >= arriving.start) blocks.push({ index: i, kind: arriving.nibble ? 'nibble' : 'arrive', age: nowMs - arriving.start });
+      else if (nowMs >= arriving.start) blocks.push({ index: i, kind: arriving.nibble ? 'nibble' : 'arrive', age: (nowMs - arriving.start) / arriving.stretch });
       // Part-traded blocks are there all along.
       else if (arriving.nibble) blocks.push({ index: i, kind: 'rest', age: 0 });
     }
     for (const l of level.leaving) {
       if (l.index >= MAX_BLOCKS) continue;
-      if (nowMs >= l.start) blocks.push({ index: l.index, kind: l.kind, age: nowMs - l.start });
+      if (nowMs >= l.start) blocks.push({ index: l.index, kind: l.kind, age: (nowMs - l.start) / l.stretch });
       // Still waiting its turn to be eaten.
-      else if (l.index >= count) blocks.push({ index: l.index, kind: 'rest', age: 0 });
+      else if (l.index >= count || level.arriving.some((a) => a.index === l.index && !a.nibble && nowMs < a.start)) blocks.push({ index: l.index, kind: 'rest', age: 0 });
     }
     const share = level.qty > 0 ? level.qty / book.unit - (count - 1) : 1;
     out.push({
@@ -293,7 +318,7 @@ function viewOf(book: Book, m: Market, rungs: number, nowMs: number): LadderView
     rungs: out,
     price: book.price,
     direction: book.direction,
-    movedAge: nowMs - book.movedAt,
+    movedAge: (nowMs - book.movedAt) / book.movedStretch,
     spread: ask !== undefined && bid !== undefined ? ask - bid : undefined,
   };
 }
@@ -308,7 +333,10 @@ function wantedUnit(m: Market, settings: LadderSettings, current: number | undef
 export class LadderAnimator {
   private books = new Map<string, Book>();
 
-  view(key: string, m: Market, settings: LadderSettings, nowMs: number, running = true): LadderView {
+  /** `pace` below 1 stretches whatever starts from now on. Block ages in the
+   * view stay on the normal-speed scale, so drawing needn't know. */
+  view(key: string, m: Market, settings: LadderSettings, nowMs: number, running = true, pace = 1): LadderView {
+    const stretch = 1 / Math.min(1, Math.max(0.01, pace));
     let book = this.books.get(key);
     const unit = wantedUnit(m, settings, book?.unit);
     const changed = book !== undefined && m !== book.market;
@@ -316,7 +344,7 @@ export class LadderAnimator {
     // is stopped, so nothing could finish moving), just show the book.
     const jumped = book && (m.ticks < book.ticks || m.trades < book.trades || m.ticks - book.ticks > MAX_TICK_GAP || nowMs < book.nowMs || (changed && !running));
     if (!book || jumped) {
-      book = freshBook(m, unit, nowMs);
+      book = freshBook(m, unit, nowMs, stretch);
       this.books.set(key, book);
     } else {
       if (unit !== book.unit) {
@@ -326,7 +354,9 @@ export class LadderAnimator {
           level.arriving = [];
           level.leaving = [];
         }
+        book.busyUntil = 0;
       }
+      book.stretch = stretch;
       if (changed) advance(book, m, nowMs);
     }
     book.nowMs = nowMs;
