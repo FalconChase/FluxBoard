@@ -99,7 +99,7 @@ function unhide(tag: string): string {
 }
 
 /** Images are rasterized from the root's size, so give it a generous one. */
-const RASTER_SIZE = 512;
+const RASTER_SIZE = 1024;
 
 function sizeRoot(svg: string): string {
   return svg.replace(/<svg\b(?:[^>"']|"[^"]*"|'[^']*')*>/i, (tag) => {
@@ -149,13 +149,13 @@ export function svgFromDataUrl(dataUrl: string): string | undefined {
   }
 }
 
-const cache = new Map<string, { states: Mood[]; urls: Partial<Record<Mood, string>>; svg: string | undefined }>();
+const cache = new Map<string, { states: Mood[]; urls: Map<string, string>; svg: string | undefined }>();
 
 function parsed(dataUrl: string) {
   let entry = cache.get(dataUrl);
   if (!entry) {
     const svg = svgFromDataUrl(dataUrl);
-    entry = { svg, states: svg ? svgStates(svg) : [], urls: {} };
+    entry = { svg, states: svg ? svgStates(svg) : [], urls: new Map() };
     cache.set(dataUrl, entry);
   }
   return entry;
@@ -164,9 +164,30 @@ function parsed(dataUrl: string) {
 /** The moods an imported image has layers for (none for a plain one). */
 export const imageStates = (dataUrl: string): Mood[] => parsed(dataUrl).states;
 
+/** How a themable drawing is inked: `currentColor` becomes the ink and
+ * PAPER_TOKEN the fill that hides the lines behind it. */
+export interface Tone {
+  ink: string;
+  paper: string;
+}
+
+export const PAPER_TOKEN = '#fdfcf8';
+export const INK_ON_PAPER: Tone = { ink: '#1f2430', paper: '#ffffff' };
+
+const themable = /currentColor|#fdfcf8/i;
+
 /** The picture to load for one mood. A plain image is its own. */
-export function moodImageUrl(dataUrl: string, mood: Mood): string {
+export function moodImageUrl(dataUrl: string, mood: Mood, tone: Tone = INK_ON_PAPER): string {
   const entry = parsed(dataUrl);
-  if (entry.states.length === 0) return dataUrl;
-  return (entry.urls[mood] ??= svgToDataUrl(svgForMood(entry.svg!, mood)));
+  const tinted = !!entry.svg && themable.test(entry.svg);
+  if (entry.states.length === 0 && !tinted) return dataUrl;
+  const key = tinted ? `${mood}|${tone.ink}|${tone.paper}` : mood;
+  let url = entry.urls.get(key);
+  if (!url) {
+    let svg = svgForMood(entry.svg!, mood);
+    if (tinted) svg = svg.replace(/currentColor/gi, tone.ink).replace(/#fdfcf8/gi, tone.paper);
+    url = svgToDataUrl(svg);
+    entry.urls.set(key, url);
+  }
+  return url;
 }

@@ -112,6 +112,25 @@ describe('Command moods', () => {
     expect(b.mood()).toBeUndefined();
   });
 
+  it('changes pose on cue from a Sensor, tick by tick', () => {
+    const graph = new GraphModel();
+    graph.addNode(node('src', 'source', { itemType: 'goods', cooldown: 0 }));
+    graph.addNode(node('bin', 'sink'));
+    graph.addNode(node('sense', 'sensor', { metric: 'spawnedCount', comparator: 'gte', threshold: 3 }));
+    graph.addNode(node('cmd', 'command', { verb: 'moodWorried', duration: 'latch' }));
+    graph.addNode(node('acct', 'account'));
+    link(graph, 'feed', 'src', 'bin');
+    link(graph, 'watch', 'src', 'sense', true);
+    link(graph, 'cue', 'sense', 'cmd', true);
+    link(graph, 'w', 'cmd', 'acct', true);
+    const engine = new SimEngine(graph);
+    const mood = () => commandedMood(engine.getNodeState('acct') ?? {}, (id) => !!graph.getEdge(id));
+    engine.tick(1);
+    expect(mood()).toBeUndefined();
+    for (let i = 0; i < 12; i++) engine.tick(1);
+    expect(mood()).toBe('worried');
+  });
+
   it('forgets a Command whose wire is gone', () => {
     const state = withMood(withMood({}, 'a', 'happy'), 'b', 'sad');
     expect(commandedMood(state, () => true)).toBe('sad');

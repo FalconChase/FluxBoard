@@ -20,8 +20,8 @@ import {
 import { hexWithAlpha } from '../skin/canvasUtil';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_ICON_LABEL, ANNOTATION_ICON_ORDER } from '../skin/annotationIcons';
 import type { AnnotationIconKind } from './annotationLayer';
-import { BUILTIN_CHARACTERS } from '../skin/characters';
-import { moodImageUrl } from '../skin/reactiveSvg';
+import { FEATURED_CHARACTERS } from '../skin/characters';
+import { imageStates, moodImageUrl } from '../skin/reactiveSvg';
 import type { CustomIconDef, CustomIconLibrary } from '../skin/customIconLibrary';
 import { InfoTooltip } from './InfoTooltip';
 import { overflowRowStyle, overflowRowLabelStyle, overflowPanelListStyle, overflowBackButtonStyle, overflowSectionLabelStyle } from './overflowRowStyle';
@@ -716,9 +716,9 @@ export function Ribbon({
             <RibbonGroup title="Text" info="Drag onto the canvas to drop a plain text box — no icon, no simulation meaning.">
               <TextBoxSwatchButton />
             </RibbonGroup>
-            <RibbonGroup title="Characters" info="Drag onto a node to attach it, or onto empty canvas to place it. Its mood follows the money it watches; set it by hand in Properties or with a Sensor → Command wire.">
+            <RibbonGroup title="Characters / Figures" info="Drag onto a node to attach it, or onto empty canvas to place it. Its mood follows the money it watches; set it by hand in Properties or with a Sensor → Command wire.">
               <div style={{ display: 'flex', gap: 4, alignItems: 'flex-start' }}>
-                {BUILTIN_CHARACTERS.map((icon) => (
+                {FEATURED_CHARACTERS.map((icon) => (
                   <CustomIconSwatchButton key={icon.id} icon={icon} />
                 ))}
               </div>
@@ -1674,7 +1674,11 @@ function CustomIconSwatchButton({ icon, onDelete }: { icon: CustomIconDef; onDel
         title={`Drag onto the canvas to place "${icon.name}"`}
         style={swatchButtonStyle(false)}
       >
-        <img src={moodImageUrl(icon.dataUrl, 'neutral')} alt={icon.name} style={{ width: 28, height: 28, objectFit: 'contain' }} />
+        <img
+          src={moodImageUrl(icon.dataUrl, 'neutral')}
+          alt={icon.name}
+          style={{ width: 28, height: 28, objectFit: 'contain', background: imageStates(icon.dataUrl).length > 0 ? '#ffffff' : undefined, borderRadius: 4 }}
+        />
         <span style={{ ...swatchLabelStyle, maxWidth: 44, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {icon.name}
         </span>

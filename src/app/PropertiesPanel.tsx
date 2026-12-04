@@ -4164,7 +4164,7 @@ function AnnotationProperties({
 
       {isCustom && customEntry && (
         <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 10 }}>
-          <img src={moodPicture(customIconLibrary, customEntry.id, undefined, 'neutral')} alt={customEntry.name} style={{ width: 48, height: 48, objectFit: 'contain' }} />
+          <img src={moodPicture(customIconLibrary, customEntry.id, undefined, 'neutral')} alt={customEntry.name} style={{ width: 48, height: 48, objectFit: 'contain', background: isCharacter ? '#ffffff' : undefined, borderRadius: 6 }} />
         </div>
       )}
 

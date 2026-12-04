@@ -70,6 +70,7 @@ import { NodeIconAnimator } from '../skin/iconAnimator';
 import {
   CharacterDirector,
   MOOD_BADGE,
+  boardTone,
   NODE_CHARACTER_DEFAULT_SIZE,
   drawCharacter,
   findPicture,
@@ -1827,15 +1828,20 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         getEdge: (id) => graph.getEdge(id),
       };
       const moodClock = { tick: engine.getTick(), nowMs: elapsedMs, running: driver.isRunning() };
+      const tone = boardTone(CANVAS_THEMES[canvasBackgroundRef.current].background);
       const nodeFrames = new Map<string, CharacterFrame>();
       for (const node of graph.getAllNodes()) {
         const c = skinConfig.getNodeCharacter(node.id);
-        if (c) nodeFrames.set(node.id, characters.frame(`n:${node.id}`, c.character, c, node.id, characterSources, moodClock));
+        // On a badge the figure is always pencil on the badge's own colour.
+        if (!c) continue;
+        const onBadge = c.badge !== false;
+        const frame = characters.frame(`n:${node.id}`, c.character, c, node.id, characterSources, moodClock, onBadge ? undefined : tone);
+        nodeFrames.set(node.id, frame);
       }
       const annotationFrames = new Map<string, CharacterFrame>();
       for (const a of annotationLayer.getAll()) {
         if (a.kind !== 'custom' || !a.customIconId || !(a.reactive || isMultiState(customIconLibrary, a.customIconId))) continue;
-        annotationFrames.set(a.id, characters.frame(`a:${a.id}`, a.customIconId, a.reactive ?? {}, undefined, characterSources, moodClock));
+        annotationFrames.set(a.id, characters.frame(`a:${a.id}`, a.customIconId, a.reactive ?? {}, undefined, characterSources, moodClock, a.badge ? undefined : tone));
       }
 
       for (const { node, pos } of visibleNodes) {

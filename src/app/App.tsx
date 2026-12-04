@@ -31,7 +31,7 @@ import { getPortCapacity, isDockCompatible, applicableOutputCap, relevantOutputE
 import { progressWiringError } from '../core/nodes/progress';
 import { isSideEdge, isSideLink } from '../core/nodes/margin';
 import { isMoodOnlyTarget } from '../core/nodes/command';
-import { FREE_CHARACTER_SIZE, isMultiState } from '../skin/reactiveCharacter';
+import { freeCharacterSize, isMultiState } from '../skin/reactiveCharacter';
 import type { EdgeStyle } from '../skin/pathSkin';
 import { LeftPanel } from './LeftPanel';
 import { Ribbon, type RibbonTab } from './Ribbon';
@@ -2918,7 +2918,7 @@ export function App() {
       // New text is a caption on the Timeline, starting at the playhead.
       annotationLayer.add({ id, position, kind: 'text', ...newTextTiming(overlayClock.getElapsedSec()) });
     } else if (payload.kind === 'custom') {
-      annotationLayer.add({ id, position, kind: 'custom', customIconId: payload.customIconId, ...(character ? { iconSize: FREE_CHARACTER_SIZE } : {}) });
+      annotationLayer.add({ id, position, kind: 'custom', customIconId: payload.customIconId, ...(character ? { iconSize: freeCharacterSize(character) } : {}) });
     } else {
       annotationLayer.add({ id, position, kind: 'icon', icon: payload.icon });
     }

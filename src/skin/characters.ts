@@ -1,4 +1,5 @@
 import type { CustomIconDef } from './customIconLibrary';
+import { FIGURE_CHARACTERS } from './figures';
 import { svgToDataUrl } from './reactiveSvg';
 
 /**
@@ -134,10 +135,19 @@ const gauge = svg(
     }),
 );
 
-export const BUILTIN_CHARACTERS: readonly CustomIconDef[] = [
-  { id: 'builtin-trader', name: 'Trader', dataUrl: svgToDataUrl(trader) },
-  { id: 'builtin-piggy', name: 'Piggy bank', dataUrl: svgToDataUrl(piggy) },
-  { id: 'builtin-gauge', name: 'Sentiment gauge', dataUrl: svgToDataUrl(gauge) },
+const sentimentGauge: CustomIconDef = { id: 'builtin-gauge', name: 'Sentiment gauge', dataUrl: svgToDataUrl(gauge) };
+
+/** The first, rounder pair. Still drawn and selectable; not on the ribbon. */
+export const CARTOON_CHARACTERS: readonly CustomIconDef[] = [
+  { id: 'builtin-trader', name: 'Trader (cartoon)', dataUrl: svgToDataUrl(trader) },
+  { id: 'builtin-piggy', name: 'Piggy bank (cartoon)', dataUrl: svgToDataUrl(piggy) },
 ];
+
+/** What INSERT > Characters / Figures offers. */
+export const FEATURED_CHARACTERS: readonly CustomIconDef[] = [...FIGURE_CHARACTERS, sentimentGauge];
+
+export const BUILTIN_CHARACTERS: readonly CustomIconDef[] = [...FEATURED_CHARACTERS, ...CARTOON_CHARACTERS];
+
+export const isCartoon = (id: string): boolean => CARTOON_CHARACTERS.some((c) => c.id === id);
 
 export const isBuiltinCharacter = (id: string): boolean => BUILTIN_CHARACTERS.some((c) => c.id === id);

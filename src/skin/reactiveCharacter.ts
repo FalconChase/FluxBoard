@@ -1,9 +1,10 @@
 import { MoodTracker, commandedMood, moodSubject, readMood, MOODS, type Mood, type MoodDeps, type MoodSetting } from '../core/nodes/mood';
 import type { EdgeId, NodeId } from '../core/types';
-import { BUILTIN_CHARACTERS, isBuiltinCharacter } from './characters';
+import { BUILTIN_CHARACTERS, isBuiltinCharacter, isCartoon } from './characters';
+import { isFigure } from './figures';
 import type { CustomIconDef, CustomIconLibrary } from './customIconLibrary';
 import { moodMotion, STILL, type MoodMotion } from './moodMotion';
-import { imageStates, moodImageUrl } from './reactiveSvg';
+import { INK_ON_PAPER, imageStates, moodImageUrl, type Tone } from './reactiveSvg';
 import { darkenHex } from './canvasUtil';
 
 /**
@@ -36,6 +37,18 @@ export interface NodeCharacter extends ReactiveSettings {
 export const NODE_CHARACTER_DEFAULT_SIZE = 64;
 /** The size a character dropped on empty canvas starts at. */
 export const FREE_CHARACTER_SIZE = 90;
+/** People stand taller than an icon. */
+export const freeCharacterSize = (id: string): number => (isFigure(id) ? 160 : FREE_CHARACTER_SIZE);
+
+/** Pencil on a light board, chalk on a dark one. */
+export function boardTone(background: string): Tone {
+  const hex = /^#([0-9a-f]{6})$/i.exec(background)?.[1];
+  if (!hex) return INK_ON_PAPER;
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16)) as [number, number, number];
+  // Green screen: keep a white fill, or the figure would be keyed out too.
+  if (g > 200 && r < 60 && b < 60) return INK_ON_PAPER;
+  return 0.299 * r + 0.587 * g + 0.114 * b < 128 ? { ink: '#ece7da', paper: background } : INK_ON_PAPER;
+}
 
 export const MOOD_BADGE: Record<Mood, string> = { neutral: '#ffffff', happy: '#dcfce7', worried: '#fef3c7', sad: '#fee2e2' };
 
@@ -51,16 +64,18 @@ export function isMultiState(library: CustomIconLibrary, id: string): boolean {
 }
 
 /** What to load for a mood: that mood's own slot, else the main file. */
-export function moodPicture(library: CustomIconLibrary, id: string, slots: ReactiveSettings['slots'], mood: Mood): string | undefined {
+export function moodPicture(library: CustomIconLibrary, id: string, slots: ReactiveSettings['slots'], mood: Mood, tone?: Tone): string | undefined {
   const slot = slots?.[mood];
   const entry = (slot ? findPicture(library, slot) : undefined) ?? findPicture(library, id);
-  return entry && moodImageUrl(entry.dataUrl, mood);
+  return entry && moodImageUrl(entry.dataUrl, mood, tone);
 }
 
 export interface CharacterFrame {
   mood: Mood;
   image: HTMLImageElement | undefined;
   motion: MoodMotion;
+  /** Set for a standing figure: the ink for the ground under its feet. */
+  ground?: string;
 }
 
 export interface MoodClock {
@@ -114,18 +129,55 @@ export class CharacterDirector {
 
   /** Call once a frame for every character, on screen or not, so none
    * misses what happened to the money it watches. */
-  frame(key: string, character: string, settings: ReactiveSettings, host: NodeId | undefined, src: CharacterSources, clock: MoodClock): CharacterFrame {
+  frame(key: string, character: string, settings: ReactiveSettings, host: NodeId | undefined, src: CharacterSources, clock: MoodClock, tone: Tone = INK_ON_PAPER): CharacterFrame {
     const mood = this.mood(key, settings, host, src, clock);
     const since = this.tracker.since(key, mood, clock.tick, clock.nowMs, clock.running);
     // Load every mood up front, so a switch never flashes empty mid-recording.
     for (const m of MOODS) {
-      const url = moodPicture(this.library, character, settings.slots, m);
+      const url = moodPicture(this.library, character, settings.slots, m, tone);
       if (url) this.image(url);
     }
-    const url = moodPicture(this.library, character, settings.slots, mood);
-    const motion = settings.motion === false ? STILL : moodMotion(mood, clock.nowMs, since, hash(key) % 1500);
-    return { mood, image: url ? this.image(url) : undefined, motion };
+    const url = moodPicture(this.library, character, settings.slots, mood, tone);
+    const motion = settings.motion === false ? STILL : moodMotion(mood, clock.nowMs, since, hash(key) % 1500, isCartoon(character));
+    return { mood, image: url ? this.image(url) : undefined, motion, ground: isFigure(character) ? tone.ink : undefined };
   }
+}
+
+/** A few drafting strokes for the floor. They stay put while the figure moves. */
+function drawGround(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, ink: string): void {
+  ctx.save();
+  ctx.strokeStyle = ink;
+  ctx.lineCap = 'round';
+  const line = (x0: number, y0: number, x1: number, y1: number, width: number, alpha: number): void => {
+    ctx.globalAlpha *= alpha;
+    ctx.lineWidth = Math.max(0.5, w * width);
+    ctx.beginPath();
+    ctx.moveTo(x + w * x0, y + w * y0);
+    ctx.lineTo(x + w * x1, y + w * y1);
+    ctx.stroke();
+    ctx.globalAlpha /= alpha;
+  };
+  line(-0.42, -0.015, 0.4, -0.02, 0.008, 0.7);
+  line(-0.3, 0.012, 0.47, 0.004, 0.004, 0.45);
+  for (let i = 0; i < 7; i++) line(-0.22 + i * 0.085, -0.012, -0.27 + i * 0.085, 0.028, 0.004, 0.4);
+  ctx.restore();
+}
+
+/** A whole figure is too thin to read inside a node's badge, so there it is
+ * framed from the knees up. The square of the drawing shown, in its own
+ * 200 x 262 units. */
+const PORTRAIT = { x: 22, y: 6, side: 172, width: 200 };
+
+function drawPortrait(ctx: CanvasRenderingContext2D, img: HTMLImageElement, motion: MoodMotion, x: number, y: number, size: number): void {
+  const unit = img.naturalWidth / PORTRAIT.width;
+  const { dx, dy, rot, sx, sy } = motion;
+  ctx.beginPath();
+  ctx.arc(x, y, size / 2 - 1, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.translate(x + dx * size, y + size / 2 + dy * size);
+  ctx.rotate(rot);
+  ctx.scale(sx, sy);
+  ctx.drawImage(img, PORTRAIT.x * unit, PORTRAIT.y * unit, PORTRAIT.side * unit, PORTRAIT.side * unit, -size / 2, -size, size, size);
 }
 
 /** Draws the character into a `size` box centred on (x, y), moving about
@@ -142,12 +194,16 @@ export function drawCharacter(ctx: CanvasRenderingContext2D, frame: CharacterFra
     ctx.stroke();
   }
   const img = frame.image;
-  if (img && img.complete && img.naturalWidth > 0) {
+  const ready = !!img && img.complete && img.naturalWidth > 0;
+  if (ready && badge && frame.ground) {
+    drawPortrait(ctx, img, frame.motion, x, y, size);
+  } else if (ready) {
     const box = badge ? size * 0.82 : size;
     const aspect = img.naturalWidth / img.naturalHeight;
     const w = aspect >= 1 ? box : box * aspect;
     const h = aspect >= 1 ? box / aspect : box;
     const { dx, dy, rot, sx, sy } = frame.motion;
+    if (frame.ground) drawGround(ctx, x, y + h / 2, w, frame.ground);
     ctx.translate(x + dx * size, y + h / 2 + dy * size);
     ctx.rotate(rot);
     ctx.scale(sx, sy);

@@ -4,7 +4,8 @@ Characters that change with the money on the board: **neutral**, **happy**, **wo
 
 ## Using them
 
-- INSERT tab → **Characters**: drag Trader, Piggy bank or Sentiment gauge onto a node to attach it, or onto empty canvas to place it free.
+- INSERT tab → **Characters / Figures**: drag the Investor, Saver, Founder or Sentiment gauge onto a node to attach it, or onto empty canvas to place it free. (The older cartoon Trader and Piggy bank are still in the Properties picker.)
+- The figures are pencil on a light board and chalk on a dark one. Inside a node's badge they are framed from the knees up; turn the badge off to show the whole figure.
 - A node's Properties → **Reactive character**: pick or import one, set mood, size and badge.
 - A free character follows nothing until you pick a node under **Reacts to** (or set its mood by hand).
 
@@ -30,17 +31,19 @@ For a voiceover cue: Time → Sensor → Command → the node. Pick a `Mood: …
 Start from [reactive-svg-example.svg](reactive-svg-example.svg).
 
 ```xml
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 262">
   <!-- shared artwork: drawn in every mood -->
-  <g data-state="neutral">…</g>
-  <g data-state="happy">…</g>
-  <g data-state="worried">…</g>
-  <g data-state="sad">…</g>
+  <g id="state-neutral">…</g>
+  <g id="state-happy">…</g>
+  <g id="state-worried">…</g>
+  <g id="state-sad">…</g>
 </svg>
 ```
 
-- A layer is any element (normally a `<g>`) with `data-state="happy"`, or an `id`, `data-name` or `inkscape:label` of `state-happy`. So naming layers `state-happy` etc. in Figma, Illustrator or Inkscape works.
+- A layer is any element (normally a `<g>`) with an `id`, `data-name` or `inkscape:label` of `state-happy`, or `data-state="happy"`. So naming layers `state-happy` etc. in Figma, Illustrator or Inkscape works.
 - Layers may be hidden in your editor; the one being shown is unhidden. Hide with the layer's own `display`/`visibility`/`style`, not a CSS class.
+- To follow the board theme, draw lines with `currentColor` and use the exact colour `#fdfcf8` for fills that should hide what is behind them. Other colours stay as they are.
+- Draw each figure standing on the bottom edge: motion pivots there.
 - Give the file a `viewBox`. Leave a little headroom for the happy bounce.
 - A missing layer borrows the closest: sad → worried → neutral, worried → sad → neutral, happy → neutral.
 - The file is loaded as an image: scripts, SVG/CSS animation timing, web fonts and links to other files won't be reliable. Embed what you use. The movement comes from FluxBoard.
