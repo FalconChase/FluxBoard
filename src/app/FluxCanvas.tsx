@@ -36,6 +36,7 @@ import {
   isOrderType,
   marketCardRect,
 } from '../skin/marketSkin';
+import { LadderAnimator } from '../skin/orderBlocks';
 import { drawProgressCard, progressSeries, progressSymbol } from '../skin/progressSkin';
 import { progressHistory } from '../core/nodes/progress';
 import { marginView, type Liquidation } from '../core/nodes/margin';
@@ -840,6 +841,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     let animElapsedMs = 0;
     const iconAnimator = new NodeIconAnimator();
     const characters = new CharacterDirector(customIconLibrary);
+    const ladders = new LadderAnimator();
 
     /** A node's reactive character, as drawNode's art. */
     function nodeCharacterArt(nodeId: string, frames: Map<string, CharacterFrame>, screen: Point): (() => void) | undefined {
@@ -1648,7 +1650,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const topLeft = camera.worldToScreen({ x: card.x, y: card.y }, viewport);
         const state = engine.getNodeState(node.id) ?? {};
         if (node.kind === 'orderbook') {
-          drawMarketCard(ctx!, node, state, topLeft, camera.zoom, card.w, card.h);
+          drawMarketCard(ctx!, node, state, topLeft, camera.zoom, card.w, card.h, { animator: ladders, nowMs: elapsedMs, running: driver.isRunning() });
         } else {
           const series = progressSeries(node, graph, skinConfig, (id) => engine.getNodeState(id));
           const tracked = series.map((s) => graph.getNode(s.id)!);

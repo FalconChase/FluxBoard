@@ -8,6 +8,7 @@ import { AGENT_BEHAVIORS, AGENT_ROLES, agentSettings, isShockRole, sidesToRest }
 import { marketRoute } from '../core/nodes/desk';
 import { itemShockUnits, shockUnits } from '../core/nodes/orderbook';
 import { CARD_LIMITS, cardSideOf } from '../skin/marketSkin';
+import { MAX_BLOCKS, MAX_RUNGS, MIN_RUNGS, ladderSettings } from '../skin/orderBlocks';
 import { theme } from './theme';
 
 /** Properties for the Charts / Market nodes. */
@@ -244,6 +245,7 @@ export function OrderBookFields({ node, graph, onChange, onCommand }: FieldsProp
   const symbol = typeof node.config.symbol === 'string' ? node.config.symbol : 'ACME';
   const width = typeof node.config.cardWidth === 'number' ? node.config.cardWidth : CARD_LIMITS.defaultW;
   const height = typeof node.config.cardHeight === 'number' ? node.config.cardHeight : CARD_LIMITS.defaultH;
+  const ladder = ladderSettings(node.config);
   return (
     <div>
       <Row label="Company">
@@ -298,14 +300,49 @@ export function OrderBookFields({ node, graph, onChange, onCommand }: FieldsProp
         </button>
       </div>
 
-      <div style={headingStyle}>Chart</div>
-      <Row label="Style">
-        <select aria-label="Chart style" value={node.config.chartStyle === 'line' ? 'line' : 'candles'} style={inputStyle} onChange={(e) => onChange({ chartStyle: e.target.value })}>
-          <option value="candles">Candlestick (OHLC)</option>
-          <option value="line">Smooth line / area</option>
+      <div style={headingStyle}>Chart and ladder</div>
+      <Row label="View">
+        <select aria-label="View" value={ladder.view} style={inputStyle} onChange={(e) => onChange({ cardView: e.target.value })}>
+          <option value="both">Chart + Ladder</option>
+          <option value="ladder">Ladder Only</option>
         </select>
       </Row>
-      <Check label="Show bid/ask depth ladder" checked={node.config.showDepth !== false} onChange={(showDepth) => onChange({ showDepth })} />
+      {ladder.view === 'both' && (
+        <>
+          <Row label="Chart style">
+            <select aria-label="Chart style" value={node.config.chartStyle === 'line' ? 'line' : 'candles'} style={inputStyle} onChange={(e) => onChange({ chartStyle: e.target.value })}>
+              <option value="candles">Candlestick (OHLC)</option>
+              <option value="line">Smooth line / area</option>
+            </select>
+          </Row>
+          <Check label="Show bid/ask depth ladder" checked={node.config.showDepth !== false} onChange={(showDepth) => onChange({ showDepth })} />
+        </>
+      )}
+      {(ladder.view === 'ladder' || node.config.showDepth !== false) && (
+        <>
+          <Row label="Ladder Style">
+            <select aria-label="Ladder Style" value={ladder.style} style={inputStyle} onChange={(e) => onChange({ ladderStyle: e.target.value })}>
+              <option value="blocks">Order Blocks</option>
+              <option value="bars">Bars</option>
+            </select>
+          </Row>
+          {ladder.style === 'blocks' && (
+            <>
+              <Row label="Ladder Layout">
+                <select aria-label="Ladder Layout" value={ladder.layout} style={inputStyle} onChange={(e) => onChange({ ladderLayout: e.target.value })}>
+                  <option value="vertical">Vertical (sellers above, buyers below)</option>
+                  <option value="horizontal">Horizontal (buyers left, sellers right)</option>
+                </select>
+              </Row>
+              <div style={pairStyle}>
+                <Num label="Price levels per side" value={ladder.rungs} min={MIN_RUNGS} max={MAX_RUNGS} onCommit={(v) => onChange({ ladderRungs: Math.round(v) })} />
+                <Num label="Shares per block (0 = auto)" value={ladder.blockUnits} min={0} max={100000} onCommit={(v) => onChange({ blockUnits: Math.round(v) })} />
+              </div>
+              <p style={hintStyle}>Green blocks are waiting buy orders, red blocks waiting sell orders. Up to {MAX_BLOCKS} show on a price level; the rest count as +N.</p>
+            </>
+          )}
+        </>
+      )}
       <Row label="Card position">
         <select aria-label="Card position" value={cardSideOf(node.config)} style={inputStyle} onChange={(e) => onChange({ cardSide: e.target.value })}>
           <option value="above">Above the node</option>

@@ -40,7 +40,21 @@ export interface Credit {
   shares: number;
 }
 
+/** One trade against a resting order, so the ladder can show it being eaten. */
+export interface Fill {
+  /** The market's trade count at this trade. */
+  n: number;
+  /** The side the resting order was on. */
+  side: Side;
+  price: number;
+  qty: number;
+}
+
+export const MAX_TAPE = 80;
+
 export interface Market {
+  /** Recent trades against the book, oldest first. Absent on older saves. */
+  tape?: Fill[];
   /** The Day-1 price, which the change readout is measured from. */
   open: number;
   /** Order tickets received from each trader, so a sender knows when nothing
@@ -230,6 +244,7 @@ export function cloneMarket(m: Market): Market {
     candles: m.candles.map((c) => ({ ...c })),
     trail: [...m.trail],
     ledger,
+    tape: [...(m.tape ?? [])],
     // `??`: boards saved before these existed.
     open: m.open ?? m.candles[0]!.o,
     received: { ...m.received },
@@ -315,6 +330,9 @@ export function submitOrder(m: Market, order: Order): number {
     best.qty -= qty;
     if (best.qty === 0) other.splice(at, 1);
     m.trades += 1;
+    const tape = (m.tape ??= []);
+    tape.push({ n: m.trades, side: side === 'buy' ? 'sell' : 'buy', price: best.price, qty });
+    if (tape.length > MAX_TAPE) tape.shift();
     recordPrice(m, best.price, qty);
   }
   if (left > 0 && limit !== undefined && !order.immediate) {

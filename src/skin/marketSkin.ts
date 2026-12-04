@@ -11,6 +11,7 @@ import { formatLeverage, type Liquidation, type MarginView } from '../core/nodes
 import { NODE_RADIUS } from '../floor/floorLayout';
 import type { Point } from '../floor/bezier';
 import { roundRectPath } from './canvasUtil';
+import { drawOrderBlocks, ladderSettings, type LadderAnimator, type LadderSettings } from './orderBlocks';
 
 export type CardSide = 'above' | 'below' | 'left' | 'right';
 export type ChartStyle = 'candles' | 'line';
@@ -87,15 +88,38 @@ function text(ctx: CanvasRenderingContext2D, value: string, x: number, y: number
   ctx.fillText(value, x, y);
 }
 
+/** What the Order Blocks ladder needs to animate. */
+export interface LadderClock {
+  animator: LadderAnimator;
+  nowMs: number;
+  running: boolean;
+}
+
+/** Where the chart and the ladder go inside a card. */
+export function cardLayout(w: number, h: number, settings: LadderSettings, showDepth: boolean): { chart: CardRect | undefined; ladder: CardRect | undefined } {
+  const body = { x: 0, y: 48, w, h: h - 48 };
+  if (settings.view === 'ladder') return { chart: undefined, ladder: body };
+  const full = { x: 0, y: 52, w, h: h - 52 - 10 };
+  if (!showDepth) return { chart: full, ladder: undefined };
+  if (settings.style === 'blocks' && settings.layout === 'horizontal') {
+    // Sideways rungs need the width: the ladder goes under the chart.
+    const ladderH = Math.round(body.h * 0.64);
+    return { chart: { ...full, h: h - ladderH - 52 - 4 }, ladder: { x: 0, y: h - ladderH, w, h: ladderH } };
+  }
+  const ladderW = settings.style === 'blocks' ? Math.round(w * 0.46) : Math.min(112, Math.round(w * 0.3));
+  return { chart: { ...full, w: w - ladderW }, ladder: { x: w - ladderW, y: 48, w: ladderW, h: h - 48 } };
+}
+
 /** Draws the card at `topLeft` (screen pixels), `zoom` screen pixels per
  * world unit; everything inside is laid out in world units. */
-export function drawMarketCard(ctx: CanvasRenderingContext2D, node: NodeDef, state: RuntimeState, topLeft: Point, zoom: number, w: number, h: number): void {
+export function drawMarketCard(ctx: CanvasRenderingContext2D, node: NodeDef, state: RuntimeState, topLeft: Point, zoom: number, w: number, h: number, clock: LadderClock): void {
   const m = marketOf(node, state);
   const config = node.config;
   const sym = marketSymbol(config);
   const money = (cents: number): string => formatMarket(cents, sym);
   const symbol = typeof config.symbol === 'string' && config.symbol.trim() ? config.symbol.trim() : 'ACME';
-  const showDepth = config.showDepth !== false;
+  const settings = ladderSettings(config);
+  const layout = cardLayout(w, h, settings, config.showDepth !== false);
   const style: ChartStyle = config.chartStyle === 'line' ? 'line' : 'candles';
 
   ctx.save();
@@ -109,14 +133,7 @@ export function drawMarketCard(ctx: CanvasRenderingContext2D, node: NodeDef, sta
   ctx.stroke();
   ctx.clip();
 
-  const ladderW = showDepth ? Math.min(112, Math.round(w * 0.3)) : 0;
-  const axisW = 46;
-  const plot = { x: 10, y: 52, w: w - 10 - axisW - ladderW - 4, h: h - 52 - 10 };
-  const slot = 8;
-  const count = Math.max(2, Math.floor(plot.w / slot));
-  const candles: Candle[] = m.candles.slice(-count);
-  const first = candles[0]!;
-  const open = m.open ?? first.o;
+  const open = m.open ?? m.candles[0]!.o;
   const change = open > 0 ? ((m.last - open) / open) * 100 : 0;
   const changeColor = change >= 0 ? UP : DOWN;
 
@@ -131,6 +148,44 @@ export function drawMarketCard(ctx: CanvasRenderingContext2D, node: NodeDef, sta
   const deltaW = ctx.measureText(delta).width;
   text(ctx, `Vol ${m.volume.toLocaleString('en-US')}`, 22 + deltaW, 37, 11, TEXT, 'left', 600);
   if (config.simulator === true) text(ctx, 'SIMULATOR', w - 10, 17, 8, DIM, 'right', 700);
+
+  if (layout.chart) drawChart(ctx, m, layout.chart, { style, change, money, simulated: config.simulator === true });
+  if (layout.ladder) {
+    if (layout.ladder.y > 48) {
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(layout.ladder.x, layout.ladder.y);
+      ctx.lineTo(layout.ladder.x + layout.ladder.w, layout.ladder.y);
+      ctx.stroke();
+    }
+    if (settings.style === 'bars') drawLadder(ctx, m, layout.ladder, money);
+    else {
+      const view = clock.animator.view(node.id, m, settings, clock.nowMs, clock.running);
+      if (layout.ladder.w < w) {
+        ctx.strokeStyle = '#1e293b';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(layout.ladder.x, layout.ladder.y);
+        ctx.lineTo(layout.ladder.x, layout.ladder.y + layout.ladder.h);
+        ctx.stroke();
+      }
+      text(ctx, `1 block = ${view.unit.toLocaleString('en-US')} sh`, w - 10, 37, 9, DIM, 'right', 700);
+      drawOrderBlocks(ctx, view, layout.ladder, settings, money);
+      if (view.rungs.length === 0) text(ctx, 'Waiting for orders', layout.ladder.x + layout.ladder.w / 2, layout.ladder.y + layout.ladder.h * 0.3, 11, DIM, 'center', 600);
+    }
+  }
+  ctx.restore();
+}
+
+function drawChart(ctx: CanvasRenderingContext2D, m: Market, area: CardRect, o: { style: ChartStyle; change: number; money: (cents: number) => string; simulated: boolean }): void {
+  const { style, change, money } = o;
+  const changeColor = change >= 0 ? UP : DOWN;
+  const axisW = 46;
+  const plot = { x: 10, y: area.y, w: area.w - 10 - axisW - 4, h: area.h };
+  const slot = 8;
+  const count = Math.max(2, Math.floor(plot.w / slot));
+  const candles: Candle[] = m.candles.slice(-count);
 
   let hi = Math.max(...candles.map((c) => c.h));
   let lo = Math.min(...candles.map((c) => c.l));
@@ -218,13 +273,10 @@ export function drawMarketCard(ctx: CanvasRenderingContext2D, node: NodeDef, sta
   ctx.fill();
   text(ctx, money(m.last), plot.x + plot.w + 4, lastY + 0.5, 9, '#0b1220', 'left', 700);
 
-  if (m.volume === 0 && config.simulator !== true) {
+  if (m.volume === 0 && !o.simulated) {
     const waiting = m.bids.length + m.asks.length === 0 ? 'Waiting for orders' : 'No trades yet';
     text(ctx, waiting, plot.x + plot.w / 2, plot.y + priceH / 2 - 14, 12, DIM, 'center', 600);
   }
-
-  if (showDepth) drawLadder(ctx, m, { x: w - ladderW, y: 48, w: ladderW, h: h - 48 }, money);
-  ctx.restore();
 }
 
 function drawLadder(ctx: CanvasRenderingContext2D, m: Market, box: CardRect, money: (cents: number) => string): void {

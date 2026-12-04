@@ -301,7 +301,7 @@ function defaultConfigFor(kind: NodeKind): Record<string, unknown> {
       return { role: 'retail', mode: 'manual' };
     // The simulator starts off: the chart only moves with real orders.
     case 'orderbook':
-      return { symbol: 'ACME', startPrice: 100, candleTicks: 4, simulator: false, chartStyle: 'candles', showDepth: true, cardSide: 'above', currencyLabel: 'dollar' };
+      return { symbol: 'ACME', startPrice: 100, candleTicks: 4, simulator: false, chartStyle: 'candles', showDepth: true, cardView: 'both', ladderStyle: 'blocks', ladderLayout: 'vertical', cardSide: 'above', currencyLabel: 'dollar' };
     // 'auto' takes the symbol from whatever is tracked.
     case 'progress':
       return { title: 'Account Record', chartStyle: 'passbook', windowDays: 60, currencyLabel: 'auto', goalEnabled: false, goalAmount: 50000, cardSide: 'above', cardWidth: 400, cardHeight: 320 };
