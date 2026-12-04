@@ -62,6 +62,8 @@ import { normalizeMultiParts, collapseSelection, type Selection } from './select
 import { SketchLayer, getSketchReshapePoints, applySketchReshapePoints, type SketchAttachment, type SketchSegment } from './sketchLayer';
 import { AnnotationLayer, type Annotation, type AnnotationIconKind } from './annotationLayer';
 import { OverlayClock } from './overlayClock';
+import { SceneDirector, easeInOutCubic, unionBox, type DirectorWorld, type Spotlight } from './sceneDirector';
+import { drawSpotlight } from '../skin/spotlight';
 import { TEXT_ANIM_VISIBLE } from './textAnimation';
 import { annotationDisplay, coveredCaption, type AnnotationDisplay } from './textTiming';
 import type { SceneSpan } from './textTimeline';
@@ -82,7 +84,7 @@ import {
 } from '../skin/reactiveCharacter';
 import { CANVAS_THEMES, type CanvasBackground } from './theme';
 import { formatPeso, currencySymbol, pesoToCentavos } from '../core/money';
-import { CAMERA_SCENE_TRANSITION_DURATIONS_MS, zoomForViewport, type CameraSceneTransitionKind, type CameraSceneTransitionSpeed } from './cameraScenes';
+import { CAMERA_SCENE_TRANSITION_DURATIONS_MS, zoomForViewport, type CameraScene, type CameraSceneTransitionKind, type CameraSceneTransitionSpeed } from './cameraScenes';
 
 /** Falcon, 2026-09-05 ("no way to end the continuous lines... so im
  * proposing a path style... 'single path','polypath'"): which gesture
@@ -254,6 +256,8 @@ interface FluxCanvasProps {
    * render loop, same "stable service object" convention as
    * annotationLayer/sketchLayer above. */
   overlayClock: OverlayClock;
+  /** Read each frame while a smart scene holds the camera. */
+  cameraScenes: CameraScene[];
   /** When each camera scene runs on that clock, for scene-following text. */
   sceneSpans: readonly SceneSpan[];
 
@@ -373,6 +377,10 @@ export interface FluxCanvasHandle {
   /** A node's live runtime state, for panels that read it out. */
   getNodeState: (nodeId: NodeId) => Record<string, unknown> | undefined;
   getCameraSnapshot: () => { x: number; y: number; zoom: number; viewW: number; viewH: number } | null;
+  /** Hands the camera to a smart scene until the user pans, zooms or clicks. */
+  directScene: (sceneId: string, options: { blend: boolean; clock?: () => number }) => void;
+  /** Restarts the simulation from day 1 and runs it forward this many ticks. */
+  restartSim: (ticks: number) => void;
   /** The drawing canvas itself (for video export). */
   getCanvas: () => HTMLCanvasElement | null;
   /** Record mode: render at the export's own resolution with editing aids
@@ -388,6 +396,10 @@ export interface FluxCanvasHandle {
   ) => void;
 }
 
+/** How long the spotlight takes to fade in or out. */
+const SPOTLIGHT_FADE_MS = 220;
+/** Ceiling on re-running the simulation for a single-scene recording. */
+const MAX_FAST_FORWARD_TICKS = 100_000;
 const CLICK_MOVE_THRESHOLD_PX = 5;
 const EDGE_HIT_TOLERANCE_PX = 12;
 /** Screen-space radius (px, before dividing by camera.zoom) within
@@ -546,16 +558,6 @@ const ANCHOR_ROLE_COLOR = { out: '#ff5d5d', in: '#2ecc71' };
  * multi-select tool is still armed.
  */
 
-/** Camera Scenes' smooth-transition curve (2026-09-15, second pass) —
- * the same "Eased (ease-in-out)" shape Falcon picked back when a
- * bigger keyframeable-camera feature was first scoped, reused here now
- * that a real transition exists rather than inventing a different
- * curve for this smaller one. A plain standalone function (not a
- * shared easing module) since this is the only tween in the codebase
- * so far — factor it out if a second one shows up. */
-function easeInOutCubic(t: number): number {
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-}
 export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function FluxCanvas(
   {
     graph,
@@ -585,6 +587,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     onLockedBackdropClick,
     customIconLibrary,
     overlayClock,
+    cameraScenes,
     sceneSpans,
     multiSelectArmed,
     quickSelectFilter,
@@ -686,6 +689,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
   showPathDirectionRef.current = showPathDirection;
   const frameRatioRef = useRef(frameRatio);
   frameRatioRef.current = frameRatio;
+  const directorRef = useRef(new SceneDirector());
+  const cameraScenesPropRef = useRef(cameraScenes);
+  cameraScenesPropRef.current = cameraScenes;
   const onFrameRef = useRef(onFrame);
   onFrameRef.current = onFrame;
   const previewRef = useRef(preview);
@@ -734,6 +740,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     const camera = cameraRef.current;
     if (!camera) return;
     zoomEaseRef.current.cancel();
+    directorRef.current.release();
     // A scene saved at a different canvas size (timeline open vs closed)
     // is rescaled so it frames the same content in the export frame.
     const canvasEl = canvasRef.current;
@@ -788,7 +795,22 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     return engineRef.current?.getNodeState(nodeId);
   }
 
-  useImperativeHandle(ref, () => ({ getNodeState, commandNode, getSimState, setSimState, toggleRunning, getCameraSnapshot, jumpToCamera, setCapture, getCanvas: () => canvasRef.current }));
+  function directScene(sceneId: string, options: { blend: boolean; clock?: () => number }): void {
+    const camera = cameraRef.current;
+    if (!camera) return;
+    zoomEaseRef.current.cancel();
+    cameraTweenRef.current = null;
+    directorRef.current.start(sceneId, { ...options, from: { x: camera.x, y: camera.y, zoom: camera.zoom } });
+  }
+  function restartSim(ticks: number): void {
+    setSimState(undefined);
+    const engine = engineRef.current;
+    if (!engine || !(ticks > 0)) return;
+    for (let i = 0; i < Math.min(ticks, MAX_FAST_FORWARD_TICKS); i++) engine.tick(1, (type) => objectRegistry.resolve(type).size);
+    driverRef.current?.resync();
+  }
+
+  useImperativeHandle(ref, () => ({ directScene, restartSim, getNodeState, commandNode, getSimState, setSimState, toggleRunning, getCameraSnapshot, jumpToCamera, setCapture, getCanvas: () => canvasRef.current }));
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -1411,12 +1433,69 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       typeof ResizeObserver !== 'undefined' && canvas!.parentElement ? new ResizeObserver(() => resize()) : undefined;
     if (resizeObserver && canvas!.parentElement) resizeObserver.observe(canvas!.parentElement);
 
+    const directorWorld: DirectorWorld = {
+      nodeBox(id) {
+        const node = graph.getNode(id);
+        const pos = floorLayout.getNodePosition(id);
+        if (!node || !pos) return undefined;
+        const reach = NODE_RADIUS * 1.8;
+        const body = { x: pos.x - reach, y: pos.y - reach, w: reach * 2, h: reach * 2 };
+        return unionBox(hasChartCard(node.kind) ? [body, marketCardRect(pos, node.config)] : [body]);
+      },
+      outEdges: (id) => graph.outputEdges(id).filter((e) => e.edgeKind !== 'dock' && e.edgeKind !== 'signal').map((e) => e.id),
+      edgeEnds: (id) => graph.getEdge(id),
+      edgeStart: (id) => floorLayout.getEdgeCurve(id)?.getPointAtProgress(0),
+      items: () =>
+        driver.getRenderItems().flatMap((item) => {
+          const curve = floorLayout.getEdgeCurve(item.edgeId);
+          return curve && item.progress >= 0 ? [{ id: item.id, edgeId: item.edgeId, progress: item.progress, at: curve.getPointAtProgress(item.progress) }] : [];
+        }),
+      producedFrom: (id) => driver.getArrival(id)?.producedIds ?? [],
+    };
+
+    let spot: Spotlight | undefined;
+    let spotLevel = 0;
+
+    /** Moves the camera for the smart scene holding it, if any. */
+    function stepDirector(nowMs: number): Spotlight | undefined {
+      const id = directorRef.current.sceneId();
+      if (id === null) return undefined;
+      const scene = cameraScenesPropRef.current.find((s) => s.id === id);
+      if (!scene) {
+        directorRef.current.release();
+        return undefined;
+      }
+      const view = { w: canvas!.clientWidth, h: canvas!.clientHeight, ratio: frameRatioRef.current };
+      const directed = directorRef.current.step(scene, directorWorld, view, nowMs);
+      if (!directed) return undefined;
+      camera.x = directed.pose.x;
+      camera.y = directed.pose.y;
+      camera.zoom = directed.pose.zoom;
+      return directed.spotlight;
+    }
+
+    function drawSceneSpotlight(): void {
+      if (!spot) return;
+      const viewport = currentViewport();
+      const rects = spot.boxes.map((b) => {
+        const at = camera.worldToScreen({ x: b.x, y: b.y }, viewport);
+        return { x: at.x, y: at.y, w: b.w * camera.zoom, h: b.h * camera.zoom };
+      });
+      const chosen = new Set(spot.nodeIds);
+      const paths = graph.getAllEdges().flatMap((e) => {
+        const curve = chosen.has(e.source) && chosen.has(e.target) && e.edgeKind !== 'dock' ? floorLayout.getEdgeCurve(e.id) : undefined;
+        return curve ? [Array.from({ length: 25 }, (_, i) => camera.worldToScreen(curve.getPointAtProgress(i / 24), viewport))] : [];
+      });
+      drawSpotlight(ctx!, spotLevel, rects, paths, camera.zoom);
+    }
+
     let lastZoomFrameMs = performance.now();
     function frame(nowMs: number): void {
       onFrameRef.current?.();
       /** Recording or preview: the content only, no editing aids. */
       const clean = captureRef.current !== null || previewRef.current;
-      zoomEaseRef.current.step(camera, currentViewport(), Math.min(100, nowMs - lastZoomFrameMs));
+      const sinceLastMs = Math.min(100, Math.max(0, nowMs - lastZoomFrameMs));
+      zoomEaseRef.current.step(camera, currentViewport(), sinceLastMs);
       lastZoomFrameMs = nowMs;
       driver.update(nowMs, itemSizeOf);
 
@@ -1445,6 +1524,12 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         camera.zoom = tween.fromZoom + (tween.toZoom - tween.fromZoom) * eased;
         if (t >= 1) cameraTweenRef.current = null;
       }
+
+      const lit = stepDirector(nowMs);
+      const spotTarget = lit?.strength ?? 0;
+      if (lit) spot = lit;
+      spotLevel += (spotTarget - spotLevel) * Math.min(1, sinceLastMs / SPOTLIGHT_FADE_MS);
+      if (spotLevel < 0.005 && spotTarget === 0) spot = undefined;
 
       const cornerCursor = backdropResize?.corner ?? hoveredCorner;
       canvas!.style.cursor =
@@ -2122,7 +2207,13 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           for (const corner of CORNERS) drawCardHandle(ctx!, camera.worldToScreen(cornerPoint(box, corner), viewport), BACKDROP_HANDLE_SCALE);
         }
       }
-      for (const annotation of ordered) {
+      // The spotlight dims the board but never the captions on screen.
+      const boardCount = ordered.filter((a) => a.anchorMode !== 'screen').length;
+      for (const annotation of [...ordered.slice(0, boardCount), null, ...ordered.slice(boardCount)]) {
+        if (!annotation) {
+          drawSceneSpotlight();
+          continue;
+        }
         const onScreen = annotation.anchorMode === 'screen';
         const screen = onScreen ? screenPoint(exportRect, annotation.position) : camera.worldToScreen(annotation.position, viewport);
         /** Screen pixels per annotation size unit. */
@@ -2611,6 +2702,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       canvas!.setPointerCapture(e.pointerId);
       // A gesture works against a camera that holds still.
       zoomEaseRef.current.cancel();
+      directorRef.current.release();
 
       if (previewRef.current) {
         pointerMode = 'pan';
@@ -3529,6 +3621,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       const viewport = currentViewport();
       const factor = Math.exp(-e.deltaY * 0.001);
       cameraTweenRef.current = null; // the wheel takes over from a scene move
+      directorRef.current.release();
       zoomEaseRef.current.wheel(camera, screenPoint, factor);
     }
 

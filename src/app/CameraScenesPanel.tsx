@@ -1,4 +1,4 @@
-import type { CameraScene } from './cameraScenes';
+import { CAMERA_SCENE_MODES, sceneMode, type CameraScene } from './cameraScenes';
 import { theme } from './theme';
 import { InfoTooltip } from './InfoTooltip';
 import { sectionLabelStyle, newButtonStyle, rowStyle, rowNameButtonStyle, iconButtonStyle, PlusIcon } from './listRowStyles';
@@ -23,6 +23,9 @@ interface CameraScenesPanelProps {
    * rename and delete both moved to PropertiesPanel's own scene view,
    * so this row only ever shows the name button plus these two. */
   onMove: (id: string, direction: 'up' | 'down') => void;
+  /** Records just this scene to a video file. */
+  onRecord: (id: string) => void;
+  recordingBusy: boolean;
 }
 
 /**
@@ -45,7 +48,7 @@ interface CameraScenesPanelProps {
  * Order is just array order (App.tsx's `cameraScenes` state) -- no
  * separate position field.
  */
-export function CameraScenesPanel({ scenes, activeSceneId, onSave, onSelect, onMove }: CameraScenesPanelProps) {
+export function CameraScenesPanel({ scenes, activeSceneId, onSave, onSelect, onMove, onRecord, recordingBusy }: CameraScenesPanelProps) {
   return (
     <div
       style={{
@@ -94,8 +97,19 @@ export function CameraScenesPanel({ scenes, activeSceneId, onSave, onSelect, onM
               title={`Jump to "${scene.name}" and edit it`}
             >
               {scene.name}
+              {sceneMode(scene) !== 'static' && <span style={{ marginLeft: 5, fontSize: 9, color: theme.text3 }}>{CAMERA_SCENE_MODES.find((m) => m.id === sceneMode(scene))?.short}</span>}
             </button>
             <div style={{ display: 'flex', gap: 2, flexShrink: 0 }}>
+              <button
+                type="button"
+                disabled={recordingBusy}
+                onClick={() => onRecord(scene.id)}
+                style={{ ...iconButtonStyle, color: theme.danger, fontSize: 10, opacity: recordingBusy ? 0.3 : 1 }}
+                title={`Record only "${scene.name}"`}
+                aria-label={`Record only ${scene.name}`}
+              >
+                ●
+              </button>
               <button
                 type="button"
                 disabled={isFirst}

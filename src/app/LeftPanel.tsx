@@ -31,6 +31,8 @@ interface LeftPanelProps {
    * happens") -- rename lives in PropertiesPanel now, delete already
    * did. */
   onMoveCameraScene: (id: string, direction: 'up' | 'down') => void;
+  onRecordCameraScene: (id: string) => void;
+  recordingBusy: boolean;
 
   armedKind: NodeKind | null;
   onArmKind: (kind: NodeKind | null) => void;
@@ -70,6 +72,8 @@ export function LeftPanel({
   onSaveCameraScene,
   onSelectCameraScene,
   onMoveCameraScene,
+  onRecordCameraScene,
+  recordingBusy,
   armedKind,
   onArmKind,
   armedEdgeStyle,
@@ -163,6 +167,8 @@ export function LeftPanel({
             onSave={onSaveCameraScene}
             onSelect={onSelectCameraScene}
             onMove={onMoveCameraScene}
+            onRecord={onRecordCameraScene}
+            recordingBusy={recordingBusy}
           />
         </>
       )}

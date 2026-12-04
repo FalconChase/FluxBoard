@@ -24,7 +24,9 @@ import type { Sketch, SketchLayer } from './sketchLayer';
 import { timingMode, type Annotation, type AnnotationLayer, type ScreenPreset, type TimingMode } from './annotationLayer';
 import { DEFAULT_CAPTION_WIDTH, MAX_CAPTION_WIDTH, MIN_CAPTION_WIDTH, SCREEN_PRESETS, clampCaptionWidth } from './screenCaption';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
-import { cameraSceneTimings, type CameraScene } from './cameraScenes';
+import { cameraSceneTimings, sceneMode, type CameraScene } from './cameraScenes';
+import { CameraSceneModeFields } from './CameraSceneModeFields';
+import type { ObjectSources } from './objectList';
 import { DEFAULT_CLIP_SEC, MIN_CLIP_SEC, annotationWindows, followsScenes, newTextTiming } from './textTiming';
 import { TEXT_ANIM_KINDS, TEXT_ANIM_EXITS, TEXT_ANIM_DEFAULT_KIND, TEXT_ANIM_DEFAULT_DURATION_MS, type TextAnimExit, type TextAnimKind } from './textAnimation';
 import type { OverlayClock } from './overlayClock';
@@ -150,6 +152,10 @@ interface PropertiesPanelProps {
     transitionSpeed: CameraScene['transitionSpeed'],
   ) => void;
   onDeleteCameraScene: (id: string) => void;
+  onUpdateCameraScene: (id: string, patch: Partial<CameraScene>) => void;
+  onSetGlideEnd: (id: string) => void;
+  onRecordCameraScene: (id: string) => void;
+  recordingBusy: boolean;
 }
 
 const labelStyle: CSSProperties = { fontSize: 11, fontWeight: 600, color: theme.text2, display: 'block', marginBottom: 3 };
@@ -211,6 +217,10 @@ export function PropertiesPanel({
   onUpdateCameraSceneDelay,
   onUpdateCameraSceneTransition,
   onDeleteCameraScene,
+  onUpdateCameraScene,
+  onSetGlideEnd,
+  onRecordCameraScene,
+  recordingBusy,
   onMarketCommand,
   getNodeState,
   onImportCustomIcon,
@@ -272,6 +282,11 @@ export function PropertiesPanel({
             onUpdateDelay={onUpdateCameraSceneDelay}
             onUpdateTransition={onUpdateCameraSceneTransition}
             onDelete={onDeleteCameraScene}
+            onUpdate={onUpdateCameraScene}
+            onSetGlideEnd={onSetGlideEnd}
+            onRecord={onRecordCameraScene}
+            recordingBusy={recordingBusy}
+            sources={{ graph, floorLayout, skinConfig, sketchLayer, annotationLayer, customIconLibrary }}
           />
         )}
         {selection?.type === 'node' && (
@@ -367,6 +382,11 @@ function CameraSceneProperties({
   onUpdateDelay,
   onUpdateTransition,
   onDelete,
+  onUpdate,
+  onSetGlideEnd,
+  onRecord,
+  recordingBusy,
+  sources,
 }: {
   scene: CameraScene;
   onClose: () => void;
@@ -376,7 +396,13 @@ function CameraSceneProperties({
   onUpdateDelay: (id: string, delayMs: number) => void;
   onUpdateTransition: (id: string, kind: CameraScene['transitionKind'], speed: CameraScene['transitionSpeed']) => void;
   onDelete: (id: string) => void;
+  onUpdate: (id: string, patch: Partial<CameraScene>) => void;
+  onSetGlideEnd: (id: string) => void;
+  onRecord: (id: string) => void;
+  recordingBusy: boolean;
+  sources: ObjectSources;
 }) {
+  const mode = sceneMode(scene);
   return (
     <div>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 2, gap: 6 }}>
@@ -400,8 +426,11 @@ function CameraSceneProperties({
       </div>
       <div style={{ fontSize: 11, color: theme.text3, marginBottom: 4 }}>Camera scene</div>
 
+      <CameraSceneModeFields scene={scene} sources={sources} onUpdate={onUpdate} onSetGlideEnd={onSetGlideEnd} />
+
+      {(mode === 'static' || mode === 'glide') && (
       <div style={rowStyle}>
-        <label style={labelStyle}>Position</label>
+        <label style={labelStyle}>{mode === 'glide' ? 'Start position' : 'Position'}</label>
         <p style={{ fontSize: 12, color: theme.text2, fontFamily: 'monospace' }}>
           x {Math.round(scene.x)}, y {Math.round(scene.y)}, zoom {scene.zoom.toFixed(2)}
         </p>
@@ -412,6 +441,7 @@ function CameraSceneProperties({
           Overwrites this scene with the camera's CURRENT position and zoom — navigate to where you want it first.
         </p>
       </div>
+      )}
 
       <div style={rowStyle}>
         <label style={labelStyle}>Transition</label>
@@ -459,7 +489,10 @@ function CameraSceneProperties({
 
       <div style={rowStyle}>
         <button type="button" onClick={() => onJump(scene.id)} style={smallButtonStyle}>
-          Jump here
+          {mode === 'static' ? 'Jump here' : 'Preview'}
+        </button>
+        <button type="button" disabled={recordingBusy} onClick={() => onRecord(scene.id)} style={{ ...smallButtonStyle, color: theme.danger }}>
+          ● Record This Scene
         </button>
       </div>
 

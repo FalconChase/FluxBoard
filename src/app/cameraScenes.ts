@@ -91,7 +91,91 @@ export interface CameraScene {
    * saved before this existed apply exactly as before. */
   viewW?: number;
   viewH?: number;
+  /** How the camera behaves while this scene is on. Absent = 'static'. */
+  mode?: CameraSceneMode;
+  glide?: Partial<GlideSettings>;
+  focus?: Partial<FocusSettings>;
+  follow?: Partial<FollowSettings>;
 }
+
+/** static: ease to the saved view and hold. glide: drift or push in from it.
+ * focus: frame chosen nodes. follow: ride along with a moving item. */
+export type CameraSceneMode = 'static' | 'glide' | 'focus' | 'follow';
+
+export const CAMERA_SCENE_MODES: { id: CameraSceneMode; label: string; short: string }[] = [
+  { id: 'static', label: 'Static shot', short: 'Static' },
+  { id: 'glide', label: 'Glide / slow push-in', short: 'Glide' },
+  { id: 'focus', label: 'Focus / spotlight nodes', short: 'Focus' },
+  { id: 'follow', label: 'Follow moving item', short: 'Follow' },
+];
+
+export interface GlideSettings {
+  /** Zoom change over the scene, percent; 10 = ends 10% closer. */
+  zoomPct: number;
+  /** Camera drift over the scene, percent of the export frame. */
+  panXPct: number;
+  panYPct: number;
+}
+
+export interface FocusSettings {
+  nodeIds: string[];
+  /** Empty margin around the nodes, as a share of their size. */
+  padding: number;
+  maxZoom: number;
+  /** Dims everything but the chosen nodes. */
+  spotlight: boolean;
+  /** 0..1 strength of that dimming. */
+  dim: number;
+}
+
+export type FollowSmoothing = 'tight' | 'smooth' | 'loose';
+
+export interface FollowSettings {
+  /** The path to watch, or the node whose outgoing paths to watch. */
+  source: { kind: 'edge' | 'node'; id: string } | null;
+  smoothing: FollowSmoothing;
+  /** Keep riding after the first path: through nodes and onto what they send on. */
+  rideOn: boolean;
+}
+
+export const GLIDE_LIMITS = { minZoomPct: -60, maxZoomPct: 150, maxPanPct: 200 } as const;
+export const FOCUS_LIMITS = { minZoom: 0.4, maxZoom: 6 } as const;
+
+const within = (v: unknown, min: number, max: number, fallback: number): number =>
+  typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
+
+export const sceneMode = (scene: CameraScene): CameraSceneMode => scene.mode ?? 'static';
+
+export function glideSettings(scene: CameraScene): GlideSettings {
+  const g = scene.glide ?? {};
+  return {
+    zoomPct: within(g.zoomPct, GLIDE_LIMITS.minZoomPct, GLIDE_LIMITS.maxZoomPct, 10),
+    panXPct: within(g.panXPct, -GLIDE_LIMITS.maxPanPct, GLIDE_LIMITS.maxPanPct, 0),
+    panYPct: within(g.panYPct, -GLIDE_LIMITS.maxPanPct, GLIDE_LIMITS.maxPanPct, 0),
+  };
+}
+
+export function focusSettings(scene: CameraScene): FocusSettings {
+  const f = scene.focus ?? {};
+  return {
+    nodeIds: f.nodeIds ?? [],
+    padding: within(f.padding, 0, 2, 0.2),
+    maxZoom: within(f.maxZoom, FOCUS_LIMITS.minZoom, FOCUS_LIMITS.maxZoom, 2),
+    spotlight: f.spotlight === true,
+    dim: within(f.dim, 0.1, 0.9, 0.55),
+  };
+}
+
+export function followSettings(scene: CameraScene): FollowSettings {
+  const f = scene.follow ?? {};
+  return { source: f.source ?? null, smoothing: f.smoothing ?? 'smooth', rideOn: f.rideOn !== false };
+}
+
+export const sceneTransitionMs = (scene: CameraScene): number =>
+  scene.transitionKind === 'smooth' ? CAMERA_SCENE_TRANSITION_DURATIONS_MS[scene.transitionSpeed] : 0;
+
+/** Transition plus hold: how long the scene is on the timeline. */
+export const sceneDurationSec = (scene: CameraScene): number => (sceneTransitionMs(scene) + scene.delayMs) / 1000;
 
 export type CameraSceneTransitionKind = 'instant' | 'smooth';
 export type CameraSceneTransitionSpeed = 'slow' | 'normal' | 'fast';
@@ -163,9 +247,8 @@ export function normalizeCameraScenes(scenes: CameraScene[] | undefined): Camera
 export function cameraSceneTimings(scenes: CameraScene[]): { scene: CameraScene; startSec: number; endSec: number }[] {
   let cursor = 0;
   return scenes.map((scene) => {
-    const transitionMs = scene.transitionKind === 'smooth' ? CAMERA_SCENE_TRANSITION_DURATIONS_MS[scene.transitionSpeed] : 0;
     const startSec = cursor;
-    const endSec = startSec + (transitionMs + scene.delayMs) / 1000;
+    const endSec = startSec + sceneDurationSec(scene);
     cursor = endSec;
     return { scene, startSec, endSec };
   });

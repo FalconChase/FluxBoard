@@ -3,6 +3,7 @@ import { FloorLayout, NODE_RADIUS } from '../floor/floorLayout';
 import { ConfirmDialog } from './ConfirmDialog';
 import { FluxCanvas, type FluxCanvasHandle, type SketchStyle } from './FluxCanvas';
 import { advancePlayback, sceneIndexAt } from './scenePlayback';
+import { glideTowards } from './sceneDirector';
 import { createAutosave } from './autosave';
 import { createCommitScheduler } from './commitScheduler';
 import { ProjectsHub, type HubTab } from './ProjectsHub';
@@ -42,6 +43,7 @@ import { ObjectRegistryManager } from './ObjectRegistryManager';
 import { collapseSelection, type Selection } from './selection';
 import {
   normalizeCameraScenes,
+  sceneMode,
   cameraSceneTimings,
   DEFAULT_CAMERA_SCENE_TRANSITION_KIND,
   DEFAULT_CAMERA_SCENE_TRANSITION_SPEED,
@@ -641,7 +643,7 @@ export function App() {
   const [animatingSceneId, setAnimatingSceneId] = useState<string | null>(null);
   /** The scene playback is on; null when not playing. Advanced by the
    * canvas's render loop (stepScenePlayback), never by timers. */
-  const playbackRef = useRef<{ index: number } | null>(null);
+  const playbackRef = useRef<{ index: number; only?: boolean } | null>(null);
 
   function stopSceneAnimation(): void {
     playbackRef.current = null;
@@ -652,14 +654,16 @@ export function App() {
     const scene = cameraScenes[index];
     if (!scene) return;
     setAnimatingSceneId(scene.id);
-    if (moveCamera) jumpToSceneView(scene);
+    const startSec = cameraSceneTimings(cameraScenes)[index]!.startSec;
+    // A single-scene take opens on its shot rather than flying to it.
+    if (moveCamera) jumpToSceneView(scene, { blend: !playbackRef.current?.only, clock: () => overlayClock.getElapsedSec() - startSec });
   }
 
   /** Once per rendered frame: moves on to whichever scene the timeline
    * clock is now inside, and stops after the last one. */
   function stepScenePlayback(): void {
     const playback = playbackRef.current;
-    if (!playback) return;
+    if (!playback || playback.only) return;
     // A recording also waits for captions or voiceover after the last scene.
     const holdUntilSec = recordEndRef.current ?? 0;
     const step = advancePlayback(cameraSceneTimings(cameraScenes), playback.index, overlayClock.getElapsedSec(), holdUntilSec);
@@ -675,7 +679,7 @@ export function App() {
    * overlay clock's `sec` falls in, so the running scenes, the playhead and
    * the Timeline's scene blocks all share one position. Returns false when
    * there is nothing left to play at/after `sec`. */
-  function startScenePlaybackAt(sec: number): boolean {
+  function startScenePlaybackAt(sec: number, only = false): boolean {
     const hit = sceneIndexAt(cameraSceneTimings(cameraScenes), sec);
     if (hit < 0) return false;
     // A canvas/scene selection sitting open while the camera auto-jumps
@@ -683,7 +687,7 @@ export function App() {
     setSelection(null);
     setSelectedCameraSceneId(null);
     stopSceneAnimation();
-    playbackRef.current = { index: hit };
+    playbackRef.current = { index: hit, only };
     enterScene(hit, true);
     return true;
   }
@@ -1570,29 +1574,38 @@ export function App() {
   /** One click: rewind to scene 1 and the start of the timeline, record,
    * play every scene, caption and the voiceover, and stop by itself. */
   async function handleRecordFromStart(): Promise<void> {
+    await recordTake();
+  }
+
+  /** Records one scene on its own: its camera, captions and slice of the
+   * voiceover, with the simulation where a full take would have it. */
+  async function handleRecordScene(id: string): Promise<void> {
+    const shot = cameraSceneTimings(cameraScenes).find((t) => t.scene.id === id);
+    if (!shot) return;
+    if (shot.endSec <= shot.startSec) {
+      flashMessage('This scene has no length yet — give it a delay above 0 seconds first');
+      return;
+    }
+    await recordTake(shot);
+  }
+
+  async function recordTake(shot?: { scene: CameraScene; startSec: number; endSec: number }): Promise<void> {
     if (recordingRef.current || recordingBusyRef.current) return;
-    const first = cameraScenes[0];
-    const end = plannedRecordingEnd().endSec;
-    if (end <= 0) return;
+    const first = shot?.scene ?? cameraScenes[0];
+    const startSec = shot?.startSec ?? 0;
+    const end = shot?.endSec ?? plannedRecordingEnd().endSec;
+    if (end <= startSec) return;
     recordingBusyRef.current = true;
     try {
       stopSceneAnimation();
       overlayClock.pause();
-      overlayClock.seekSec(0);
+      overlayClock.seekSec(startSec);
       const project = activeProjectIdRef.current;
       const audio = await prepareExportAudio();
       if (audio === null) return;
       exportAudioRef.current = audio;
-      // Open on scene 1 rather than flying there from the editing view.
-      if (first) {
-        fluxCanvasRef.current?.jumpToCamera(
-          first.x,
-          first.y,
-          first.zoom,
-          undefined,
-          first.viewW !== undefined && first.viewH !== undefined ? { w: first.viewW, h: first.viewH } : undefined,
-        );
-      }
+      // Open on the first shot rather than flying there from the editing view.
+      if (first) jumpToSceneView(first, { blend: false, clock: () => 0 });
       await prepareCapture();
       const canvas = fluxCanvasRef.current?.getCanvas();
       if (canvas) {
@@ -1604,10 +1617,10 @@ export function App() {
         return;
       }
       // Every take starts from Day 1, so retakes match each other.
-      fluxCanvasRef.current?.setSimState(undefined);
+      fluxCanvasRef.current?.restartSim(Math.round((startSec * 1000) / tickIntervalMs));
       autosave.markDirty();
       await nextFrame();
-      if (first && !startScenePlaybackAt(0)) {
+      if (first && !startScenePlaybackAt(startSec, shot !== undefined)) {
         abandonCapture();
         return;
       }
@@ -1615,14 +1628,15 @@ export function App() {
         stopSceneAnimation();
         return;
       }
+      if (shot) recordingNameRef.current = `${recordingNameRef.current} - ${shot.scene.name}`;
       // Picture and sound share one t = 0, a moment into the recording, so
       // the first syllable can't be clipped. (The recorder keeps everything
       // from start(), even while its encoder is still spinning up.)
-      overlayClock.seekSec(0);
+      overlayClock.seekSec(startSec);
       // A silent export has no syllable to protect and starts at once.
       const leadMs = exportAudioRef.current ? RECORD_LEAD_MS : 0;
       overlayClock.play(leadMs);
-      exportAudioRef.current?.startAt(0, leadMs / 1000);
+      exportAudioRef.current?.startAt(startSec, leadMs / 1000);
       recordEndRef.current = end;
       autoRecordRef.current = true;
       if (!isRunning) {
@@ -2985,12 +2999,17 @@ export function App() {
    * was saved at (viewW/viewH), FluxCanvas rescales its zoom to the current
    * canvas size so the timeline being open or closed doesn't change what the
    * export frame shows. */
-  function jumpToSceneView(scene: CameraScene): void {
+  function jumpToSceneView(scene: CameraScene, play: { blend?: boolean; clock?: () => number } = {}): void {
+    const blend = play.blend ?? true;
+    if (sceneMode(scene) !== 'static') {
+      fluxCanvasRef.current?.directScene(scene.id, { blend, ...(play.clock ? { clock: play.clock } : {}) });
+      return;
+    }
     fluxCanvasRef.current?.jumpToCamera(
       scene.x,
       scene.y,
       scene.zoom,
-      { kind: scene.transitionKind, speed: scene.transitionSpeed },
+      blend ? { kind: scene.transitionKind, speed: scene.transitionSpeed } : undefined,
       scene.viewW !== undefined && scene.viewH !== undefined ? { w: scene.viewW, h: scene.viewH } : undefined,
     );
   }
@@ -3064,6 +3083,23 @@ export function App() {
 
   function handleUpdateCameraSceneDelay(id: string, delayMs: number): void {
     setCameraScenes((prev) => prev.map((s) => (s.id === id ? { ...s, delayMs } : s)));
+  }
+
+  /** Changes a scene's smart-camera settings and previews the result. */
+  function handleUpdateCameraScene(id: string, patch: Partial<CameraScene>): void {
+    const scene = cameraScenes.find((s) => s.id === id);
+    if (!scene) return;
+    setCameraScenes((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+    stopSceneAnimation();
+    jumpToSceneView({ ...scene, ...patch });
+  }
+
+  /** Ends a glide wherever the camera is now. */
+  function handleSetGlideEnd(id: string): void {
+    const scene = cameraScenes.find((s) => s.id === id);
+    const now = fluxCanvasRef.current?.getCameraSnapshot();
+    if (!scene || !now) return;
+    handleUpdateCameraScene(id, { glide: glideTowards(scene, { w: now.viewW, h: now.viewH, ratio: videoFormatRatio(videoFormat) }, now) });
   }
 
   function handleDeleteCameraScene(id: string): void {
@@ -3681,6 +3717,8 @@ export function App() {
           onSaveCameraScene={handleSaveCameraScene}
           onSelectCameraScene={handleSelectCameraScene}
           onMoveCameraScene={handleMoveCameraScene}
+          onRecordCameraScene={(id) => void handleRecordScene(id)}
+          recordingBusy={isRecordingVideo}
           armedKind={placementKind}
           onArmKind={handleArmNodeKind}
           armedEdgeStyle={armedEdgeStyle}
@@ -3727,6 +3765,7 @@ export function App() {
             floorLayout={floorLayout}
             skinConfig={skinConfig}
             objectRegistry={objectRegistry}
+            cameraScenes={cameraScenes}
             tickIntervalMs={tickIntervalMs}
             secondsPerDay={secondsPerDay}
             showGrid={showGrid}
@@ -3794,6 +3833,10 @@ export function App() {
           onUpdateCameraSceneTransition={handleUpdateCameraSceneTransition}
           onUpdateCameraSceneDelay={handleUpdateCameraSceneDelay}
           onDeleteCameraScene={handleDeleteCameraScene}
+          onUpdateCameraScene={handleUpdateCameraScene}
+          onSetGlideEnd={handleSetGlideEnd}
+          onRecordCameraScene={(id) => void handleRecordScene(id)}
+          recordingBusy={isRecordingVideo}
           onMarketCommand={handleMarketCommand}
           getNodeState={(nodeId) => fluxCanvasRef.current?.getNodeState(nodeId)}
         />

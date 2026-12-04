@@ -181,6 +181,11 @@ export class InterpolatedSimDriver {
     });
   }
 
+  /** The arrival an item is making in the window now being drawn. */
+  getArrival(itemId: string): TickArrival | undefined {
+    return this.arrivals.get(itemId);
+  }
+
   getArrivalPulses(): ArrivalPulse[] {
     const now = this.getSimTicks();
     return this.pulses.map((p) => ({
