@@ -497,7 +497,7 @@ export function Num({ label, value, min = 0, max = Number.MAX_SAFE_INTEGER, onCo
 }
 
 const buttonRowStyle: CSSProperties = { display: 'flex', gap: 6, marginBottom: 8 };
-const buttonStyle: CSSProperties = { flex: 1, fontSize: 12, fontWeight: 600, fontFamily: 'inherit', padding: '6px 8px', borderRadius: 5, border: `1px solid ${theme.borderStrong}`, background: theme.bgPanel2, color: theme.text1, cursor: 'pointer' };
+export const buttonStyle: CSSProperties = { flex: 1, fontSize: 12, fontWeight: 600, fontFamily: 'inherit', padding: '6px 8px', borderRadius: 5, border: `1px solid ${theme.borderStrong}`, background: theme.bgPanel2, color: theme.text1, cursor: 'pointer' };
 const labelStyle: CSSProperties = { fontSize: 11, fontWeight: 600, color: theme.text2, display: 'block', marginBottom: 3 };
 export const inputStyle: CSSProperties = { width: '100%', fontSize: 13, padding: '5px 7px', borderRadius: 5, border: `1px solid ${theme.borderStrong}`, background: theme.bgPanel2, color: theme.text1, boxSizing: 'border-box' };
 export const hintStyle: CSSProperties = { fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4, marginBottom: 10 };

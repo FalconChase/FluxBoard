@@ -5,6 +5,7 @@
  */
 import type { NodeDef } from '../core/types';
 import type { RuntimeState } from '../core/NodeRuntimeState';
+import { cueView } from '../core/cues';
 import { bookPace, createMarket, depthLevels, formatMarket, marketSettings, marketSymbol, type Candle, type Market } from '../core/market';
 import { AGENT_ROLES, agentHoldings, agentIsAuto, agentRoleOf } from '../core/nodes/agent';
 import { formatLeverage, type Liquidation, type MarginView } from '../core/nodes/margin';
@@ -114,7 +115,8 @@ export function cardLayout(w: number, h: number, settings: LadderSettings, showD
  * world unit; everything inside is laid out in world units. */
 export function drawMarketCard(ctx: CanvasRenderingContext2D, node: NodeDef, state: RuntimeState, topLeft: Point, zoom: number, w: number, h: number, clock: LadderClock): void {
   const m = marketOf(node, state);
-  const config = node.config;
+  // A Timeline cue's view settings sit over the node's own.
+  const config: NodeDef['config'] = { ...node.config, ...cueView(state) };
   const sym = marketSymbol(config);
   const money = (cents: number): string => formatMarket(cents, sym);
   const symbol = typeof config.symbol === 'string' && config.symbol.trim() ? config.symbol.trim() : 'ACME';

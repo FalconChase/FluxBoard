@@ -9,6 +9,7 @@ import { GroupRegistry, type GroupDef } from '../skin/GroupRegistry';
 import { SketchLayer, type Sketch } from './sketchLayer';
 import { AnnotationLayer, type Annotation } from './annotationLayer';
 import type { CameraScene } from './cameraScenes';
+import type { TimelineCue } from './timelineCues';
 import type { GuideAudioSaved, GuideClipSaved } from './guideAudio';
 import type { CustomIconDef } from '../skin/customIconLibrary';
 import type { CanvasBackground } from './theme';
@@ -152,6 +153,8 @@ export interface SavedFile {
    * except `settings` gets a return value from populateState and this
    * doesn't even need that, since it's read straight off `saved`. */
   cameraScenes?: CameraScene[];
+  /** Timeline cues (timelineCues.ts), kept like cameraScenes. */
+  cues?: TimelineCue[];
   /** Guide audio (2026-10-28, guideAudio.ts) — the reference audio
    * blocks on the bottom Timeline's single audio line. Only each block's
    * name, path, start and length are stored (never the audio itself), and
@@ -581,6 +584,7 @@ export function makeBlankProjectData(settings: CanvasSettings): SavedFile {
     objectTypes: [],
     groups: [],
     cameraScenes: [],
+    cues: [],
   };
 }
 

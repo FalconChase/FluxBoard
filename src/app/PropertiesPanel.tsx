@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { isAnimatedIcon } from '../skin/animatedIcons';
 import { GraphModel } from '../core/GraphModel';
 import type { EdgeDef, NodeDef } from '../core/types';
@@ -45,6 +45,8 @@ import { AgentFields, DeskFields, OrderBookFields } from './MarketFields';
 import { nodeKindLabel } from '../skin/nodeSkin';
 
 interface PropertiesPanelProps {
+  /** The selected Timeline cue's editor; nothing else is selected then. */
+  cueEditor?: { id: string; content: ReactNode };
   /** Falcon, 2026-09-04 (comparing the real port against the approved
    * mockup): "the rest are kind of missing in the UI" — the mockup's
    * PROPERTIES panel is a permanent right-docked column with an idle
@@ -224,6 +226,7 @@ export function PropertiesPanel({
   onMarketCommand,
   getNodeState,
   onImportCustomIcon,
+  cueEditor,
 }: PropertiesPanelProps) {
   // Keys just the selection-editing block, not the whole panel — so
   // every field inside NodeProperties/EdgeProperties can hold plain
@@ -232,7 +235,9 @@ export function PropertiesPanel({
   // stays permanently mounted. A selected camera scene is mutually
   // exclusive with a canvas `selection` (App.tsx's `updateSelection`
   // wrapper enforces it) so it's folded into the same key space here.
-  const selectionKey = selectedCameraScene
+  const selectionKey = cueEditor
+    ? `cue:${cueEditor.id}`
+    : selectedCameraScene
     ? `cameraScene:${selectedCameraScene.id}`
     : selection
       ? selection.type === 'multi'
@@ -267,7 +272,8 @@ export function PropertiesPanel({
         Properties
       </div>
       <div key={selectionKey}>
-        {selection === null && selectedCameraScene === null && (
+        {cueEditor?.content}
+        {selection === null && selectedCameraScene === null && !cueEditor && (
           <p style={{ fontSize: 12, color: theme.text3, lineHeight: 1.5 }}>
             Select a node or path to edit its properties.
           </p>

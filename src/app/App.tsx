@@ -54,6 +54,9 @@ import {
 import { SketchLayer, getSketchReshapePoints, applySketchReshapePoints, type Sketch, type SketchAttachment, type SketchSegment } from './sketchLayer';
 import { AnnotationLayer, type AnnotationIconKind } from './annotationLayer';
 import { OverlayClock } from './overlayClock';
+import { CueFields } from './CueFields';
+import { actionsFor, cueGroup } from '../core/cues';
+import { CueRunner, cueTargets, cuesEndSec, normalizeCues, roundCueSec, scheduleCues, sortCues, type TimelineCue } from './timelineCues';
 import { newTextTiming } from './textTiming';
 import { timelineContentEndSec } from './textTimeline';
 import { GuideAudio, pickAudioFiles } from './guideAudio';
@@ -627,7 +630,75 @@ export function App() {
   // selection -- the two are mutually exclusive, and PropertiesPanel
   // trusts that instead of re-checking both on every branch.
   const [selectedCameraSceneId, setSelectedCameraSceneId] = useState<string | null>(null);
+  /** Timeline cues: setting changes at points in time (timelineCues.ts). */
+  const [cues, setCues] = useState<TimelineCue[]>([]);
+  const cuesRef = useRef(cues);
+  cuesRef.current = cues;
+  const [selectedCueId, setSelectedCueId] = useState<string | null>(null);
+  const cueRunner = useMemo(() => new CueRunner(), []);
+  /** True during a take, when the sim fires the cues on its own ticks. */
+  const simFiresCuesRef = useRef(false);
+  /** Applies whatever cues the timeline clock has reached. */
+  function runCues(sec = overlayClock.getElapsedSec()): void {
+    if (simFiresCuesRef.current) return;
+    const ops = cueRunner.advance(cuesRef.current, sec, overlayClock.getSeek());
+    if (ops.length > 0) fluxCanvasRef.current?.applyCueOps(ops);
+  }
+  const runCuesRef = useRef(runCues);
+  runCuesRef.current = runCues;
+
+  /** Hands the cues back to the Timeline once a take is over. */
+  function endCueTake(): void {
+    if (!simFiresCuesRef.current) return;
+    simFiresCuesRef.current = false;
+    fluxCanvasRef.current?.setCueSchedule([]);
+    cueRunner.caughtUp(overlayClock.getElapsedSec(), overlayClock.getSeek().version);
+  }
+
+  /** Another project: its cues, and nothing remembered of the last one's. */
+  function loadCues(saved: unknown): void {
+    setCues(normalizeCues(saved));
+    setSelectedCueId(null);
+    cueRunner.forget(overlayClock.getSeek().version);
+  }
+
+  const listCueTargets = () => cueTargets({ graph, skinConfig, annotationLayer, customIconLibrary });
+
+  function selectCue(id: string): void {
+    updateSelection(null);
+    setSelectedCueId(id);
+  }
+
+  function addCueAtPlayhead(): void {
+    const targets = listCueTargets();
+    const picked = selection?.type === 'node' ? selection.id : selection?.type === 'annotation' ? `a:${selection.id}` : undefined;
+    const target = targets.find((t) => t.key === picked) ?? targets.find((t) => t.kinds.includes('orderbook')) ?? targets[0];
+    if (!target) {
+      flashMessage('Nothing for a cue to act on yet — add an Order Book, Agent, Account or character');
+      return;
+    }
+    const id = `cue-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4).toString(36)}`;
+    const cue: TimelineCue = { id, atSec: roundCueSec(overlayClock.getElapsedSec()), target: target.key, action: actionsFor(target.kinds)[0]!.id };
+    setCues((prev) => sortCues([...prev, cue]));
+    cueRunner.forget(overlayClock.getSeek().version);
+    selectCue(id);
+  }
+
+  /** Changes a cue, or removes it (`patch` null). What it had overridden is
+   * let go; the cues are worked out again from the playhead. */
+  function changeCue(id: string, patch: Partial<TimelineCue> | null): void {
+    const old = cuesRef.current.find((c) => c.id === id);
+    if (!old) return;
+    const moves = patch === null || (patch.target ?? old.target) !== old.target || (patch.action ?? old.action) !== old.action;
+    const group = cueGroup(old.action);
+    if (moves && group !== 'do') fluxCanvasRef.current?.applyCueOps([{ type: 'release', key: old.target, group }]);
+    setCues((prev) => sortCues(patch === null ? prev.filter((c) => c.id !== id) : prev.map((c) => (c.id === id ? { ...c, ...patch, atSec: roundCueSec(patch.atSec ?? c.atSec) } : c))));
+    cueRunner.forget(overlayClock.getSeek().version);
+    if (patch === null) setSelectedCueId(null);
+  }
+
   function updateSelection(next: Selection | null): void {
+    setSelectedCueId(null);
     setSelectedCameraSceneId(null);
     setSelection(next);
   }
@@ -865,8 +936,11 @@ export function App() {
       if (!overlayClock.isPlaying()) return;
       // With nothing to record, guide audio alone can still be listened to.
       const end =
-        recordEndRef.current ?? (plannedEndRef.current() || timelineContentEndSec(cameraScenesLatestRef.current, annotationLayer.getAll(), guideAudio.getEndSec()));
+        recordEndRef.current ??
+        (plannedEndRef.current() || Math.max(timelineContentEndSec(cameraScenesLatestRef.current, annotationLayer.getAll(), guideAudio.getEndSec()), cuesEndSec(cuesRef.current)));
       if (end > 0 && overlayClock.getElapsedSec() >= end) {
+        // A cue sitting right on the end still fires.
+        runCuesRef.current(end);
         // Pause first, so the playhead rests exactly on the end and a clip
         // ending there still counts as on.
         overlayClock.pause();
@@ -1077,7 +1151,7 @@ export function App() {
           showGrid: showGridRef.current,
         };
         const data =
-          legacy ?? { ...serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings), cameraScenes: [] };
+          legacy ?? { ...serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings), cameraScenes: [], cues: [] };
         await saveProjectFile(id, data);
         manifest = {
           activeProjectId: id,
@@ -1099,6 +1173,7 @@ export function App() {
       setShowGrid(settings.showGrid ?? true);
         fluxCanvasRef.current?.setSimState(activeData.simState);
         setCameraScenes(normalizeCameraScenes(activeData.cameraScenes));
+        loadCues(activeData.cues);
         void guideAudio.restore(activeData.guideClips, activeData.guideAudio);
         setSelectedCameraSceneId(null);
         stopSceneAnimation();
@@ -1155,7 +1230,7 @@ export function App() {
   // goes into the project file is watched here.
   useEffect(() => {
     if (activeProjectIdRef.current) autosave.markDirty();
-  }, [autosave, cameraScenes, gridSpacing, tickIntervalMs, canvasBackground, secondsPerDay, showGrid, isRunning]);
+  }, [autosave, cameraScenes, cues, gridSpacing, tickIntervalMs, canvasBackground, secondsPerDay, showGrid, isRunning]);
 
   useEffect(() => {
     let guideVersion = guideAudio.getVersion();
@@ -1369,7 +1444,7 @@ export function App() {
           showGrid: showGridRef.current,
     };
     const saved = serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings);
-    return { ...saved, cameraScenes: cameraScenesRef.current, guideClips: guideAudio.getSaveInfo(), simState: fluxCanvasRef.current?.getSimState() ?? undefined };
+    return { ...saved, cameraScenes: cameraScenesRef.current, cues: cuesRef.current, guideClips: guideAudio.getSaveInfo(), simState: fluxCanvasRef.current?.getSimState() ?? undefined };
   }
 
   /** One full write of the active project; autosave.ts decides when. */
@@ -1447,7 +1522,7 @@ export function App() {
 
   function plannedRecordingEnd(): RecordingEnd {
     const audioEnd = includeAudio ? guideAudio.getExportSources().endSec : 0;
-    const content = timelineContentEndSec(cameraScenesRef.current, annotationLayer.getAll(), 0);
+    const content = Math.max(timelineContentEndSec(cameraScenesRef.current, annotationLayer.getAll(), 0), cuesEndSec(cuesRef.current));
     const typed = recordEndText.trim() === '' ? undefined : Number(recordEndText);
     return recordingEnd(content, audioEnd, Number.isFinite(typed) ? typed : undefined);
   }
@@ -1466,14 +1541,14 @@ export function App() {
     exportInfoRef.current();
     const id = window.setInterval(() => exportInfoRef.current(), EXPORT_INFO_POLL_MS);
     return () => window.clearInterval(id);
-  }, [includeAudio, recordEndText, cameraScenes]);
+  }, [includeAudio, recordEndText, cameraScenes, cues]);
   // Saving can drop a frame, so autosave waits for all of these to pass.
   autosaveBusyRef.current = () =>
     recordingRef.current !== null ||
     recordingBusyRef.current ||
     playbackRef.current !== null ||
     undoScheduler.isHeld() ||
-    (overlayClock.isPlaying() && timelineContentEndSec(cameraScenesRef.current, annotationLayer.getAll(), guideAudio.getEndSec()) > 0);
+    (overlayClock.isPlaying() && (timelineContentEndSec(cameraScenesRef.current, annotationLayer.getAll(), guideAudio.getEndSec()) > 0 || cuesRef.current.length > 0));
   const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()));
 
   /** Switches the canvas to record mode and waits for it to draw a frame,
@@ -1500,6 +1575,7 @@ export function App() {
 
   /** Leaves record mode without a recording. */
   function abandonCapture(): void {
+    endCueTake();
     exportAudioRef.current?.dispose();
     exportAudioRef.current = undefined;
     fluxCanvasRef.current?.setCapture(null);
@@ -1525,6 +1601,7 @@ export function App() {
     recordingRef.current = null;
     autoRecordRef.current = false;
     recordEndRef.current = null;
+    endCueTake();
     setIsRecordingVideo(false);
     const audio = exportAudioRef.current;
     exportAudioRef.current = undefined;
@@ -1617,7 +1694,9 @@ export function App() {
         return;
       }
       // Every take starts from Day 1, so retakes match each other.
-      fluxCanvasRef.current?.restartSim(Math.round((startSec * 1000) / tickIntervalMs));
+      // The sim fires the cues itself, on the same tick in every take.
+      simFiresCuesRef.current = true;
+      fluxCanvasRef.current?.restartSim(Math.round((startSec * 1000) / tickIntervalMs), scheduleCues(cuesRef.current, tickIntervalMs));
       autosave.markDirty();
       await nextFrame();
       if (first && !startScenePlaybackAt(startSec, shot !== undefined)) {
@@ -1652,6 +1731,7 @@ export function App() {
    * timeline, and end an automatic recording at its end point (or as soon
    * as playback is stopped by hand). */
   function handleCanvasFrame(): void {
+    if (overlayClock.isRolling()) runCues();
     stepScenePlayback();
     exportAudioRef.current?.follow(overlayClock.isPlaying(), overlayClock.getElapsedSec());
     const end = recordEndRef.current;
@@ -1728,6 +1808,7 @@ export function App() {
       setShowGrid(settings.showGrid ?? true);
       fluxCanvasRef.current?.setSimState(data.simState);
       setCameraScenes(normalizeCameraScenes(data.cameraScenes));
+      loadCues(data.cues);
       void guideAudio.restore(data.guideClips, data.guideAudio);
       setSelectedCameraSceneId(null);
       stopSceneAnimation();
@@ -1804,6 +1885,7 @@ export function App() {
       setShowGrid(settings.showGrid ?? false);
     fluxCanvasRef.current?.setSimState(undefined);
     setCameraScenes([]);
+    loadCues([]);
     guideAudio.clear();
     setSelectedCameraSceneId(null);
     overlayClock.reset();
@@ -3045,6 +3127,7 @@ export function App() {
     // would otherwise fight the running timeout for the camera.
     stopSceneAnimation();
     setSelection(null);
+    setSelectedCueId(null);
     setSelectedCameraSceneId(id);
     jumpToSceneView(scene);
   }
@@ -3540,6 +3623,13 @@ export function App() {
       confirmLabel: 'Reset to Day 1',
       action: () => {
         fluxCanvasRef.current?.setSimState(undefined);
+        // With cues, the Timeline goes back too, so nothing is left switched.
+        cueRunner.forget(overlayClock.getSeek().version);
+        if (cuesRef.current.length > 0 && !recordingRef.current) {
+          stopSceneAnimation();
+          overlayClock.pause();
+          overlayClock.seekSec(0);
+        }
         void flushActiveProjectSave();
         flashMessage('Simulation reset to Day 1');
       },
@@ -3844,6 +3934,26 @@ export function App() {
           recordingBusy={isRecordingVideo}
           onMarketCommand={handleMarketCommand}
           getNodeState={(nodeId) => fluxCanvasRef.current?.getNodeState(nodeId)}
+          cueEditor={(() => {
+            const cue = cues.find((c) => c.id === selectedCueId);
+            if (!cue) return undefined;
+            return {
+              id: cue.id,
+              content: (
+                <CueFields
+                  cue={cue}
+                  targets={listCueTargets()}
+                  onChange={(patch) => changeCue(cue.id, patch)}
+                  onDelete={() => changeCue(cue.id, null)}
+                  onJump={() => {
+                    overlayClock.seekSec(cue.atSec);
+                    handleTimelineSeekEnd();
+                  }}
+                  onClose={() => setSelectedCueId(null)}
+                />
+              ),
+            };
+          })()}
         />
         </div>
       </div>
@@ -3868,6 +3978,12 @@ export function App() {
           endLocked={isRecordingVideo}
           onImportGuideAudio={handleImportGuideAudio}
           onRelinkGuideClip={handleRelinkGuideClip}
+          cues={cues}
+          cueTargets={listCueTargets}
+          selectedCueId={selectedCueId}
+          onSelectCue={selectCue}
+          onMoveCue={(id, atSec) => changeCue(id, { atSec })}
+          onAddCue={addCueAtPlayhead}
         />
       )}
       </div>

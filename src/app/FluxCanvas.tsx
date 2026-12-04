@@ -18,6 +18,9 @@ import {
 } from './screenCaption';
 import { GraphModel } from '../core/GraphModel';
 import type { MarketVerb, PaceVerb } from '../core/market';
+import { ANNOTATION_KEY, type ScheduledCue } from '../core/cues';
+import type { CueOp } from './timelineCues';
+import type { MoodSetting } from '../core/nodes/mood';
 import { SimEngine, type SimSnapshot } from '../core/SimEngine';
 import type { EdgeDef, EdgeId, ItemType, NodeDef, NodeId, NodeKind } from '../core/types';
 import { curveBetween, BezierPath, shapeCenter, translatePoints, rotatePoints, type Point } from '../floor/bezier';
@@ -380,7 +383,11 @@ export interface FluxCanvasHandle {
   /** Hands the camera to a smart scene until the user pans, zooms or clicks. */
   directScene: (sceneId: string, options: { blend: boolean; clock?: () => number }) => void;
   /** Restarts the simulation from day 1 and runs it forward this many ticks. */
-  restartSim: (ticks: number) => void;
+  restartSim: (ticks: number, cues?: readonly ScheduledCue[]) => void;
+  /** Timeline cues due now. */
+  applyCueOps: (ops: readonly CueOp[]) => void;
+  /** Cues for the sim to fire on its own ticks; [] clears them. */
+  setCueSchedule: (cues: readonly ScheduledCue[]) => void;
   /** The drawing canvas itself (for video export). */
   getCanvas: () => HTMLCanvasElement | null;
   /** Record mode: render at the export's own resolution with editing aids
@@ -802,15 +809,29 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     cameraTweenRef.current = null;
     directorRef.current.start(sceneId, { ...options, from: { x: camera.x, y: camera.y, zoom: camera.zoom } });
   }
-  function restartSim(ticks: number): void {
+  function applyCueOps(ops: readonly CueOp[]): void {
+    for (const op of ops) {
+      if (op.type === 'apply') engineRef.current?.applyCue(op.key, op.action);
+      else engineRef.current?.releaseCue(op.key, op.group);
+    }
+  }
+  function setCueSchedule(cues: readonly ScheduledCue[]): void {
+    engineRef.current?.setCueSchedule(cues);
+  }
+  function restartSim(ticks: number, cues: readonly ScheduledCue[] = []): void {
+    setCueSchedule(cues);
     setSimState(undefined);
     const engine = engineRef.current;
-    if (!engine || !(ticks > 0)) return;
+    if (!engine) return;
+    // Cues at 0:00 are on the board before anything moves.
+    engine.applyDueCues();
+    if (!(ticks > 0)) return;
     for (let i = 0; i < Math.min(ticks, MAX_FAST_FORWARD_TICKS); i++) engine.tick(1, (type) => objectRegistry.resolve(type).size);
+    engine.applyDueCues();
     driverRef.current?.resync();
   }
 
-  useImperativeHandle(ref, () => ({ directScene, restartSim, getNodeState, commandNode, getSimState, setSimState, toggleRunning, getCameraSnapshot, jumpToCamera, setCapture, getCanvas: () => canvasRef.current }));
+  useImperativeHandle(ref, () => ({ directScene, restartSim, applyCueOps, setCueSchedule, getNodeState, commandNode, getSimState, setSimState, toggleRunning, getCameraSnapshot, jumpToCamera, setCapture, getCanvas: () => canvasRef.current }));
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -1999,13 +2020,15 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // On a badge the figure is always pencil on the badge's own colour.
         if (!c) continue;
         const onBadge = c.badge !== false;
-        const frame = characters.frame(`n:${node.id}`, c.character, c, node.id, characterSources, moodClock, onBadge ? undefined : tone);
+        const cued = engine.getNodeState(node.id)?.cueMood as MoodSetting | undefined;
+        const frame = characters.frame(`n:${node.id}`, c.character, cued ? { ...c, mood: cued } : c, node.id, characterSources, moodClock, onBadge ? undefined : tone);
         nodeFrames.set(node.id, frame);
       }
       const annotationFrames = new Map<string, CharacterFrame>();
       for (const a of annotationLayer.getAll()) {
         if (a.kind !== 'custom' || a.backdrop || !a.customIconId || !(a.reactive || isMultiState(customIconLibrary, a.customIconId))) continue;
-        annotationFrames.set(a.id, characters.frame(`a:${a.id}`, a.customIconId, a.reactive ?? {}, undefined, characterSources, moodClock, a.badge ? undefined : tone));
+        const cued = engine.getNodeState(`${ANNOTATION_KEY}${a.id}`)?.cueMood as MoodSetting | undefined;
+        annotationFrames.set(a.id, characters.frame(`a:${a.id}`, a.customIconId, cued ? { ...a.reactive, mood: cued } : (a.reactive ?? {}), undefined, characterSources, moodClock, a.badge ? undefined : tone));
       }
 
       for (const { node, pos } of visibleNodes) {
@@ -2026,7 +2049,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           node.config.spawnLimitEnabled === true &&
           (typeof state.spawnedCount === 'number' ? state.spawnedCount : 0) >=
             (typeof node.config.spawnLimit === 'number' ? node.config.spawnLimit : 0);
-        const isDimmedSource = node.kind === 'source' && (node.config.active === false || spawnLimitReached);
+        const switchedOff = state.cueActive === false || (node.kind === 'source' && state.cueActive === undefined && node.config.active === false);
+        const isDimmedSource = switchedOff || (node.kind === 'source' && spawnLimitReached);
         const nodeIconSkin = skinConfig.getNodeIcon(node.id);
         // Animated icons (animatedIcons.ts): pick the clip from the
         // node's own activity, or loop always in 'continuous' mode.

@@ -9,6 +9,8 @@ import { PlayIcon, PauseIcon } from './Ribbon';
 import { hexWithAlpha } from '../skin/canvasUtil';
 import { timelineContentEndSec, MIN_BLOCK_SEC } from './textTimeline';
 import { clipLabel, computeClips, dragClip, type ClipDrag, type TextClip } from './textTiming';
+import { CueTrack, layoutCues } from './CueTrack';
+import { cuesEndSec, type CueTarget, type TimelineCue } from './timelineCues';
 
 /**
  * Bottom-docked Timeline panel (Falcon, 2026-09-16, phase 1 of the
@@ -56,7 +58,7 @@ const TRACK_HEIGHT = 40;
  * (same "state lives in the parent, panel is a view over it"
  * convention as timelinePanelOpen) so it survives independent of this
  * component remounting. */
-export const DEFAULT_TIMELINE_PANEL_HEIGHT = RULER_HEIGHT + TRACK_HEIGHT * 4 + 16 + 34;
+export const DEFAULT_TIMELINE_PANEL_HEIGHT = RULER_HEIGHT + TRACK_HEIGHT * 4 + 28 + 16 + 34;
 const MIN_TIMELINE_PANEL_HEIGHT = DEFAULT_TIMELINE_PANEL_HEIGHT;
 const MAX_TIMELINE_PANEL_HEIGHT = 480;
 const RESIZE_HANDLE_HEIGHT = 6;
@@ -93,6 +95,12 @@ export function TimelinePanel({
   endLocked,
   onImportGuideAudio,
   onRelinkGuideClip,
+  cues,
+  cueTargets,
+  selectedCueId,
+  onSelectCue,
+  onMoveCue,
+  onAddCue,
 }: {
   overlayClock: OverlayClock;
   cameraScenes: CameraScene[];
@@ -127,6 +135,14 @@ export function TimelinePanel({
   endLocked: boolean;
   onImportGuideAudio: () => void;
   onRelinkGuideClip: (id: string) => void;
+  /** Setting changes scheduled on the timeline, in time order. */
+  cues: TimelineCue[];
+  /** What cues can act on, asked on every render like the planned end. */
+  cueTargets: () => CueTarget[];
+  selectedCueId: string | null;
+  onSelectCue: (id: string) => void;
+  onMoveCue: (id: string, sec: number) => void;
+  onAddCue: () => void;
 }) {
   // Re-renders the panel only when something it lists has changed: play
   // state, annotations or guide audio. The moving playhead and time field
@@ -201,11 +217,12 @@ export function TimelinePanel({
   const guideClips = guideAudio.getClips();
   const guideDurationSec = guideAudio.getEndSec();
   const end = getPlannedEnd();
-  const viewDurationSec = Math.max(MIN_VIEW_DURATION_SEC, lastSceneEndSec + 5, lastClipSec + 5, guideDurationSec + 2, end.endSec + 5);
+  const cueLayout = layoutCues(cues, cueTargets(), PIXELS_PER_SECOND);
+  const viewDurationSec = Math.max(MIN_VIEW_DURATION_SEC, cuesEndSec(cues) + 2, lastSceneEndSec + 5, lastClipSec + 5, guideDurationSec + 2, end.endSec + 5);
   const contentWidth = viewDurationSec * PIXELS_PER_SECOND;
 
   // Where App's end-of-timeline stop pauses playback.
-  const stopSec = end.endSec || timelineContentEndSec(cameraScenes, annotationLayer.getAll(), guideDurationSec);
+  const stopSec = end.endSec || Math.max(timelineContentEndSec(cameraScenes, annotationLayer.getAll(), guideDurationSec), cuesEndSec(cues));
 
   const playing = overlayClock.isPlaying();
 
@@ -335,6 +352,14 @@ export function TimelinePanel({
         >
           ♪ Add audio
         </button>
+        <button
+          type="button"
+          onClick={onAddCue}
+          title="Schedule a setting change at the playhead: the selected object, if cues can act on it"
+          style={guideButtonStyle}
+        >
+          ◆ + Add Cue at Playhead
+        </button>
         <div style={{ flex: 1 }} />
         {alwaysOn.length > 0 && (
           <button
@@ -410,6 +435,17 @@ export function TimelinePanel({
               ))}
             </div>
 
+            {/* Cues / Actions track */}
+            <CueTrack
+              layout={cueLayout}
+              overlayClock={overlayClock}
+              pxPerSec={PIXELS_PER_SECOND}
+              selectedId={selectedCueId}
+              snapPoints={() => [0, overlayClock.getElapsedSec(), ...spans.flatMap((s) => [s.startSec, s.endSec])]}
+              onSelect={onSelectCue}
+              onMove={onMoveCue}
+            />
+
             {/* Text / Captions track: one clip per timelined item */}
             <div style={{ position: 'relative', height: textTrackHeight }}>
               {laneCount === 0 && (
@@ -475,6 +511,7 @@ export function TimelinePanel({
         >
           <div style={trackLabelStyle}>Guide audio</div>
           <div style={trackLabelStyle}>Scenes</div>
+          <div style={{ ...trackLabelStyle, height: cueLayout.height }}>Cues / Actions</div>
           <div style={{ ...trackLabelStyle, height: textTrackHeight }}>Text / Captions</div>
         </div>
       </div>

@@ -1,6 +1,7 @@
 import { GraphModel } from './GraphModel';
 import { NodeRuntimeStateStore } from './NodeRuntimeState';
 import { withMarketCommand, type MarketVerb, type PaceVerb } from './market';
+import { ANNOTATION_KEY, applyCueAction, releaseCueGroup, type CueAction, type CueGroup, type ScheduledCue } from './cues';
 import { withMood } from './nodes/mood';
 import { nodeHandlers, type Action, type NodeTickContext } from './nodes/index';
 import type { EdgeDef, EdgeId, Item, NodeDef } from './types';
@@ -89,6 +90,9 @@ export class SimEngine {
   secondsPerDayProvider: () => number = () => 1;
   private itemIdSeq = 0;
   private events: SimEvent[] = [];
+  /** Cues the sim fires itself, in tick order, so a take replays exactly. */
+  private schedule: ScheduledCue[] = [];
+  private scheduleAt = 0;
 
   constructor(
     private graph: GraphModel,
@@ -121,7 +125,7 @@ export class SimEngine {
       this.items.set(inFlight.item.id, inFlight);
     }
     for (const [id, st] of Object.entries(snap.nodeStates ?? {})) {
-      if (this.graph.getNode(id)) this.runtime.set(id, st);
+      if (this.graph.getNode(id) || id.startsWith(ANNOTATION_KEY)) this.runtime.set(id, st);
     }
   }
 
@@ -134,6 +138,30 @@ export class SimEngine {
     this.events = [];
     this.tickArrivals.clear();
     this.runtime.reset();
+    this.scheduleAt = 0;
+  }
+
+  /** Fires one Timeline cue now. Its override lives in runtime state. */
+  applyCue(key: string, action: CueAction): void {
+    if (!key.startsWith(ANNOTATION_KEY) && !this.graph.getNode(key)) return;
+    this.runtime.set(key, applyCueAction(this.runtime.get(key) ?? {}, action));
+  }
+
+  releaseCue(key: string, group: CueGroup): void {
+    const state = this.runtime.get(key);
+    if (state) this.runtime.set(key, releaseCueGroup(state, group));
+  }
+
+  /** Replaces the cues waiting on the sim's own clock; [] clears them. They
+   * stay through a Reset, which starts them over. */
+  setCueSchedule(cues: readonly ScheduledCue[]): void {
+    this.schedule = [...cues].sort((a, b) => a.tick - b.tick);
+    this.scheduleAt = 0;
+  }
+
+  /** Fires every scheduled cue the sim has reached. */
+  applyDueCues(): void {
+    for (let c = this.schedule[this.scheduleAt]; c && c.tick <= this.tickCount; c = this.schedule[++this.scheduleAt]) this.applyCue(c.key, c.action);
   }
 
   getTick(): number {
@@ -208,6 +236,7 @@ export class SimEngine {
   }
 
   tick(dt: number, itemSizeOf?: (itemType: string) => number): void {
+    this.applyDueCues();
     const spd = this.secondsPerDayProvider();
     this.dayProgress += dt / (spd > 0 ? spd : 1);
     this.tickDt = dt;
@@ -620,7 +649,8 @@ export class SimEngine {
     ctx: NodeTickContext,
   ): boolean {
     if (node.kind !== 'source') return true;
-    if (node.config.active === false) return false;
+    const switched = ctx.getNodeState(node.id)?.cueActive;
+    if (switched === false || (switched === undefined && node.config.active === false)) return false;
     if (ctx.getNodeState(node.id)?.open === false) return false;
     if (node.config.spawnLimitEnabled === true) {
       const limit = typeof node.config.spawnLimit === 'number' ? node.config.spawnLimit : 0;
@@ -638,17 +668,20 @@ export class SimEngine {
       if (!behavior) continue;
 
       const outputEdges = this.graph.outputEdges(node.id);
+      // Switched off by a cue: to the node its paths look full, so money
+      // waits inside it (nothing is lost) until it is switched back on.
+      const own = this.runtime.get(node.id)?.cueActive === false ? { ...ctx, edgeHasRoom: () => false } : ctx;
 
       if (behavior.trySpawn && this.sourceCanSpawnThisTick(node, outputEdges, itemSizeOf, ctx)) {
         const state = this.runtime.get(node.id) ?? {};
-        const result = behavior.trySpawn(node, state, outputEdges, dt, () => this.nextItemId(), ctx);
+        const result = behavior.trySpawn(node, state, outputEdges, dt, () => this.nextItemId(), own);
         this.runtime.set(node.id, result.newState);
         this.applyActions(result.actions, node.id);
       }
 
       if (behavior.tryDrain) {
         const state = this.runtime.get(node.id) ?? {};
-        const result = behavior.tryDrain(node, state, outputEdges, dt, () => this.nextItemId(), ctx);
+        const result = behavior.tryDrain(node, state, outputEdges, dt, () => this.nextItemId(), own);
         this.runtime.set(node.id, result.newState);
         this.applyActions(result.actions, node.id);
       }
@@ -662,7 +695,7 @@ export class SimEngine {
 
       if (behavior.onTick) {
         const state = this.runtime.get(node.id) ?? {};
-        const result = behavior.onTick(node, state, outputEdges, dt, () => this.nextItemId(), ctx);
+        const result = behavior.onTick(node, state, outputEdges, dt, () => this.nextItemId(), own);
         this.runtime.set(node.id, result.newState);
         this.applyActions(result.actions, node.id);
       }
