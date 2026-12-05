@@ -1150,18 +1150,17 @@ export function App() {
         e.preventDefault();
         return;
       }
-      if ((e.key === 'Delete' || e.key === 'Backspace') && !isEditableTarget(e.target)) {
+      if ((e.key === 'Delete' || e.key === 'Backspace') && !modalOpenRef.current && !isEditableTarget(e.target)) {
         e.preventDefault();
-        handleDeleteSelection();
+        deleteSelectionRef.current();
       }
     }
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-    // handleDeleteSelection/handleUndo/handleRedo close over current
-    // state on every render already (plain functions, not memoized) —
-    // omitted from deps deliberately, same reasoning FluxCanvas's own
-    // effect documents for its interaction props.
+    // Registered once, so this listener only ever sees the first render.
+    // Anything that reads render state goes through a ref (audioKeyRef,
+    // deleteSelectionRef); handleUndo/handleRedo read only refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -2272,6 +2271,9 @@ export function App() {
     }
     updateSelection(next);
   }
+
+  const deleteSelectionRef = useRef<() => void>(() => {});
+  deleteSelectionRef.current = handleDeleteSelection;
 
   function handleDeleteSelection(): void {
     if (!selection) return;
