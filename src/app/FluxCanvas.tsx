@@ -2253,9 +2253,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       }
       // The spotlight dims the board but never the captions on screen, nor
       // the callout rings, which are there to draw the eye.
-      const underSpotlight = onBoard.filter((a) => a.kind !== 'callout');
-      const rings = onBoard.filter((a) => a.kind === 'callout');
-      for (const annotation of [...underSpotlight, null, ...rings, ...ordered.slice(onBoard.length)]) {
+      const bright = (a: Annotation): boolean => a.kind === 'callout' || !!a.aboveSpotlight;
+      const underSpotlight = onBoard.filter((a) => !bright(a));
+      for (const annotation of [...underSpotlight, null, ...onBoard.filter(bright), ...ordered.slice(onBoard.length)]) {
         if (!annotation) {
           drawSceneSpotlight();
           continue;

@@ -45,6 +45,9 @@ export interface Annotation {
    * `customIconId` at render time so deleting/renaming a library
    * entry never requires touching every annotation that uses it. */
   kind?: 'icon' | 'text' | 'custom' | 'calendar' | 'callout' | 'media';
+  /** Board annotations only: stays bright when a camera scene's spotlight
+   * dims the board around it. Callout rings always do. */
+  aboveSpotlight?: boolean;
   /** 'callout' only: the animated ring around something worth looking at. */
   callout?: CalloutSettings;
   /** 'media' only: a temporary image, GIF or video clip (mediaStore.ts). */

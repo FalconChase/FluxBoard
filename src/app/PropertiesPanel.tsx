@@ -4565,6 +4565,20 @@ function AnnotationProperties({
         </>
       )}
 
+      {isText && anchorMode !== 'screen' && (
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: theme.text1, marginBottom: 10 }}>
+          <input
+            type="checkbox"
+            checked={!!annotation.aboveSpotlight}
+            onChange={(e) => {
+              annotationLayer.update(annotationId, { aboveSpotlight: e.target.checked || undefined });
+              setReactiveRevision((n) => n + 1);
+            }}
+          />
+          Stay bright in spotlight scenes
+        </label>
+      )}
+
       <TimingSection annotationId={annotationId} annotationLayer={annotationLayer} cameraScenes={cameraScenes} overlayClock={overlayClock} />
 
       <div style={sectionTitleStyle}>Danger zone</div>
