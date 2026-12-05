@@ -14,7 +14,7 @@ import {
   newOverlayTiming,
   onCalloutRing,
 } from '../overlayEffects';
-import { computeClips } from '../textTiming';
+import { computeClips, hiddenWhileEditing } from '../textTiming';
 import { timelineContentEndSec } from '../textTimeline';
 
 const timed = { timing: 'timeline' as const, startTimeSec: 50, endTimeSec: 62 };
@@ -84,6 +84,14 @@ describe('media overlays', () => {
 
   it('is drawn under captions and rings', () => {
     expect(inDrawOrder([{ kind: 'text' as const }, { kind: 'media' as const }]).map((a) => a.kind)).toEqual(['media', 'text']);
+  });
+
+  it('is hidden off its window while editing, unless on the board or selected', () => {
+    const card = { id: 'c', position: { x: 0.5, y: 0.5 }, kind: 'media' as const, anchorMode: 'screen' as const, ...timed };
+    expect(hiddenWhileEditing(card, [], 10, false)).toBe(true);
+    expect(hiddenWhileEditing(card, [], 55, false)).toBe(false);
+    expect(hiddenWhileEditing(card, [], 10, true)).toBe(false);
+    expect(hiddenWhileEditing({ ...card, anchorMode: 'board' }, [], 10, false)).toBe(false);
   });
 
   it('gets a Timeline clip and counts towards the video end', () => {

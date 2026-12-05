@@ -4865,8 +4865,8 @@ function TimingSection({
 
       {mode === 'timeline' && (
         <p style={hintStyle}>
-          Shown only inside this window during playback, Preview and export. While editing paused it stays faintly visible
-          outside it.
+          Shown only inside this window during playback, Preview and export. While editing paused, outside it:
+          {a.anchorMode === 'screen' ? ' hidden unless selected (pick it on the Timeline).' : ' faintly visible.'}
         </p>
       )}
 

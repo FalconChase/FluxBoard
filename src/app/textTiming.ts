@@ -128,7 +128,8 @@ export interface AnnotationDisplay {
 /**
  * How to draw `a` at `sec`; null = not at all. `live` is playback, Preview
  * or recording: there only the window counts. While editing a paused board
- * everything stays visible and clickable, without animation.
+ * everything is shown without animation, faintly when off its window (but see
+ * hiddenWhileEditing).
  */
 export function annotationDisplay(a: Annotation, scenes: readonly SceneSpan[], sec: number, live: boolean): AnnotationDisplay | null {
   const windows = annotationWindows(a, scenes);
@@ -139,13 +140,11 @@ export function annotationDisplay(a: Annotation, scenes: readonly SceneSpan[], s
   return { dimmed: false, anim: live ? animationAt(a, current, sec) : TEXT_ANIM_VISIBLE };
 }
 
-/** While editing, an off-window screen caption would sit right on top of the
- * one showing in the same spot: that one hides it. */
-export function coveredCaption(a: Annotation, all: readonly Annotation[], scenes: readonly SceneSpan[], sec: number): boolean {
-  if (a.anchorMode !== 'screen' || !annotationDisplay(a, scenes, sec, false)?.dimmed) return false;
-  return all.some(
-    (o) => o.id !== a.id && o.anchorMode === 'screen' && o.position.x === a.position.x && o.position.y === a.position.y && annotationDisplay(o, scenes, sec, true) !== null,
-  );
+/** While editing, screen overlays off their time window are not drawn: fixed
+ * to the frame, they would pile up over the board wherever the camera is. The
+ * selected one still shows, so it can be worked on from the Timeline. */
+export function hiddenWhileEditing(a: Annotation, scenes: readonly SceneSpan[], sec: number, selected: boolean): boolean {
+  return a.anchorMode === 'screen' && !selected && !!annotationDisplay(a, scenes, sec, false)?.dimmed;
 }
 
 export interface TextClip extends TimeWindow {

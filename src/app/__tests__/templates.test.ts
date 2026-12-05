@@ -7,7 +7,7 @@ import { ObjectRegistry } from '../../skin/ObjectRegistry';
 import { SkinConfig } from '../../skin/SkinConfig';
 import { AnnotationLayer } from '../annotationLayer';
 import { builtinTemplates } from '../builtinTemplates';
-import { annotationDisplay, coveredCaption } from '../textTiming';
+import { annotationDisplay, hiddenWhileEditing } from '../textTiming';
 import { cameraSceneTimings } from '../cameraScenes';
 import { makeBlankProjectData, parseFbdText, populateState, type SavedFile } from '../persistence';
 import { SketchLayer } from '../sketchLayer';
@@ -95,7 +95,7 @@ describe('built-in templates', () => {
     expect(captions).toHaveLength(4);
     // One at a time, while editing as well as playing.
     for (const sec of [0, 5, 12, 20, 35]) {
-      expect(captions.filter((a) => !coveredCaption(a, captions, [], sec) && annotationDisplay(a, [], sec, false))).toHaveLength(1);
+      expect(captions.filter((a) => !hiddenWhileEditing(a, [], sec, false) && annotationDisplay(a, [], sec, false))).toHaveLength(1);
     }
 
     const engine = new SimEngine(graph);

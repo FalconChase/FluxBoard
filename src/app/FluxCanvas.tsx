@@ -68,7 +68,7 @@ import { OverlayClock } from './overlayClock';
 import { SceneDirector, easeInOutCubic, unionBox, type DirectorWorld, type Spotlight } from './sceneDirector';
 import { drawSpotlight } from '../skin/spotlight';
 import { TEXT_ANIM_VISIBLE } from './textAnimation';
-import { annotationDisplay, coveredCaption, type AnnotationDisplay } from './textTiming';
+import { annotationDisplay, hiddenWhileEditing, type AnnotationDisplay } from './textTiming';
 import { calloutFrame, calloutPath, inDrawOrder, mediaFrame, onCalloutRing } from './overlayEffects';
 import { mediaStore } from './mediaStore';
 import type { SceneSpan } from './textTimeline';
@@ -1122,7 +1122,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     function displayOf(a: Annotation): AnnotationDisplay | null {
       const live = overlayClock.isPlaying() || previewRef.current || captureRef.current !== null;
       const sec = overlayClock.getElapsedSec();
-      if (!live && coveredCaption(a, annotationLayer.getAll(), sceneSpansRef.current, sec)) return null;
+      const picked = selectionRef.current?.type === 'annotation' && selectionRef.current.id === a.id;
+      if (!live && hiddenWhileEditing(a, sceneSpansRef.current, sec, picked)) return null;
       return annotationDisplay(a, sceneSpansRef.current, sec, live);
     }
 
