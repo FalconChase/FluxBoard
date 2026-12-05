@@ -1,6 +1,6 @@
 /** Timeline cues on the app side: what they are saved as, what they can act
  * on, and which are due as the timeline plays. Pure, no DOM. */
-import { ANNOTATION_KEY, SIM_KEY, cueGroup, isCueAction, speedOfAction, type CueAction, type CueGroup, type CueTargetKind, type ScheduledCue } from '../core/cues';
+import { ANNOTATION_KEY, PATH_KEY, SIM_KEY, WIPE_ALL, cueGroup, isCueAction, speedOfAction, type CueAction, type CueGroup, type CueTargetKind, type ScheduledCue } from '../core/cues';
 import type { GraphModel } from '../core/GraphModel';
 import type { NodeKind } from '../core/types';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
@@ -12,13 +12,14 @@ import type { AnnotationLayer } from './annotationLayer';
 export interface TimelineCue {
   id: string;
   atSec: number;
-  /** A node id, or `a:<annotation id>`. */
+  /** A node id, `a:<annotation id>`, `e:<edge id>`, '@all' or '@sim'. */
   target: string;
   action: CueAction;
 }
 
 /** The timeline holds this long after the last cue, so its effect is seen. */
 export const CUE_HOLD_SEC = 3;
+const EPS = 1e-6;
 export const roundCueSec = (sec: number): number => Math.max(0, Math.round(sec * 100) / 100);
 
 /** Cues in time order (equal times keep the order they were made in),
@@ -63,20 +64,27 @@ export interface CueTargetSources {
 }
 
 const SWITCHABLE: readonly NodeKind[] = ['source', 'salary', 'account', 'yield', 'debt'];
+const EMITTERS: readonly NodeKind[] = ['source', 'salary', 'account'];
 
 /** Everything on the board a cue can act on. */
 export function cueTargets(s: CueTargetSources): CueTarget[] {
   const out: CueTarget[] = [];
+  const clearOnly: CueTarget[] = [];
+  const names = new Map<string, string>();
   for (const node of s.graph.getAllNodes()) {
     const kinds: CueTargetKind[] = [];
     if (node.kind === 'orderbook') kinds.push('orderbook');
     if (node.kind === 'agent') kinds.push('agent');
     if (SWITCHABLE.includes(node.kind)) kinds.push('power');
     if (s.skinConfig.getNodeCharacter(node.id)) kinds.push('character');
-    if (kinds.length === 0) continue;
+    if (EMITTERS.includes(node.kind)) kinds.push('emit');
+    const list = kinds.length === 0 ? clearOnly : out;
+    kinds.push('node');
     const own = [node.config.title, node.kind === 'orderbook' ? node.config.symbol : undefined].find((v): v is string => typeof v === 'string' && v.trim() !== '');
     const kind = nodeKindLabel(node.kind);
-    out.push({ key: node.id, name: `${own?.trim() ?? kind.charAt(0).toUpperCase() + kind.slice(1)} (${node.id})`, kinds });
+    const name = own?.trim() ?? kind.charAt(0).toUpperCase() + kind.slice(1);
+    names.set(node.id, name);
+    list.push({ key: node.id, name: `${name} (${node.id})`, kinds });
   }
   for (const a of s.annotationLayer.getAll()) {
     if (a.kind !== 'custom' || a.backdrop || !a.customIconId || !(a.reactive || isMultiState(s.customIconLibrary, a.customIconId))) continue;
@@ -85,6 +93,11 @@ export function cueTargets(s: CueTargetSources): CueTarget[] {
   }
   // Last, so a new cue starts on something on the board when there is one.
   out.push({ key: SIM_KEY, name: 'Whole board (simulation)', kinds: ['sim'] });
+  out.push({ key: WIPE_ALL, name: 'All packets in flight (@all)', kinds: ['board'] });
+  out.push(...clearOnly);
+  for (const e of s.graph.getAllEdges()) {
+    out.push({ key: `${PATH_KEY}${e.id}`, name: `Path: ${names.get(e.source) ?? e.source} → ${names.get(e.target) ?? e.target} (${e.id})`, kinds: ['path'] });
+  }
   return out;
 }
 
@@ -121,9 +134,24 @@ export function cueTickAt(cues: readonly TimelineCue[], sec: number, tickInterva
   return clock.at(sec);
 }
 
+/** How often a snapshot is kept for going back, in Timeline seconds. */
+export const SNAPSHOT_EVERY_SEC = 5;
+
+/** What the sim needs to show the board as a take would have it at `sec`. */
+export function cueSeekPlan(cues: readonly TimelineCue[], sec: number, tickIntervalMs: number): { tick: number; schedule: ScheduledCue[]; marks: Set<number> } {
+  const sorted = sortCues(cues);
+  const schedule = scheduleCues(sorted, tickIntervalMs);
+  let tick = cueTickAt(sorted, sec, tickIntervalMs);
+  // Ticks are coarser than seconds: never run into a cue still ahead.
+  const ahead = schedule[sorted.findIndex((c) => c.atSec > sec + EPS)];
+  if (ahead && ahead.tick <= tick) tick = Math.max(0, ahead.tick - 1);
+  const marks = new Set(schedule.map((c) => c.tick));
+  for (let s = SNAPSHOT_EVERY_SEC; s <= sec; s += SNAPSHOT_EVERY_SEC) marks.add(cueTickAt(sorted, s, tickIntervalMs));
+  return { tick, schedule, marks };
+}
+
 export type CueOp = { type: 'apply'; key: string; action: CueAction } | { type: 'release'; key: string; group: CueGroup };
 
-const EPS = 1e-6;
 /** Resuming this close to where cues stopped is not a jump. */
 const RESUME_SEC = 0.25;
 

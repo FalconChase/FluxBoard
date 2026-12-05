@@ -56,7 +56,7 @@ import { AnnotationLayer, type AnnotationIconKind } from './annotationLayer';
 import { OverlayClock } from './overlayClock';
 import { CueFields } from './CueFields';
 import { actionsFor, cueGroup } from '../core/cues';
-import { CueRunner, cueTargets, cueTickAt, cuesEndSec, normalizeCues, roundCueSec, scheduleCues, sortCues, type TimelineCue } from './timelineCues';
+import { CueRunner, cueSeekPlan, cueTargets, cueTickAt, cuesEndSec, normalizeCues, roundCueSec, scheduleCues, sortCues, type TimelineCue } from './timelineCues';
 import { newTextTiming } from './textTiming';
 import { DEFAULT_CALLOUT, DEFAULT_CALLOUT_SEC, DEFAULT_MEDIA_FADE_SEC, loadMediaDefaults, mediaDurationFor, newOverlayTiming, saveMediaDefaults, type MediaDefaults } from './overlayEffects';
 import { mediaStore, pickMediaFile } from './mediaStore';
@@ -649,6 +649,17 @@ export function App() {
   const runCuesRef = useRef(runCues);
   runCuesRef.current = runCues;
 
+  /** Set when going to a point on the Timeline held a running simulation. */
+  const heldBySeekRef = useRef(false);
+  /** A board with cues follows the playhead: its sim is put where a take
+   * would have it at that time, and held there while the Timeline is paused. */
+  function restoreSimAt(sec = overlayClock.getElapsedSec()): void {
+    if (cuesRef.current.length === 0 || simFiresCuesRef.current || recordingBusyRef.current) return;
+    fluxCanvasRef.current?.seekSim(cueSeekPlan(cuesRef.current, sec, tickIntervalMsRef.current));
+    cueRunner.caughtUp(sec, overlayClock.getSeek().version);
+    if (!overlayClock.isPlaying() && fluxCanvasRef.current?.holdSim()) heldBySeekRef.current = true;
+  }
+
   /** Hands the cues back to the Timeline once a take is over. */
   function endCueTake(): void {
     if (!simFiresCuesRef.current) return;
@@ -867,6 +878,8 @@ export function App() {
     const willPlay = !overlayClock.isPlaying();
     overlayClock.toggle();
     if (willPlay) {
+      if (heldBySeekRef.current && !isRunning) fluxCanvasRef.current?.toggleRunning();
+      heldBySeekRef.current = false;
       // Scenes join at the playhead's position (not always scene 1).
       if (cameraScenes.length > 0) startScenePlaybackAt(overlayClock.getElapsedSec());
     } else if (animatingSceneId !== null) {
@@ -877,6 +890,7 @@ export function App() {
   /** After the user scrubs/types a time: if it's playing, re-align the
    * running scenes to the new playhead position. */
   function handleTimelineSeekEnd(): void {
+    restoreSimAt();
     if (overlayClock.isPlaying() && cameraScenes.length > 0) startScenePlaybackAt(overlayClock.getElapsedSec());
   }
   const [placementKind, setPlacementKind] = useState<NodeKind | null>(null);
@@ -4047,7 +4061,10 @@ export function App() {
             gridSpacing={gridSpacing}
             armedEdgeStyle={armedEdgeStyle}
             onApplyEdgeStyle={handleApplyEdgeStyle}
-            onRunningChange={setIsRunning}
+            onRunningChange={(running) => {
+              setIsRunning(running);
+              if (running) heldBySeekRef.current = false;
+            }}
             sketchLayer={sketchLayer}
             sketchArmed={sketchArmed}
             sketchStyle={sketchStyle}
@@ -4146,6 +4163,7 @@ export function App() {
           height={timelinePanelHeight}
           onResizeHeight={setTimelinePanelHeight}
           onTogglePlay={handleToggleTimelinePlayback}
+          onSeek={() => restoreSimAt()}
           onSeekEnd={handleTimelineSeekEnd}
           guideAudio={guideAudio}
           getPlannedEnd={plannedRecordingEnd}

@@ -4,12 +4,13 @@
  * Reset (which clears runtime state) puts every setting back.
  *
  * The key a cue acts on is a node id, `a:<annotation id>` for a character
- * placed on the canvas, or SIM_KEY for the simulation as a whole.
+ * placed on the canvas, `e:<edge id>` for one path, WIPE_ALL for every item
+ * in flight, or SIM_KEY for the simulation as a whole.
  */
 import { commandSignals, withMarketCommand } from './market';
 import type { RuntimeState } from './NodeRuntimeState';
 
-export type CueTargetKind = 'orderbook' | 'agent' | 'power' | 'character' | 'sim';
+export type CueTargetKind = 'orderbook' | 'agent' | 'power' | 'character' | 'sim' | 'emit' | 'node' | 'path' | 'board';
 
 /** What a cue overrides. 'do' is a one-off action and overrides nothing. */
 export type CueGroup = 'view' | 'style' | 'layout' | 'pace' | 'auto' | 'power' | 'mood' | 'speed' | 'do';
@@ -43,6 +44,13 @@ export const CUE_ACTIONS = [
   { id: 'speed:3', kind: 'sim', heading: 'Simulation Speed', label: '3x', short: 'Speed 3x' },
   { id: 'speed:4', kind: 'sim', heading: 'Simulation Speed', label: '4x', short: 'Speed 4x' },
   { id: 'speed:5', kind: 'sim', heading: 'Simulation Speed', label: '5x', short: 'Speed 5x' },
+  // Last, so the actions a new cue starts on stay what they were.
+  { id: 'do:emit', kind: 'emit', heading: 'Trigger', label: 'Fire Item (trigger / emit)', short: 'Fire' },
+  { id: 'do:burst', kind: 'emit', heading: 'Trigger', label: 'Fire Burst (3 items)', short: 'Burst' },
+  { id: 'do:wipe', kind: 'node', heading: 'Clear', label: 'Clear Packets on its paths', short: 'Wipe' },
+  { id: 'do:reset', kind: 'node', heading: 'Clear', label: 'Clear Packets + Reset Node (balance 0)', short: 'Reset node' },
+  { id: 'do:wipe', kind: 'path', heading: 'Clear', label: 'Clear Packets', short: 'Wipe' },
+  { id: 'do:wipe', kind: 'board', heading: 'Clear', label: 'Clear Packets (all paths)', short: 'Wipe all' },
 ] as const;
 
 export type CueAction = (typeof CUE_ACTIONS)[number]['id'];
@@ -105,6 +113,13 @@ export function applyCueAction(state: RuntimeState, action: CueAction): RuntimeS
     case 'speed:4':
     case 'speed:5':
       return { ...state, cueSpeed: speedOfAction(action) };
+    case 'do:emit':
+    case 'do:burst':
+      return { ...state, emitQueue: queuedEmits(state) + (action === 'do:burst' ? BURST_ITEMS : 1) };
+    // Clearing acts on the items in flight, which the sim holds itself.
+    case 'do:wipe':
+    case 'do:reset':
+      return state;
     default:
       return { ...state, cueMood: action.slice('mood:'.length) };
   }
@@ -151,6 +166,13 @@ export interface ScheduledCue {
 export const ANNOTATION_KEY = 'a:';
 /** The simulation as a whole. Node ids never start with '@'. */
 export const SIM_KEY = '@sim';
+/** Every item in flight on every path. */
+export const WIPE_ALL = '@all';
+export const PATH_KEY = 'e:';
+
+export const BURST_ITEMS = 3;
+/** Items a Fire cue still owes; one leaves each tick. */
+export const queuedEmits = (state: RuntimeState | undefined): number => (typeof state?.emitQueue === 'number' ? state.emitQueue : 0);
 
 /** The speed a Simulation Speed action sets; undefined for any other. */
 export const speedOfAction = (action: CueAction): number | undefined => (cueGroup(action) === 'speed' ? Number(action.slice('speed:'.length)) : undefined);

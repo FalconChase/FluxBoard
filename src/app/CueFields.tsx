@@ -60,7 +60,11 @@ export function CueFields({
         </select>
       </Row>
       <p style={hintStyle}>
-        {cueGroup(cue.action) === 'do'
+        {cue.action === 'do:emit' || cue.action === 'do:burst'
+          ? 'Sends from this node at this time, even while it is held. An Account pays only what its balance covers.'
+          : cue.action === 'do:wipe' || cue.action === 'do:reset'
+            ? 'Removes items in flight once, as the playhead crosses it.'
+            : cueGroup(cue.action) === 'do'
           ? 'Fires once as the playhead crosses it.'
           : cueGroup(cue.action) === 'power'
             ? 'Switched off, the node sends nothing; what it owes waits inside it until it is switched on.'

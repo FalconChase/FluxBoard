@@ -88,6 +88,7 @@ export function TimelinePanel({
   height,
   onResizeHeight,
   onTogglePlay,
+  onSeek,
   onSeekEnd,
   guideAudio,
   getPlannedEnd,
@@ -128,6 +129,8 @@ export function TimelinePanel({
   onTogglePlay: () => void;
   /** Called once a seek (ruler click/drag release, or typing a time) is done, so playback in App can re-align the running scenes to the playhead. */
   onSeekEnd: () => void;
+  /** The playhead moved while being pressed or dragged. */
+  onSeek: () => void;
   /** The audio line: non-overlapping clips cut from imported files; export
    * can mix them into the video. */
   guideAudio: GuideAudio;
@@ -253,6 +256,7 @@ export function TimelinePanel({
   function handlePlayPauseClick(): void {
     if (!playing && stopSec > 0 && overlayClock.getElapsedSec() >= stopSec) {
       overlayClock.seekSec(0);
+      onSeek();
     }
     onTogglePlay();
   }
@@ -291,18 +295,30 @@ export function TimelinePanel({
     const rect = body.getBoundingClientRect();
     const px = clientX - rect.left + body.scrollLeft;
     overlayClock.seekSec(Math.max(0, px / PIXELS_PER_SECOND));
+    onSeek();
   }
 
+  /** The ruler and empty track space both seek. */
   function handleRulerPointerDown(e: ReactPointerEvent<HTMLDivElement>): void {
+    if (e.button !== 0) return;
     seekFromClientX(e.clientX);
     const onMove = (ev: PointerEvent) => seekFromClientX(ev.clientX);
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
       onSeekEnd();
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
+
+  /** The ruler is only a seek bar: nothing under it hears the press. */
+  function handleSeekBarPointerDown(e: ReactPointerEvent<HTMLDivElement>): void {
+    e.stopPropagation();
+    e.preventDefault();
+    handleRulerPointerDown(e);
   }
 
   const tickCount = Math.ceil(viewDurationSec / TICK_INTERVAL_SEC);
@@ -408,7 +424,12 @@ export function TimelinePanel({
             style={{ position: 'relative', width: contentWidth, cursor: 'text' }}
           >
             {/* Ruler */}
-            <div style={{ height: RULER_HEIGHT, position: 'relative', borderBottom: `1px solid ${theme.borderSoft}` }}>
+            <div
+              data-ruler
+              onPointerDown={handleSeekBarPointerDown}
+              title="Click or drag to move the playhead"
+              style={{ height: RULER_HEIGHT, position: 'sticky', top: 0, zIndex: 3, background: theme.bgPanel2, borderBottom: `1px solid ${theme.borderStrong}`, cursor: 'pointer', userSelect: 'none', touchAction: 'none' }}
+            >
               {Array.from({ length: tickCount + 1 }).map((_, i) => {
                 const t = i * TICK_INTERVAL_SEC;
                 return (
@@ -454,10 +475,11 @@ export function TimelinePanel({
 
             {/* Scenes track */}
             <div style={{ position: 'relative', height: TRACK_HEIGHT, borderBottom: `1px solid ${theme.borderSoft}` }}>
-              {timings.map(({ scene, startSec, endSec }) => (
+              {timings.map(({ scene, startSec, endSec }, i) => (
                 <SceneBlock
                   key={scene.id}
                   scene={scene}
+                  previous={timings[i - 1]?.scene}
                   startSec={startSec}
                   endSec={endSec}
                   onUpdateCameraSceneDelay={onUpdateCameraSceneDelay}
@@ -574,6 +596,7 @@ function EndMarker({
       <div
         data-end-marker={end.reason}
         onPointerDown={onPointerDown}
+
         onDoubleClick={onReset}
         title={
           locked
@@ -598,7 +621,7 @@ function EndMarker({
           cursor: locked ? 'default' : 'ew-resize',
           userSelect: 'none',
           touchAction: 'none',
-          zIndex: 1,
+          zIndex: 5,
         }}
       >
         END {end.endSec.toFixed(1)}s
@@ -1013,45 +1036,66 @@ function AnchorBadge({ onScreen }: { onScreen: boolean }) {
  * never the previous frame's result). */
 function SceneBlock({
   scene,
+  previous,
   startSec,
   endSec,
   onUpdateCameraSceneDelay,
   onSelectCameraScene,
 }: {
   scene: CameraScene;
+  previous?: CameraScene;
   startSec: number;
   endSec: number;
   onUpdateCameraSceneDelay: (id: string, delayMs: number) => void;
   onSelectCameraScene: (id: string) => void;
 }) {
-  const draggingRef = useRef(false);
+  const [dragging, setDragging] = useState(false);
 
-  function handleResizePointerDown(e: ReactPointerEvent<HTMLDivElement>): void {
+  /** The right edge lengthens this scene and moves the later ones along. The
+   * left edge moves the cut with the scene before, so nothing else shifts.
+   * Steps are 0.1 s; Alt drags freely. */
+  function startResize(e: ReactPointerEvent<HTMLDivElement>, edge: 'start' | 'end'): void {
     e.stopPropagation();
+    e.preventDefault();
     const originClientX = e.clientX;
-    const originalDelayMs = scene.delayMs;
-    draggingRef.current = false;
+    const original = scene.delayMs;
+    const before = previous?.delayMs ?? 0;
     function onMove(ev: PointerEvent) {
       const deltaPx = ev.clientX - originClientX;
-      if (Math.abs(deltaPx) > 2) draggingRef.current = true;
+      if (Math.abs(deltaPx) < CLIP_DRAG_PX) return;
+      setDragging(true);
+      const step = ev.altKey ? 10 : 100;
       const deltaMs = (deltaPx / PIXELS_PER_SECOND) * 1000;
-      onUpdateCameraSceneDelay(scene.id, Math.max(0, Math.round(originalDelayMs + deltaMs)));
+      const snapped = Math.round((original + (edge === 'end' ? deltaMs : -deltaMs)) / step) * step;
+      if (edge === 'end') {
+        onUpdateCameraSceneDelay(scene.id, Math.max(0, snapped));
+      } else if (previous) {
+        const next = Math.min(original + before, Math.max(0, snapped));
+        onUpdateCameraSceneDelay(previous.id, before + original - next);
+        onUpdateCameraSceneDelay(scene.id, next);
+      }
     }
     function onUp() {
+      setDragging(false);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     }
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   }
+  const handle: CSSProperties = { position: 'absolute', top: 0, bottom: 0, width: 6, cursor: 'ew-resize', background: hexWithAlpha(theme.accentStrong, 0.5), touchAction: 'none' };
+  const duration = `${(endSec - startSec).toFixed(1)}s`;
 
   return (
     <div
+      data-scene-block={scene.id}
       onClick={(e) => {
         e.stopPropagation();
         onSelectCameraScene(scene.id);
       }}
-      title={`${scene.name} — hold ${(scene.delayMs / 1000).toFixed(1)}s (drag right edge to change)`}
+      title={`${scene.name} — ${duration} on the timeline, hold ${(scene.delayMs / 1000).toFixed(1)}s (drag either edge to change)`}
       style={{
         position: 'absolute',
         left: startSec * PIXELS_PER_SECOND,
@@ -1073,20 +1117,11 @@ function SceneBlock({
         cursor: 'pointer',
       }}
     >
-      {scene.name}
-      <div
-        onPointerDown={handleResizePointerDown}
-        title="Drag to extend/shrink how long this scene holds"
-        style={{
-          position: 'absolute',
-          right: 0,
-          top: 0,
-          bottom: 0,
-          width: 6,
-          cursor: 'ew-resize',
-          background: hexWithAlpha(theme.accentStrong, 0.5),
-        }}
-      />
+      {dragging ? `${duration} · hold ${(scene.delayMs / 1000).toFixed(1)}s` : scene.name}
+      {previous && (
+        <div data-scene-edge="start" onPointerDown={(e) => startResize(e, 'start')} title="Drag to move the cut with the scene before" style={{ ...handle, left: 0 }} />
+      )}
+      <div data-scene-edge="end" onPointerDown={(e) => startResize(e, 'end')} title="Drag to extend/shrink how long this scene holds" style={{ ...handle, right: 0 }} />
     </div>
   );
 }
@@ -1198,6 +1233,7 @@ function Playhead({ overlayClock, maxSec }: { overlayClock: OverlayClock; maxSec
         top: 0,
         bottom: 0,
         width: 2,
+        zIndex: 4,
         background: theme.danger,
         pointerEvents: 'none',
       }}

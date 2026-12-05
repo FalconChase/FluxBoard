@@ -22,6 +22,7 @@ import { ANNOTATION_KEY, type ScheduledCue } from '../core/cues';
 import type { CueOp } from './timelineCues';
 import type { MoodSetting } from '../core/nodes/mood';
 import { SimEngine, type SimSnapshot } from '../core/SimEngine';
+import { SimTimeline, type SimSeek } from '../core/simTimeline';
 import type { EdgeDef, EdgeId, ItemType, NodeDef, NodeId, NodeKind } from '../core/types';
 import { curveBetween, BezierPath, shapeCenter, translatePoints, rotatePoints, type Point } from '../floor/bezier';
 import type { SkinConfig } from '../skin/SkinConfig';
@@ -391,6 +392,10 @@ export interface FluxCanvasHandle {
   applyCueOps: (ops: readonly CueOp[]) => void;
   /** Cues for the sim to fire on its own ticks; [] clears them. */
   setCueSchedule: (cues: readonly ScheduledCue[]) => void;
+  /** Restores the sim to a point on the Timeline, from kept snapshots. */
+  seekSim: (plan: Pick<SimSeek, 'tick' | 'schedule' | 'marks'>) => void;
+  /** Holds a running simulation; true if this call was what held it. */
+  holdSim: () => boolean;
   /** The drawing canvas itself (for video export). */
   getCanvas: () => HTMLCanvasElement | null;
   /** Record mode: render at the export's own resolution with editing aids
@@ -817,6 +822,20 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       if (op.type === 'apply') engineRef.current?.applyCue(op.key, op.action);
       else engineRef.current?.releaseCue(op.key, op.group);
     }
+    driverRef.current?.dropRemoved();
+  }
+  const simTimelineRef = useRef(new SimTimeline());
+  function seekSim(plan: Pick<SimSeek, 'tick' | 'schedule' | 'marks'>): void {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const key = JSON.stringify([graph.getAllNodes(), graph.getAllEdges(), plan.schedule, secondsPerDayRef.current, objectRegistry.list().map((t) => [t.id, t.size])]);
+    simTimelineRef.current.seek(engine, { ...plan, tick: Math.min(plan.tick, MAX_FAST_FORWARD_TICKS), key, itemSizeOf: (type) => objectRegistry.resolve(type).size });
+    driverRef.current?.resync();
+  }
+  function holdSim(): boolean {
+    if (!driverRef.current?.isRunning()) return false;
+    toggleRunning();
+    return true;
   }
   function setCueSchedule(cues: readonly ScheduledCue[]): void {
     engineRef.current?.setCueSchedule(cues);
@@ -834,7 +853,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     driverRef.current?.resync();
   }
 
-  useImperativeHandle(ref, () => ({ directScene, restartSim, applyCueOps, setCueSchedule, getNodeState, commandNode, getSimState, setSimState, toggleRunning, getCameraSnapshot, jumpToCamera, setCapture, getCanvas: () => canvasRef.current }));
+  useImperativeHandle(ref, () => ({ directScene, restartSim, applyCueOps, setCueSchedule, seekSim, holdSim, getNodeState, commandNode, getSimState, setSimState, toggleRunning, getCameraSnapshot, jumpToCamera, setCapture, getCanvas: () => canvasRef.current }));
 
   useEffect(() => {
     const canvas = canvasRef.current;

@@ -1,9 +1,10 @@
 import { GraphModel } from './GraphModel';
 import { NodeRuntimeStateStore } from './NodeRuntimeState';
 import { withMarketCommand, type MarketVerb, type PaceVerb } from './market';
-import { ANNOTATION_KEY, SIM_KEY, applyCueAction, releaseCueGroup, simSpeed, speedOfAction, type CueAction, type CueGroup, type ScheduledCue } from './cues';
+import { ANNOTATION_KEY, PATH_KEY, SIM_KEY, WIPE_ALL, applyCueAction, queuedEmits, releaseCueGroup, simSpeed, speedOfAction, type CueAction, type CueGroup, type ScheduledCue } from './cues';
 import { withMood } from './nodes/mood';
 import { nodeHandlers, type Action, type NodeTickContext } from './nodes/index';
+import { emitOne } from './nodes/emit';
 import type { EdgeDef, EdgeId, Item, NodeDef } from './types';
 import { returnHandlingFor, stuckReturnedOf, type StuckReturnedToken } from './returnHandling';
 
@@ -114,8 +115,9 @@ export class SimEngine {
   }
 
   /** Restores a snapshot, silently dropping anything that points at a
-   * node/path that no longer exists. */
-  importState(snap: SimSnapshot): void {
+   * node/path that no longer exists. The sim works on its own copy. */
+  importState(source: SimSnapshot): void {
+    const snap = JSON.parse(JSON.stringify(source)) as SimSnapshot;
     this.resetState();
     this.tickCount = snap.tick ?? 0;
     this.dayProgress = snap.dayProgress ?? 0;
@@ -143,6 +145,10 @@ export class SimEngine {
 
   /** Fires one Timeline cue now. Its override lives in runtime state. */
   applyCue(key: string, action: CueAction): void {
+    if (action === 'do:wipe' || action === 'do:reset') {
+      this.wipe(key, action === 'do:reset');
+      return;
+    }
     if (key !== SIM_KEY && !key.startsWith(ANNOTATION_KEY) && !this.graph.getNode(key)) return;
     this.runtime.set(key, applyCueAction(this.runtime.get(key) ?? {}, action));
   }
@@ -157,6 +163,37 @@ export class SimEngine {
   setCueSchedule(cues: readonly ScheduledCue[]): void {
     this.schedule = [...cues].sort((a, b) => a.tick - b.tick);
     this.scheduleAt = 0;
+  }
+
+  /** Removes items in flight: all of them, those on one path (`e:<id>`),
+   * or those on a node's own paths. `reset` also empties that node. Fire
+   * cues still waiting go with them. */
+  private wipe(key: string, reset: boolean): void {
+    const edgeId = key.startsWith(PATH_KEY) ? key.slice(PATH_KEY.length) : undefined;
+    const node = key === WIPE_ALL || edgeId !== undefined ? undefined : this.graph.getNode(key);
+    if (key !== WIPE_ALL && edgeId === undefined && !node) return;
+    for (const [id, inFlight] of [...this.items]) {
+      const edge = this.graph.getEdge(inFlight.edgeId);
+      const hit = key === WIPE_ALL || inFlight.edgeId === edgeId || (!!node && (edge?.source === node.id || edge?.target === node.id));
+      if (!hit) continue;
+      this.items.delete(id);
+      this.tickArrivals.delete(id);
+    }
+    for (const [id, state] of this.runtime.entries()) {
+      if (queuedEmits(state) > 0 && (key === WIPE_ALL || id === node?.id)) this.runtime.set(id, { ...state, emitQueue: 0 });
+    }
+    if (!node || !reset) return;
+    const state = this.runtime.get(node.id) ?? {};
+    const emptied: Record<string, unknown> = { ...state, balance: 0 };
+    for (const field of ['queue', 'returned', 'stuckReturned']) if (Array.isArray(state[field])) emptied[field] = [];
+    if (typeof state.pending === 'number') emptied.pending = 0;
+    this.runtime.set(node.id, emptied);
+  }
+
+  /** After a restored snapshot: the cues up to its tick are already in it. */
+  skipDueCues(): void {
+    this.scheduleAt = 0;
+    while ((this.schedule[this.scheduleAt]?.tick ?? Infinity) <= this.tickCount) this.scheduleAt++;
   }
 
   /** Fires every scheduled cue the sim has reached. */
@@ -709,6 +746,14 @@ export class SimEngine {
         this.runtime.set(node.id, result.newState);
         this.applyActions(result.actions, node.id);
       }
+    }
+    // Fire cues: one item per node per tick, switched on or not.
+    for (const node of this.graph.getAllNodes()) {
+      const state = this.runtime.get(node.id);
+      if (!state || queuedEmits(state) <= 0) continue;
+      const result = emitOne(node, state, this.graph.outputEdges(node.id), () => this.nextItemId(), ctx);
+      this.runtime.set(node.id, result.newState);
+      this.applyActions(result.actions, node.id);
     }
     for (const node of this.graph.getAllNodes()) {
       const observe = nodeHandlers[node.kind]?.observe;

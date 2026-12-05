@@ -83,6 +83,14 @@ export class InterpolatedSimDriver {
     this.captureInto(this.prevSnapshot);
   }
 
+  /** Stops drawing items a cue has just cleared, between two ticks. */
+  dropRemoved(): void {
+    const live = new Set(this.engine.getItemsInFlight().map((i) => i.item.id));
+    for (const snapshot of [this.prevSnapshot, this.currSnapshot]) {
+      for (const id of [...snapshot.keys()]) if (!live.has(id)) snapshot.delete(id);
+    }
+  }
+
   /** Re-reads the engine after its state was replaced (load/reset). */
   resync(): void {
     this.accumulatorMs = 0;
