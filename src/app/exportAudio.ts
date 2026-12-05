@@ -4,11 +4,27 @@
  * on that graph's sample clock, so the editor's own <audio> elements (what
  * you hear while scrubbing or playing) are never rerouted or touched.
  */
+import { gainEnvelope, type GainPoint } from './audioClips';
 
-export interface ExportAudioSource {
+/** One clip to be heard: where it sits on the Timeline and which part of its
+ * file it plays. Without an offset or length it is the whole file. */
+export interface PlayBlock {
+  startSec: number;
+  sourceOffsetSec?: number;
+  durationSec: number;
+  fadeInSec?: number;
+  fadeOutSec?: number;
+  gain?: number;
+}
+
+export interface LoadedBlock extends PlayBlock {
+  buffer: AudioBuffer;
+}
+
+export interface ExportAudioSource extends Omit<PlayBlock, 'durationSec'> {
   /** Object URL of the loaded file. */
   url: string;
-  startSec: number;
+  durationSec?: number;
 }
 
 export interface ScheduledPiece {
@@ -17,14 +33,27 @@ export interface ScheduledPiece {
   delaySec: number;
   /** Seconds into the file it starts from. */
   offsetSec: number;
+  /** How long it sounds. */
+  durationSec: number;
+  /** Its volume line, from the moment it starts. */
+  envelope: GainPoint[];
 }
 
-/** Which blocks still have something to play from timeline position
- * `fromSec`, and when and where in the file each one begins. */
-export function planAudio(blocks: readonly { startSec: number; durationSec: number }[], fromSec: number): ScheduledPiece[] {
+/** Which clips still have something to play from timeline position
+ * `fromSec`, and when, which part of the file and how loud each one is. */
+export function planAudio(blocks: readonly PlayBlock[], fromSec: number): ScheduledPiece[] {
   return blocks.flatMap((b, index) => {
     if (b.startSec + b.durationSec <= fromSec + 1e-3) return [];
-    return [{ index, delaySec: Math.max(0, b.startSec - fromSec), offsetSec: Math.max(0, fromSec - b.startSec) }];
+    const into = Math.max(0, fromSec - b.startSec);
+    return [
+      {
+        index,
+        delaySec: Math.max(0, b.startSec - fromSec),
+        offsetSec: (b.sourceOffsetSec ?? 0) + into,
+        durationSec: b.durationSec - into,
+        envelope: gainEnvelope(b, into),
+      },
+    ];
   });
 }
 
@@ -54,6 +83,66 @@ export function draggedEndSec(originSec: number, deltaSec: number): number {
 /** A seek or stall bigger than this reschedules the audio. */
 const RESYNC_SEC = 0.15;
 
+export interface AudioScheduler {
+  /** Starts the timeline's `fromSec` exactly `leadSec` from now. */
+  startAt(fromSec: number, leadSec: number): void;
+  /** Call every frame: follows play, pause and seeks of the timeline. */
+  follow(playing: boolean, clockSec: number): void;
+  silence(): void;
+}
+
+/** Places clips on an audio graph's own sample clock. The editor's playback
+ * and the exported video both play through this. */
+export function createScheduler(ctx: BaseAudioContext, output: AudioNode, blocks: () => readonly LoadedBlock[]): AudioScheduler {
+  let playing: { node: AudioBufferSourceNode; volume: GainNode }[] = [];
+  /** Context time at which timeline position `sec` plays. */
+  let anchor: { at: number; sec: number } | undefined;
+
+  function silence(): void {
+    for (const { node, volume } of playing) {
+      node.stop();
+      node.disconnect();
+      volume.disconnect();
+    }
+    playing = [];
+    anchor = undefined;
+  }
+
+  function startAt(fromSec: number, leadSec: number): void {
+    silence();
+    const at = ctx.currentTime + Math.max(0, leadSec);
+    anchor = { at, sec: fromSec };
+    const clips = blocks();
+    for (const piece of planAudio(clips, fromSec)) {
+      const node = ctx.createBufferSource();
+      node.buffer = clips[piece.index]!.buffer;
+      const volume = ctx.createGain();
+      const begins = at + piece.delaySec;
+      piece.envelope.forEach((p, i) => {
+        if (i === 0) volume.gain.setValueAtTime(p.value, begins);
+        else volume.gain.linearRampToValueAtTime(p.value, begins + p.atSec);
+      });
+      node.connect(volume);
+      volume.connect(output);
+      node.start(begins, piece.offsetSec, piece.durationSec);
+      playing.push({ node, volume });
+    }
+  }
+
+  return {
+    startAt,
+    silence,
+    follow(isPlaying, clockSec) {
+      if (!isPlaying) {
+        if (anchor) silence();
+        return;
+      }
+      const expected = anchor ? anchor.sec + Math.max(0, ctx.currentTime - anchor.at) : undefined;
+      if (expected === undefined || Math.abs(expected - clockSec) > RESYNC_SEC) startAt(clockSec, 0);
+    },
+  };
+}
+
 export interface ExportAudio {
   /** The audio track to give the recorder. Silent until something plays. */
   readonly track: MediaStreamTrack;
@@ -70,12 +159,22 @@ export async function createExportAudio(
   createContext: () => AudioContext = () => new AudioContext({ sampleRate: 48_000 }),
 ): Promise<ExportAudio> {
   const ctx = createContext();
-  let blocks: { startSec: number; durationSec: number; buffer: AudioBuffer }[];
+  let blocks: LoadedBlock[];
   try {
+    // Clips cut from one file decode it once.
+    const files = new Map<string, Promise<AudioBuffer>>();
+    const load = (url: string): Promise<AudioBuffer> => {
+      const known = files.get(url);
+      if (known) return known;
+      const next = fetch(url).then(async (r) => ctx.decodeAudioData(await r.arrayBuffer()));
+      files.set(url, next);
+      return next;
+    };
     blocks = await Promise.all(
-      sources.map(async (s) => {
-        const buffer = await ctx.decodeAudioData(await (await fetch(s.url)).arrayBuffer());
-        return { startSec: s.startSec, durationSec: buffer.duration, buffer };
+      sources.map(async ({ url, ...clip }) => {
+        const buffer = await load(url);
+        const left = Math.max(0, buffer.duration - (clip.sourceOffsetSec ?? 0));
+        return { ...clip, durationSec: Math.min(clip.durationSec ?? left, left), buffer };
       }),
     );
     await ctx.resume();
@@ -91,49 +190,20 @@ export async function createExportAudio(
   hush.offset.value = 0;
   hush.connect(destination);
   hush.start();
-  let playing: AudioBufferSourceNode[] = [];
-  /** Context time at which timeline position `sec` plays. */
-  let anchor: { at: number; sec: number } | undefined;
+  const scheduler = createScheduler(ctx, destination, () => blocks);
   let disposed = false;
-
-  function silence(): void {
-    for (const node of playing) {
-      node.stop();
-      node.disconnect();
-    }
-    playing = [];
-    anchor = undefined;
-  }
-
-  function startAt(fromSec: number, leadSec: number): void {
-    if (disposed) return;
-    silence();
-    const at = ctx.currentTime + Math.max(0, leadSec);
-    anchor = { at, sec: fromSec };
-    for (const piece of planAudio(blocks, fromSec)) {
-      const node = ctx.createBufferSource();
-      node.buffer = blocks[piece.index]!.buffer;
-      node.connect(destination);
-      node.start(at + piece.delaySec, piece.offsetSec);
-      playing.push(node);
-    }
-  }
 
   return {
     track,
-    startAt,
+    startAt(fromSec, leadSec) {
+      if (!disposed) scheduler.startAt(fromSec, leadSec);
+    },
     follow(isPlaying, clockSec) {
-      if (disposed) return;
-      if (!isPlaying) {
-        if (anchor) silence();
-        return;
-      }
-      const expected = anchor ? anchor.sec + Math.max(0, ctx.currentTime - anchor.at) : undefined;
-      if (expected === undefined || Math.abs(expected - clockSec) > RESYNC_SEC) startAt(clockSec, 0);
+      if (!disposed) scheduler.follow(isPlaying, clockSec);
     },
     dispose() {
       if (disposed) return;
-      silence();
+      scheduler.silence();
       disposed = true;
       hush.stop();
       hush.disconnect();

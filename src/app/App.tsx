@@ -699,7 +699,48 @@ export function App() {
     if (patch === null) setSelectedCueId(null);
   }
 
+  /** The audio clip picked on the Timeline, if any. */
+  const [selectedAudioClipId, setSelectedAudioClipId] = useState<string | null>(null);
+
+  function selectAudioClip(id: string): void {
+    updateSelection(null);
+    setSelectedAudioClipId(id);
+  }
+
+  /** A one-press audio edit is its own Undo step. */
+  function editAudio(change: () => void): void {
+    undoScheduler.flush();
+    change();
+    commitUndoRef.current();
+  }
+
+  function splitAudioClip(id: string): void {
+    if (!guideAudio.getClip(id)) return;
+    editAudio(() => {
+      if (guideAudio.splitClip(id, overlayClock.getElapsedSec()) === null) flashMessage('Put the playhead inside the selected audio clip to split it');
+    });
+  }
+
+  function deleteAudioClip(id: string): void {
+    editAudio(() => guideAudio.removeClip(id));
+    setSelectedAudioClipId((current) => (current === id ? null : current));
+  }
+
+  /** S splits and Delete / Backspace removes the selected audio clip. Kept in
+   * a ref so the window listener always sees today's selection. */
+  const audioKeyRef = useRef<(e: KeyboardEvent) => boolean>(() => false);
+  audioKeyRef.current = (e) => {
+    const id = selectedAudioClipId;
+    if (!id || !timelinePanelOpen || !guideAudio.getClip(id) || e.ctrlKey || e.metaKey || e.altKey) return false;
+    if (e.key === 'Delete' || e.key === 'Backspace') deleteAudioClip(id);
+    else if (e.key === 's' || e.key === 'S') {
+      if (!e.repeat) splitAudioClip(id);
+    } else return false;
+    return true;
+  };
+
   function updateSelection(next: Selection | null): void {
+    setSelectedAudioClipId(null);
     setSelectedCueId(null);
     setSelectedCameraSceneId(null);
     setSelection(next);
@@ -798,6 +839,7 @@ export function App() {
       for (const p of picked) {
         try {
           await guideAudio.addClip(p.name, p.bytes, p.path);
+          commitUndoRef.current();
         } catch {
           failed++;
         }
@@ -812,7 +854,10 @@ export function App() {
   async function handleRelinkGuideClip(id: string): Promise<void> {
     try {
       const [p] = await pickAudioFiles(false);
-      if (p) await guideAudio.relinkClip(id, p.name, p.bytes, p.path);
+      if (p) {
+        await guideAudio.relinkClip(id, p.name, p.bytes, p.path);
+        commitUndoRef.current();
+      }
     } catch {
       flashMessage('Could not read that audio file');
     }
@@ -1101,6 +1146,10 @@ export function App() {
         handleRedo();
         return;
       }
+      if (!isEditableTarget(e.target) && audioKeyRef.current(e)) {
+        e.preventDefault();
+        return;
+      }
       if ((e.key === 'Delete' || e.key === 'Backspace') && !isEditableTarget(e.target)) {
         e.preventDefault();
         handleDeleteSelection();
@@ -1176,7 +1225,7 @@ export function App() {
         fluxCanvasRef.current?.setSimState(activeData.simState);
         setCameraScenes(normalizeCameraScenes(activeData.cameraScenes));
         loadCues(activeData.cues);
-        void guideAudio.restore(activeData.guideClips, activeData.guideAudio);
+        loadGuideAudio(activeData);
         setSelectedCameraSceneId(null);
         stopSceneAnimation();
         overlayClock.reset();
@@ -1278,7 +1327,17 @@ export function App() {
           secondsPerDay: secondsPerDayRef.current,
           showGrid: showGridRef.current,
     };
-    return serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings);
+    return { ...serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings), audioClips: guideAudio.getEdit() };
+  }
+
+  /** Opens a project's audio. Its clips are there at once, so the first Undo
+   * step has them; files of older saves may only then reveal their length. */
+  function loadGuideAudio(data: SavedFile): void {
+    void guideAudio.restore(data).then(() => {
+      undoHistoryRef.current = undoHistoryRef.current.map((s) => ({ ...s, audioClips: guideAudio.resolveEdit(s.audioClips) }));
+      const current = undoHistoryRef.current[undoIndexRef.current];
+      if (current) undoLastSeenRef.current = contentFingerprint(current);
+    });
   }
 
   /** `settings` deliberately excluded (undo/redo scope note above) —
@@ -1313,6 +1372,7 @@ export function App() {
     undoRestoringRef.current = true;
     clearAllStores(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry);
     populateState(snap, graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry);
+    guideAudio.applyEdit(snap.audioClips);
     // The returned settings are deliberately NOT applied here — see
     // the undo/redo scope note above; today's live grid/tick/theme
     // values are left exactly as they were.
@@ -1446,7 +1506,7 @@ export function App() {
           showGrid: showGridRef.current,
     };
     const saved = serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings);
-    return { ...saved, cameraScenes: cameraScenesRef.current, cues: cuesRef.current, guideClips: guideAudio.getSaveInfo(), simState: fluxCanvasRef.current?.getSimState() ?? undefined };
+    return { ...saved, cameraScenes: cameraScenesRef.current, cues: cuesRef.current, ...guideAudio.getSaveInfo(), simState: fluxCanvasRef.current?.getSimState() ?? undefined };
   }
 
   /** One full write of the active project; autosave.ts decides when. */
@@ -1864,7 +1924,7 @@ export function App() {
       fluxCanvasRef.current?.setSimState(data.simState);
       setCameraScenes(normalizeCameraScenes(data.cameraScenes));
       loadCues(data.cues);
-      void guideAudio.restore(data.guideClips, data.guideAudio);
+      loadGuideAudio(data);
       setSelectedCameraSceneId(null);
       stopSceneAnimation();
       overlayClock.reset();
@@ -1876,6 +1936,7 @@ export function App() {
       ]);
     } else {
       fluxCanvasRef.current?.setSimState(undefined);
+      guideAudio.clear();
       nextIdRef.current = 1;
     }
     resetUndoHistory();
@@ -3232,6 +3293,7 @@ export function App() {
     stopSceneAnimation();
     setSelection(null);
     setSelectedCueId(null);
+    setSelectedAudioClipId(null);
     setSelectedCameraSceneId(id);
     jumpToSceneView(scene);
   }
@@ -4075,7 +4137,10 @@ export function App() {
           annotationLayer={annotationLayer}
           onSelectAnnotation={(id) => updateSelection({ type: 'annotation', id })}
           selectedAnnotationId={selection?.type === 'annotation' ? selection.id : null}
-          onClose={() => setTimelinePanelOpen(false)}
+          onClose={() => {
+            setSelectedAudioClipId(null);
+            setTimelinePanelOpen(false);
+          }}
           height={timelinePanelHeight}
           onResizeHeight={setTimelinePanelHeight}
           onTogglePlay={handleToggleTimelinePlayback}
@@ -4086,6 +4151,11 @@ export function App() {
           endLocked={isRecordingVideo}
           onImportGuideAudio={handleImportGuideAudio}
           onRelinkGuideClip={handleRelinkGuideClip}
+          selectedAudioClipId={selectedAudioClipId}
+          onSelectAudioClip={selectAudioClip}
+          onSplitAudioClip={splitAudioClip}
+          onDeleteAudioClip={deleteAudioClip}
+          onSetAudioFades={(id, fades) => editAudio(() => guideAudio.setFades(id, fades))}
           cues={cues}
           cueTargets={listCueTargets}
           selectedCueId={selectedCueId}

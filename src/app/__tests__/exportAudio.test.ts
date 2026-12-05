@@ -9,16 +9,27 @@ const blocks = [
 ];
 
 describe('planAudio', () => {
+  const when = (from: number, list: Parameters<typeof planAudio>[0] = blocks) =>
+    planAudio(list, from).map(({ index, delaySec, offsetSec, durationSec }) => ({ index, delaySec, offsetSec, durationSec }));
   it('schedules every block from the start of the timeline', () => {
-    expect(planAudio(blocks, 0)).toEqual([
-      { index: 0, delaySec: 0, offsetSec: 0 },
-      { index: 1, delaySec: 6, offsetSec: 0 },
+    expect(when(0)).toEqual([
+      { index: 0, delaySec: 0, offsetSec: 0, durationSec: 4 },
+      { index: 1, delaySec: 6, offsetSec: 0, durationSec: 2 },
     ]);
   });
   it('starts mid-file and drops finished blocks', () => {
-    expect(planAudio(blocks, 1)[0]).toEqual({ index: 0, delaySec: 0, offsetSec: 1 });
-    expect(planAudio(blocks, 7)).toEqual([{ index: 1, delaySec: 0, offsetSec: 1 }]);
-    expect(planAudio(blocks, 8)).toEqual([]);
+    expect(when(1)[0]).toEqual({ index: 0, delaySec: 0, offsetSec: 1, durationSec: 3 });
+    expect(when(7)).toEqual([{ index: 1, delaySec: 0, offsetSec: 1, durationSec: 1 }]);
+    expect(when(8)).toEqual([]);
+  });
+  it('plays only the part of the file each clip is a window onto', () => {
+    const cut = [
+      { startSec: 0, sourceOffsetSec: 0, durationSec: 4 },
+      { startSec: 5, sourceOffsetSec: 4, durationSec: 3 },
+    ];
+    expect(when(0, cut)[1]).toEqual({ index: 1, delaySec: 5, offsetSec: 4, durationSec: 3 });
+    expect(when(6, cut)).toEqual([{ index: 1, delaySec: 0, offsetSec: 5, durationSec: 2 }]);
+    for (const piece of planAudio(cut, 0)) expect([piece.envelope[0]!.value, piece.envelope.at(-1)!.value]).toEqual([0, 0]);
   });
 });
 
@@ -100,12 +111,26 @@ describe('delayed clock start', () => {
 
 function fakeContext() {
   const starts: { at: number; offset: number }[] = [];
+  const lengths: number[] = [];
+  const ramps: [number, number][] = [];
+  let decodes = 0;
   const state = { time: 10, stopped: 0, closed: false, trackStopped: false, hushing: false };
   const ctx = {
     get currentTime() {
       return state.time;
     },
-    decodeAudioData: async () => ({ duration: 4 }),
+    decodeAudioData: async () => {
+      decodes++;
+      return { duration: 4 };
+    },
+    createGain: () => ({
+      gain: {
+        setValueAtTime: (v: number, t: number) => ramps.push([t, v]),
+        linearRampToValueAtTime: (v: number, t: number) => ramps.push([t, v]),
+      },
+      connect: () => {},
+      disconnect: () => {},
+    }),
     resume: async () => {},
     close: async () => {
       state.closed = true;
@@ -125,11 +150,14 @@ function fakeContext() {
       buffer: null,
       connect: () => {},
       disconnect: () => {},
-      start: (at: number, offset: number) => starts.push({ at, offset }),
+      start: (at: number, offset: number, duration: number) => {
+        starts.push({ at, offset });
+        lengths.push(duration);
+      },
       stop: () => state.stopped++,
     }),
   };
-  return { ctx: ctx as unknown as AudioContext, starts, state };
+  return { ctx: ctx as unknown as AudioContext, starts, lengths, ramps, decodes: () => decodes, state };
 }
 
 describe('export audio', () => {
@@ -164,6 +192,23 @@ describe('export audio', () => {
     expect(state.hushing).toBe(true);
     audio.dispose();
     expect(state.hushing).toBe(false);
+  });
+  it('mixes split clips of one file, decoded once, with fades at the cut', async () => {
+    const fake = fakeContext();
+    const audio = await createExportAudio(
+      [
+        { url: 'blob:a', startSec: 0, sourceOffsetSec: 0, durationSec: 1 },
+        { url: 'blob:a', startSec: 2, sourceOffsetSec: 3, durationSec: 5 },
+      ],
+      () => fake.ctx,
+    );
+    audio.startAt(0, 0);
+    expect(fake.decodes()).toBe(1);
+    expect(fake.starts).toEqual([{ at: 10, offset: 0 }, { at: 12, offset: 3 }]);
+    // The second clip asks for more than the 4s file holds.
+    expect(fake.lengths).toEqual([1, 1]);
+    expect(fake.ramps[0]).toEqual([10, 0]);
+    expect(fake.ramps.at(-1)).toEqual([13, 0]);
   });
   it('releases the graph once', async () => {
     const { audio, state, starts } = await make();

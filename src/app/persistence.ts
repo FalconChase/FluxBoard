@@ -10,7 +10,7 @@ import { SketchLayer, type Sketch } from './sketchLayer';
 import { AnnotationLayer, type Annotation } from './annotationLayer';
 import type { CameraScene } from './cameraScenes';
 import type { TimelineCue } from './timelineCues';
-import type { GuideAudioSaved, GuideClipSaved } from './guideAudio';
+import type { AudioAssetSaved, AudioClip, GuideAudioSaved, GuideClipSaved } from './audioClips';
 import type { CustomIconDef } from '../skin/customIconLibrary';
 import type { CanvasBackground } from './theme';
 import type { EdgeId, NodeDef, EdgeDef, NodeId } from '../core/types';
@@ -155,14 +155,14 @@ export interface SavedFile {
   cameraScenes?: CameraScene[];
   /** Timeline cues (timelineCues.ts), kept like cameraScenes. */
   cues?: TimelineCue[];
-  /** Guide audio (2026-10-28, guideAudio.ts) — the reference audio
-   * blocks on the bottom Timeline's single audio line. Only each block's
-   * name, path, start and length are stored (never the audio itself), and
-   * export can mix it into the video. Optional, no version bump, same
-   * convention as cameraScenes. */
+  /** The Timeline's audio line (audioClips.ts): the imported files, by name
+   * and path, and the clips cut from them. Never the audio itself. Optional,
+   * no version bump, like the fields above. */
+  audioAssets?: AudioAssetSaved[];
+  audioClips?: AudioClip[];
+  /** Earlier versions' whole-file blocks; read and converted on load. */
   guideClips?: GuideClipSaved[];
-  /** The first version stored one file here; still read (as a block at
-   * 0:00) but no longer written. */
+  /** The first version stored one file here; also converted on load. */
   guideAudio?: GuideAudioSaved;
 }
 

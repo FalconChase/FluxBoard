@@ -36,8 +36,11 @@ describe('template data', () => {
     });
     const data = templateData(saved, new Set(['C:/a.mp3']));
     expect(data.simState).toBeUndefined();
-    expect(data.guideClips?.map((c) => c.name)).toEqual(['here']);
-    expect(templateData(saved, new Set()).guideClips).toBeUndefined();
+    expect(data.audioAssets?.map((a) => a.name)).toEqual(['here']);
+    expect(data.audioClips).toHaveLength(1);
+    expect(data.guideClips).toBeUndefined();
+    expect(templateData(data, new Set(['C:/a.mp3']))).toEqual(data);
+    expect(templateData(saved, new Set()).audioClips).toBeUndefined();
   });
   it('gives each new project its own copy at Day 1', () => {
     const saved = board({ annotations: [{ id: 'a', position: { x: 1, y: 2 }, kind: 'text' }], simState: {} as SavedFile['simState'] });

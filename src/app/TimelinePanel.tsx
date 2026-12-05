@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as R
 import type { OverlayClock } from './overlayClock';
 import { draggedEndSec, type RecordingEnd } from './exportAudio';
 import { GUIDE_PEAKS_PER_SEC, type GuideAudio, type GuideClip } from './guideAudio';
+import { canSplit, clipEndSec, type Snap } from './audioClips';
 import { timingMode, type AnnotationLayer } from './annotationLayer';
 import { CameraScene, cameraSceneTimings } from './cameraScenes';
 import { theme } from './theme';
@@ -16,8 +17,7 @@ import { cuesEndSec, type CueTarget, type TimelineCue } from './timelineCues';
  * Bottom-docked Timeline panel (Falcon, 2026-09-16, phase 1 of the
  * "timeframe panel on the bottom" proposal -- explicitly scoped down
  * from the full Scenes+Audio+Captions multi-track editor first
- * discussed: no audio track yet (doesn't exist anywhere in the app),
- * and the two tracks below don't share a runtime clock -- Camera
+ * discussed), and the Scenes and Text tracks don't share a runtime clock -- Camera
  * Scenes still plays via its own sequential timeout chain
  * (App.tsx's playSceneAtIndex), Annotations via overlayClock. This
  * panel's own playhead/scrubber drives ONLY overlayClock (replacing
@@ -95,6 +95,11 @@ export function TimelinePanel({
   endLocked,
   onImportGuideAudio,
   onRelinkGuideClip,
+  selectedAudioClipId,
+  onSelectAudioClip,
+  onSplitAudioClip,
+  onDeleteAudioClip,
+  onSetAudioFades,
   cues,
   cueTargets,
   selectedCueId,
@@ -123,8 +128,8 @@ export function TimelinePanel({
   onTogglePlay: () => void;
   /** Called once a seek (ruler click/drag release, or typing a time) is done, so playback in App can re-align the running scenes to the playhead. */
   onSeekEnd: () => void;
-  /** Guide audio (2026-10-28): one audio line holding any number of
-   * non-overlapping blocks; export can mix it into the video. */
+  /** The audio line: non-overlapping clips cut from imported files; export
+   * can mix them into the video. */
   guideAudio: GuideAudio;
   /** Where playback and Record from Start stop. Asked on every render, so
    * the marker follows clips as they are dragged. */
@@ -135,6 +140,11 @@ export function TimelinePanel({
   endLocked: boolean;
   onImportGuideAudio: () => void;
   onRelinkGuideClip: (id: string) => void;
+  selectedAudioClipId: string | null;
+  onSelectAudioClip: (id: string) => void;
+  onSplitAudioClip: (id: string) => void;
+  onDeleteAudioClip: (id: string) => void;
+  onSetAudioFades: (id: string, fades: { fadeInSec?: number; fadeOutSec?: number }) => void;
   /** Setting changes scheduled on the timeline, in time order. */
   cues: TimelineCue[];
   /** What cues can act on, asked on every render like the planned end. */
@@ -216,6 +226,15 @@ export function TimelinePanel({
 
   const guideClips = guideAudio.getClips();
   const guideDurationSec = guideAudio.getEndSec();
+  const selectedAudio = guideClips.find((c) => c.id === selectedAudioClipId);
+  /** What a dragged audio clip or edge is drawn to: 0:00, the other clips,
+   * captions and cues. */
+  const audioSnapPoints = (id: string): number[] => [
+    0,
+    ...guideClips.filter((c) => c.id !== id).flatMap((c) => [c.startTimeSec, clipEndSec(c)]),
+    ...textClips.flatMap((c) => (c.endSec === Infinity ? [c.startSec] : [c.startSec, c.endSec])),
+    ...cues.map((c) => c.atSec),
+  ];
   const end = getPlannedEnd();
   const cueLayout = layoutCues(cues, cueTargets(), PIXELS_PER_SECOND);
   const viewDurationSec = Math.max(MIN_VIEW_DURATION_SEC, cuesEndSec(cues) + 2, lastSceneEndSec + 5, lastClipSec + 5, guideDurationSec + 2, end.endSec + 5);
@@ -352,6 +371,9 @@ export function TimelinePanel({
         >
           ♪ Add audio
         </button>
+        {selectedAudio && (
+          <AudioClipTools clip={selectedAudio} overlayClock={overlayClock} onSplit={onSplitAudioClip} onDelete={onDeleteAudioClip} onSetFades={onSetAudioFades} />
+        )}
         <button
           type="button"
           onClick={onAddCue}
@@ -409,10 +431,19 @@ export function TimelinePanel({
               })}
             </div>
 
-            {/* Guide audio line: blocks never overlap */}
+            {/* Audio line: clips never overlap */}
             <div style={{ position: 'relative', height: TRACK_HEIGHT, borderBottom: `1px solid ${theme.borderSoft}` }}>
               {guideClips.map((clip) => (
-                <GuideBlock key={clip.id} clip={clip} guideAudio={guideAudio} onRelink={onRelinkGuideClip} />
+                <GuideBlock
+                  key={clip.id}
+                  clip={clip}
+                  selected={clip.id === selectedAudioClipId}
+                  guideAudio={guideAudio}
+                  snapPoints={audioSnapPoints}
+                  onSelect={onSelectAudioClip}
+                  onDelete={onDeleteAudioClip}
+                  onRelink={onRelinkGuideClip}
+                />
               ))}
               {guideClips.length === 0 && (
                 <div style={{ position: 'absolute', left: 8, top: 0, bottom: 0, display: 'flex', alignItems: 'center', fontSize: 10, color: theme.text3 }}>
@@ -576,55 +607,162 @@ function EndMarker({
   );
 }
 
-/** One audio block on the guide audio line. Drag it sideways to move it
- * (it stays between its neighbours, so blocks never overlap); ✕ removes
- * it. A block whose file can't be found shows "not found" with Relink.
- * Position is recomputed from the ORIGINAL start + total drag distance
- * every frame, same anti-drift convention as every other drag here. */
-function GuideBlock({ clip, guideAudio, onRelink }: { clip: GuideClip; guideAudio: GuideAudio; onRelink: (id: string) => void }) {
-  const missing = clip.status === 'missing';
-  const widthPx = Math.max(24, clip.durationSec * PIXELS_PER_SECOND);
+/** Split, fades and delete for the selected audio clip. */
+function AudioClipTools({
+  clip,
+  overlayClock,
+  onSplit,
+  onDelete,
+  onSetFades,
+}: {
+  clip: GuideClip;
+  overlayClock: OverlayClock;
+  onSplit: (id: string) => void;
+  onDelete: (id: string) => void;
+  onSetFades: (id: string, fades: { fadeInSec?: number; fadeOutSec?: number }) => void;
+}) {
+  const splittable = canSplit(clip, useClockSec(overlayClock));
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => onSplit(clip.id)}
+        disabled={!splittable}
+        title={splittable ? 'Split the selected audio clip at the playhead (S)' : 'Move the playhead inside the selected audio clip to split it (S)'}
+        style={{ ...guideButtonStyle, display: 'flex', alignItems: 'center', gap: 4, opacity: splittable ? 1 : 0.45, cursor: splittable ? 'pointer' : 'default' }}
+      >
+        <ScissorsIcon /> Split
+      </button>
+      <FadeField label="Fade in" value={clip.fadeInSec} onCommit={(fadeInSec) => onSetFades(clip.id, { fadeInSec })} />
+      <FadeField label="out" value={clip.fadeOutSec} onCommit={(fadeOutSec) => onSetFades(clip.id, { fadeOutSec })} />
+      <button type="button" onClick={() => onDelete(clip.id)} title="Delete the selected audio clip (Delete). The file is not touched." style={guideButtonStyle}>
+        Delete clip
+      </button>
+    </>
+  );
+}
 
-  function handlePointerDown(e: ReactPointerEvent<HTMLDivElement>): void {
+/** Seconds, applied on Enter or when the field is left. */
+function FadeField({ label, value, onCommit }: { label: string; value: number; onCommit: (sec: number) => void }) {
+  const shown = String(Math.round(value * 100) / 100);
+  return (
+    <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: theme.text2, whiteSpace: 'nowrap' }}>
+      {label}
+      <input
+        key={shown}
+        type="number"
+        min={0}
+        step={0.1}
+        defaultValue={shown}
+        aria-label={`${label === 'out' ? 'Fade out' : label} seconds`}
+        onBlur={(e) => {
+          const sec = Number(e.target.value);
+          if (e.target.value !== shown && Number.isFinite(sec)) onCommit(Math.max(0, sec));
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') e.currentTarget.blur();
+        }}
+        style={{ ...secondsInputStyle, width: 44 }}
+      />
+      s
+    </label>
+  );
+}
+
+function ScissorsIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="6" cy="6" r="3" />
+      <circle cx="6" cy="18" r="3" />
+      <path d="M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12" />
+    </svg>
+  );
+}
+
+/** One clip on the audio line. Click to select, drag to move, drag an edge
+ * to trim; it stays between its neighbours. Dragging snaps unless Alt is
+ * held. Every position is worked out from where the drag began. */
+function GuideBlock({
+  clip,
+  selected,
+  guideAudio,
+  snapPoints,
+  onSelect,
+  onDelete,
+  onRelink,
+}: {
+  clip: GuideClip;
+  selected: boolean;
+  guideAudio: GuideAudio;
+  snapPoints: (id: string) => number[];
+  onSelect: (id: string) => void;
+  onDelete: (id: string) => void;
+  onRelink: (id: string) => void;
+}) {
+  const missing = clip.status === 'missing';
+  const widthPx = Math.max(4, clip.durationSec * PIXELS_PER_SECOND);
+
+  function startDrag(e: ReactPointerEvent<HTMLDivElement>, mode: 'move' | 'start' | 'end'): void {
     e.stopPropagation();
+    e.preventDefault();
+    // So S and Delete reach the clip, not a field that still had focus.
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    onSelect(clip.id);
     const originClientX = e.clientX;
-    const originalStart = clip.startSec;
+    const originalSec = mode === 'end' ? clipEndSec(clip) : clip.startTimeSec;
+    const targets = snapPoints(clip.id);
+    let dragging = false;
     function onMove(ev: PointerEvent) {
-      guideAudio.moveClip(clip.id, originalStart + (ev.clientX - originClientX) / PIXELS_PER_SECOND);
+      const deltaPx = ev.clientX - originClientX;
+      if (!dragging && Math.abs(deltaPx) < CLIP_DRAG_PX) return;
+      dragging = true;
+      const desired = originalSec + deltaPx / PIXELS_PER_SECOND;
+      const snap: Snap | undefined = ev.altKey ? undefined : { targets, thresholdSec: CLIP_SNAP_SEC };
+      if (mode === 'move') guideAudio.moveClip(clip.id, desired, snap);
+      else guideAudio.trimClip(clip.id, mode, desired, snap);
     }
     function onUp() {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     }
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   }
+
+  const seconds = (s: number): number => Math.round(s * 100) / 100;
+  const edgeStyle: CSSProperties = { ...clipHandleStyle, width: Math.min(6, widthPx / 3), background: hexWithAlpha(theme.accent, selected ? 0.85 : 0.35), touchAction: 'none' };
 
   return (
     <div
-      onPointerDown={handlePointerDown}
-      title={`${clip.name} — starts at ${Math.round(clip.startSec * 10) / 10}s, ${Math.round(clip.durationSec * 10) / 10}s long. Drag to move.`}
+      data-audio-clip={clip.id}
+      onPointerDown={(e) => startDrag(e, 'move')}
+      title={`${clip.name} — ${seconds(clip.startTimeSec)}s to ${seconds(clipEndSec(clip))}s on the timeline, from ${seconds(clip.sourceOffsetSec)}s of the file. Drag to move, drag an edge to trim (Alt: no snapping).`}
       style={{
         position: 'absolute',
-        left: clip.startSec * PIXELS_PER_SECOND,
+        left: clip.startTimeSec * PIXELS_PER_SECOND,
         width: widthPx,
         top: 3,
         bottom: 3,
         borderRadius: 5,
         overflow: 'hidden',
-        background: hexWithAlpha(missing ? theme.danger : theme.accent, 0.12),
-        border: `1px ${missing ? 'dashed' : 'solid'} ${missing ? theme.danger : theme.accent}`,
+        background: hexWithAlpha(missing ? theme.danger : theme.accent, selected ? 0.28 : 0.12),
+        border: `${selected ? 2 : 1}px ${missing ? 'dashed' : 'solid'} ${missing ? theme.danger : selected ? theme.accentStrong : theme.accent}`,
         cursor: 'grab',
         boxSizing: 'border-box',
+        userSelect: 'none',
+        touchAction: 'none',
       }}
     >
       {!missing && <GuideWaveform clip={clip} widthPx={widthPx} />}
+      <FadeShade clip={clip} />
       <div
         style={{
           position: 'absolute',
-          left: 4,
+          left: 8,
           top: 1,
-          right: 22,
+          right: 28,
           fontSize: 9,
           fontWeight: 600,
           color: missing ? theme.danger : theme.text1,
@@ -634,51 +772,67 @@ function GuideBlock({ clip, guideAudio, onRelink }: { clip: GuideClip; guideAudi
           pointerEvents: 'none',
         }}
       >
-        {missing ? `⚠ ${clip.name} (not found)` : clip.name}
+        {missing ? `⚠ ${clip.name} (not found)` : clip.status === 'loading' ? `${clip.name} (loading…)` : clip.name}
       </div>
       {missing && (
         <button
           type="button"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={() => onRelink(clip.id)}
-          style={{ ...guideButtonStyle, position: 'absolute', left: 4, bottom: 2, height: 16, fontSize: 9, padding: '0 6px' }}
+          style={{ ...guideButtonStyle, position: 'absolute', left: 8, bottom: 2, height: 16, fontSize: 9, padding: '0 6px' }}
         >
           Relink
         </button>
       )}
-      <button
-        type="button"
-        onPointerDown={(e) => e.stopPropagation()}
-        onClick={() => guideAudio.removeClip(clip.id)}
-        title="Remove this audio block"
-        style={{
-          position: 'absolute',
-          right: 2,
-          top: 2,
-          width: 16,
-          height: 16,
-          padding: 0,
-          borderRadius: 4,
-          border: `1px solid ${theme.borderSoft}`,
-          background: theme.bgPanel,
-          color: theme.text2,
-          fontSize: 9,
-          cursor: 'pointer',
-          lineHeight: '14px',
-        }}
-      >
-        ✕
-      </button>
+      <div onPointerDown={(e) => startDrag(e, 'start')} title="Drag to trim the start" data-trim="start" style={{ ...edgeStyle, left: 0 }} />
+      <div onPointerDown={(e) => startDrag(e, 'end')} title="Drag to trim the end" data-trim="end" style={{ ...edgeStyle, right: 0 }} />
+      {widthPx >= 48 && (
+        <button
+          type="button"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={() => onDelete(clip.id)}
+          title="Delete this audio clip"
+          style={{
+            position: 'absolute',
+            right: 8,
+            top: 2,
+            width: 16,
+            height: 16,
+            padding: 0,
+            borderRadius: 4,
+            border: `1px solid ${theme.borderSoft}`,
+            background: theme.bgPanel,
+            color: theme.text2,
+            fontSize: 9,
+            cursor: 'pointer',
+            lineHeight: '14px',
+          }}
+        >
+          ✕
+        </button>
+      )}
     </div>
   );
 }
 
-/** Draws one block's waveform (one bucket = 1/GUIDE_PEAKS_PER_SEC seconds).
- * Redraws only when that block's audio or width changes, not on every
- * playback frame or when the block merely moves. */
+/** Darkens the quiet part of a clip's fades. */
+function FadeShade({ clip }: { clip: GuideClip }) {
+  if (clip.fadeInSec <= 0 && clip.fadeOutSec <= 0) return null;
+  const share = (sec: number): number => (sec / clip.durationSec) * 100;
+  return (
+    <svg viewBox="0 0 100 100" preserveAspectRatio="none" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}>
+      {clip.fadeInSec > 0 && <polygon points={`0,0 ${share(clip.fadeInSec)},0 0,100`} fill="rgba(0,0,0,0.45)" />}
+      {clip.fadeOutSec > 0 && <polygon points={`100,0 ${100 - share(clip.fadeOutSec)},0 100,100`} fill="rgba(0,0,0,0.45)" />}
+    </svg>
+  );
+}
+
+/** Draws the part of the file a clip plays (one bucket =
+ * 1/GUIDE_PEAKS_PER_SEC seconds). Redraws only when that part or the width
+ * changes, not on every playback frame or when the clip merely moves. */
 function GuideWaveform({ clip, widthPx }: { clip: GuideClip; widthPx: number }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const peaks = clip.peaks;
+  const { peaks, sourceOffsetSec } = clip;
   useEffect(() => {
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext('2d');
@@ -687,12 +841,12 @@ function GuideWaveform({ clip, widthPx }: { clip: GuideClip; widthPx: number }) 
     const height = canvas.height;
     ctx.fillStyle = theme.accent;
     for (let x = 0; x < canvas.width; x++) {
-      const peak = peaks[Math.floor((x / PIXELS_PER_SECOND) * GUIDE_PEAKS_PER_SEC)];
+      const peak = peaks[Math.floor((sourceOffsetSec + x / PIXELS_PER_SECOND) * GUIDE_PEAKS_PER_SEC)];
       if (peak === undefined) continue;
       const h = Math.max(1, peak * (height - 12));
       ctx.fillRect(x, (height - h) / 2 + 3, 1, h);
     }
-  }, [peaks, widthPx]);
+  }, [peaks, sourceOffsetSec, widthPx]);
   return (
     <canvas
       ref={canvasRef}

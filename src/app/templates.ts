@@ -4,6 +4,7 @@
  * details (description, thumbnail, format, view) alongside the project data.
  * Opening a template only ever reads it and works on a copy.
  */
+import { readAudioTrack } from './audioClips';
 import { deleteTemplateFile, fbdText, listTemplateFiles, parseFbdText, writeTemplateFile, type SavedFile } from './persistence';
 import { VIDEO_FORMATS, type VideoFormat } from './videoExport';
 
@@ -43,9 +44,12 @@ const copy = (saved: SavedFile): SavedFile => JSON.parse(JSON.stringify(saved)) 
  * audio that can really be loaded again (`readyPaths`: files that are there
  * now). */
 export function templateData(saved: SavedFile, readyPaths: ReadonlySet<string>): SavedFile {
-  const { simState: _sim, guideAudio: _legacy, guideClips, ...board } = copy(saved);
-  const kept = guideClips?.filter((c) => c.path !== undefined && readyPaths.has(c.path));
-  return kept && kept.length > 0 ? { ...board, guideClips: kept } : board;
+  const { simState: _sim, guideAudio: _first, guideClips: _blocks, audioAssets: _assets, audioClips: _clips, ...board } = copy(saved);
+  const track = readAudioTrack(copy(saved));
+  const audioAssets = track.audioAssets.filter((a) => a.path !== undefined && readyPaths.has(a.path));
+  const ids = new Set(audioAssets.map((a) => a.id));
+  const audioClips = track.audioClips.filter((c) => ids.has(c.assetId));
+  return audioClips.length > 0 ? { ...board, audioAssets, audioClips } : board;
 }
 
 /** A new project's data from a template: its own copy, starting at Day 1. */

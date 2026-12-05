@@ -1,59 +1,73 @@
 /**
- * Guide audio (Falcon, 2026-10-28: "makapagimport ng mp3 sa fluxboard for
- * the purpose of referencing lang ... hindi ito kasali sa exporting" --
- * since 2026-12 it can be baked into the export, see exportAudio.ts;
- * clarified: "isang audio lang ay isang linya so no overlapping pero
- * pwede dagdagan na parang audio block"): ONE reference audio LINE on the
- * bottom Timeline that holds any number of audio BLOCKS (clips) placed
- * one after another -- e.g. the three ElevenLabs parts of a voiceover.
- * Blocks never overlap. They play on the Timeline's clock (OverlayClock)
- * and each draws its waveform, so scene delays and captions can be
- * lined up against the voiceover by eye.
- *
- * No simulation meaning. Video export mixes these blocks in through its
- * own audio graph (exportAudio.ts), never through these players. Like OverlayClock/cameraScenes this is pure UI state outside the
- * Logic/Floor/Skin model (design doc §2). The project file stores only
- * each block's name, path, start time and length (GuideClipSaved), never
- * the audio itself, so a .fbd stays small; a moved/deleted file shows as
- * "not found" and can be relinked.
+ * Guide audio: the voiceover line on the bottom Timeline. Imported files are
+ * "assets"; what sits on the line are clips, windows into those files that can
+ * be split, trimmed, moved and faded (audioClips.ts) without ever writing to
+ * the file. Playback here and the exported video (exportAudio.ts) schedule the
+ * same clips the same way. No simulation meaning. The project file stores
+ * names, paths and clip numbers, never the audio, so a .fbd stays small; a
+ * moved or deleted file shows as "not found" and can be relinked.
  */
+import {
+  appendStartSec,
+  clampFades,
+  clipEndSec,
+  MIN_CLIP_SEC,
+  movedStart,
+  newAudioId,
+  newClip,
+  readAudioTrack,
+  resolveOverlaps,
+  splitClip,
+  trimmedClip,
+  type AudioAssetSaved,
+  type AudioClip,
+  type AudioTrackSaved,
+  type SavedAudioFields,
+  type Snap,
+} from './audioClips';
+import { createScheduler, type AudioScheduler, type ExportAudioSource, type LoadedBlock } from './exportAudio';
 
-/** First version of this feature stored a single file; still read so an
- * early save loads as one block starting at 0:00. */
-export interface GuideAudioSaved {
+export type GuideClipStatus = 'ready' | 'loading' | 'missing';
+
+/** A clip together with what is known about its file. */
+export interface GuideClip extends AudioClip {
   name: string;
-  path?: string;
+  path: string | undefined;
+  status: GuideClipStatus;
+  /** Waveform of the whole file. */
+  peaks: number[];
+  /** Length of the whole file. */
+  assetDurationSec: number;
 }
 
-export interface GuideClipSaved {
-  name: string;
-  /** Absolute path on this computer (desktop app only); undefined when the
-   * audio was picked in a plain browser tab. */
-  path?: string;
-  startSec: number;
-  /** Kept so a block that can't be found still holds its place/width. */
-  durationSec?: number;
-}
-
-export type GuideClipStatus = 'ready' | 'missing';
-
-export interface GuideClip {
+interface Asset {
   id: string;
   name: string;
   path: string | undefined;
-  startSec: number;
+  /** 0 while unknown. */
   durationSec: number;
   peaks: number[];
   status: GuideClipStatus;
-  audio: HTMLAudioElement | null;
+  buffer: AudioBuffer | null;
   objectUrl: string | null;
+}
+
+export interface DecodedAudio {
+  buffer: AudioBuffer;
+  objectUrl: string;
+  peaks: number[];
+}
+
+export interface GuideAudioDeps {
+  decode(name: string, bytes: Uint8Array): Promise<DecodedAudio>;
+  /** undefined where saved paths can't be opened (a plain browser tab). */
+  readFile: ((path: string) => Promise<Uint8Array>) | undefined;
+  createContext(): AudioContext;
 }
 
 /** Peaks per second of audio kept for each waveform. */
 export const GUIDE_PEAKS_PER_SEC = 50;
-/** A dragged block snaps to its neighbour's edge (or 0:00) within this. */
-const SNAP_SEC = 0.3;
-/** Width given to a missing block that never recorded a length. */
+/** Width given to a missing file that never recorded a length. */
 const MISSING_DEFAULT_SEC = 5;
 
 /** Max |sample| per bucket across every channel, normalized so the
@@ -79,49 +93,6 @@ export function computePeaks(channels: Float32Array[], sampleRate: number, bucke
   }
   const loudest = peaks.reduce((m, p) => Math.max(m, p), 0);
   return loudest > 0 ? peaks.map((p) => p / loudest) : peaks;
-}
-
-type Span = { startSec: number; durationSec: number };
-
-export function clipEndSec(c: Span): number {
-  return c.startSec + c.durationSec;
-}
-
-/** Where a newly added block goes: right after the last one (0:00 if the
- * line is empty). */
-export function appendStartSec(clips: Span[]): number {
-  return clips.reduce((end, c) => Math.max(end, clipEndSec(c)), 0);
-}
-
-/** Where a dragged block may sit: it stays between its current
- * neighbours (blocks never overlap and never jump past each other), and
- * snaps to a neighbour's edge or 0:00 when within SNAP_SEC. `others` are
- * the other blocks sorted by start. */
-export function clampClipStart(others: Span[], currentStart: number, desired: number, duration: number): number {
-  let prev: Span | undefined;
-  let next: Span | undefined;
-  for (const o of others) {
-    if (o.startSec <= currentStart) prev = o;
-    else if (!next) next = o;
-  }
-  const lower = prev ? clipEndSec(prev) : 0;
-  const upper = next ? Math.max(lower, next.startSec - duration) : Infinity;
-  let s = Math.max(lower, Math.min(desired, upper));
-  if (s - lower < SNAP_SEC) s = lower;
-  else if (Number.isFinite(upper) && upper - s < SNAP_SEC) s = upper;
-  return s;
-}
-
-/** Sorts by start and pushes any block that would overlap the one before
- * it to the right, in place. Used after a block's length changes (relink)
- * or when loading a project. */
-export function resolveOverlaps<T extends Span>(clips: T[]): void {
-  clips.sort((a, b) => a.startSec - b.startSec);
-  let cursor = 0;
-  for (const c of clips) {
-    if (c.startSec < cursor) c.startSec = cursor;
-    cursor = clipEndSec(c);
-  }
 }
 
 function mimeFor(name: string): string {
@@ -195,209 +166,304 @@ export async function pickAudioFiles(multiple: boolean): Promise<PickedAudio[]> 
   });
 }
 
-async function decodeBytes(
-  name: string,
-  bytes: Uint8Array,
-): Promise<{ audio: HTMLAudioElement; objectUrl: string; durationSec: number; peaks: number[] }> {
+async function decodeBytes(name: string, bytes: Uint8Array): Promise<DecodedAudio> {
   const AudioCtx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!AudioCtx) throw new Error('Audio is not supported here');
   const ctx = new AudioCtx();
-  let decoded: AudioBuffer;
+  let buffer: AudioBuffer;
   try {
-    decoded = await ctx.decodeAudioData(bytes.slice().buffer as ArrayBuffer);
+    buffer = await ctx.decodeAudioData(bytes.slice().buffer as ArrayBuffer);
   } finally {
     void ctx.close();
   }
   const channels: Float32Array[] = [];
-  for (let c = 0; c < decoded.numberOfChannels; c++) channels.push(decoded.getChannelData(c));
+  for (let c = 0; c < buffer.numberOfChannels; c++) channels.push(buffer.getChannelData(c));
   const objectUrl = URL.createObjectURL(new Blob([bytes.slice().buffer as ArrayBuffer], { type: mimeFor(name) }));
-  const audio = new Audio(objectUrl);
-  audio.preload = 'auto';
-  return { audio, objectUrl, durationSec: decoded.duration, peaks: computePeaks(channels, decoded.sampleRate) };
+  return { buffer, objectUrl, peaks: computePeaks(channels, buffer.sampleRate) };
 }
 
-export class GuideAudio {
-  private clips: GuideClip[] = [];
-  private version = 0;
-  private seq = 0;
+const defaultDeps: GuideAudioDeps = {
+  decode: decodeBytes,
+  get readFile() {
+    if (!inTauri()) return undefined;
+    return async (path: string) => (await import('@tauri-apps/plugin-fs')).readFile(path);
+  },
+  createContext: () => new AudioContext(),
+};
 
-  getClips(): readonly GuideClip[] {
-    return this.clips;
+export class GuideAudio {
+  /** Every file of the open project, kept while it is open so Undo can bring
+   * a deleted clip back. */
+  private assets = new Map<string, Asset>();
+  /** Sorted by start, never overlapping. */
+  private clips: AudioClip[] = [];
+  private version = 0;
+  /** Bumped when the project's audio is replaced, to drop late loads. */
+  private generation = 0;
+  /** Clips from old saves that cover a whole file of unknown length. */
+  private wholeFile = new Set<string>();
+  private resolved = new Map<string, number>();
+  private context: AudioContext | undefined;
+  private player: AudioScheduler | undefined;
+  private playedVersion = -1;
+
+  constructor(private deps: GuideAudioDeps = defaultDeps) {}
+
+  getClips(): GuideClip[] {
+    return this.clips.map((c) => this.describe(c));
   }
-  /** Bumped on every change (add/move/remove/relink). */
+  getClip(id: string): GuideClip | undefined {
+    const clip = this.clips.find((c) => c.id === id);
+    return clip && this.describe(clip);
+  }
+  /** Bumped on every change. */
   getVersion(): number {
     return this.version;
   }
-  /** Time the last block ends (0 when empty). */
+  /** Time the last clip ends (0 when empty). */
   getEndSec(): number {
-    return this.clips.reduce((end, c) => Math.max(end, clipEndSec(c)), 0);
+    return appendStartSec(this.clips);
   }
 
-  /** The blocks that can go into an exported video, and how many can't
-   * because their file wasn't found. */
-  getExportSources(): { sources: { url: string; startSec: number }[]; endSec: number; missing: number } {
-    const ready = this.clips.filter((c) => c.status === 'ready' && c.objectUrl !== null);
-    return {
-      sources: ready.map((c) => ({ url: c.objectUrl!, startSec: c.startSec })),
-      endSec: ready.reduce((end, c) => Math.max(end, clipEndSec(c)), 0),
-      missing: this.clips.length - ready.length,
-    };
+  /** The clips that can go into an exported video, and how many can't
+   * because their file isn't loaded. */
+  getExportSources(): { sources: ExportAudioSource[]; endSec: number; missing: number } {
+    const sources: ExportAudioSource[] = [];
+    let endSec = 0;
+    for (const c of this.clips) {
+      const url = this.assets.get(c.assetId)?.objectUrl;
+      if (!url) continue;
+      sources.push({ url, startSec: c.startTimeSec, sourceOffsetSec: c.sourceOffsetSec, durationSec: c.durationSec, fadeInSec: c.fadeInSec, fadeOutSec: c.fadeOutSec, gain: c.gain });
+      endSec = Math.max(endSec, clipEndSec(c));
+    }
+    return { sources, endSec, missing: this.clips.length - sources.length };
   }
 
-  /** What goes into the project file; undefined when there are no blocks. */
-  getSaveInfo(): GuideClipSaved[] | undefined {
+  /** What goes into the project file; undefined when there are no clips. */
+  getSaveInfo(): AudioTrackSaved | undefined {
     if (this.clips.length === 0) return undefined;
-    return this.clips.map((c) => {
-      const saved: GuideClipSaved = { name: c.name, startSec: c.startSec, durationSec: c.durationSec };
-      if (c.path !== undefined) saved.path = c.path;
-      return saved;
+    const used = new Set(this.clips.map((c) => c.assetId));
+    const audioAssets: AudioAssetSaved[] = [];
+    for (const a of this.assets.values()) {
+      if (!used.has(a.id)) continue;
+      const saved: AudioAssetSaved = { id: a.id, name: a.name };
+      if (a.path !== undefined) saved.path = a.path;
+      if (a.durationSec > 0) saved.durationSec = a.durationSec;
+      audioAssets.push(saved);
+    }
+    return { audioAssets, audioClips: this.clips.map((c) => ({ ...c })) };
+  }
+
+  /** The clips alone, as one Undo step remembers them. */
+  getEdit(): AudioClip[] | undefined {
+    return this.clips.length > 0 ? this.clips.map((c) => ({ ...c })) : undefined;
+  }
+
+  /** Puts the clips back as an Undo step remembered them. */
+  applyEdit(edit: readonly AudioClip[] | undefined): void {
+    const next = (edit ?? []).filter((c) => this.assets.has(c.assetId)).map((c) => ({ ...c }));
+    if (JSON.stringify(next) === JSON.stringify(this.clips)) return;
+    this.clips = next;
+    this.changed();
+  }
+
+  /** An Undo step taken before an old save's file lengths were known, with
+   * those lengths filled in. */
+  resolveEdit(edit: AudioClip[] | undefined): AudioClip[] | undefined {
+    return edit?.map((c) => {
+      const durationSec = this.resolved.get(c.id);
+      return durationSec === undefined ? c : { ...c, durationSec };
     });
   }
 
-  /** Decodes the file and appends it as a new block right after the last
+  /** Decodes the file and appends it as a new clip right after the last
    * one. Throws if the file can't be decoded (caller shows a message). */
   async addClip(name: string, bytes: Uint8Array, path?: string): Promise<void> {
-    const d = await decodeBytes(name, bytes);
-    this.clips.push({
-      id: `guide-clip-${++this.seq}`,
-      name,
-      path,
-      startSec: appendStartSec(this.clips),
-      durationSec: d.durationSec,
-      peaks: d.peaks,
-      status: 'ready',
-      audio: d.audio,
-      objectUrl: d.objectUrl,
-    });
-    this.version++;
+    const generation = this.generation;
+    const d = await this.deps.decode(name, bytes);
+    if (generation !== this.generation) {
+      URL.revokeObjectURL(d.objectUrl);
+      return;
+    }
+    const asset: Asset = { id: newAudioId('aa'), name, path, durationSec: d.buffer.duration, peaks: d.peaks, status: 'ready', buffer: d.buffer, objectUrl: d.objectUrl };
+    this.assets.set(asset.id, asset);
+    this.clips.push(newClip(newAudioId('ac'), asset.id, appendStartSec(this.clips), asset.durationSec));
+    this.changed();
   }
 
-  /** Points a block (typically a "not found" one) at a new file, keeping
-   * its start time; later blocks are pushed right if it now overlaps. */
+  /** Points a clip's file (typically a "not found" one) at a new one. Every
+   * clip cut from it follows; whole-file clips take the new length. */
   async relinkClip(id: string, name: string, bytes: Uint8Array, path?: string): Promise<void> {
-    const clip = this.clips.find((c) => c.id === id);
-    if (!clip) return;
-    const d = await decodeBytes(name, bytes);
-    this.disposeClip(clip);
-    clip.name = name;
-    clip.path = path;
-    clip.durationSec = d.durationSec;
-    clip.peaks = d.peaks;
-    clip.status = 'ready';
-    clip.audio = d.audio;
-    clip.objectUrl = d.objectUrl;
+    const asset = this.assets.get(this.clips.find((c) => c.id === id)?.assetId ?? '');
+    if (!asset) return;
+    const generation = this.generation;
+    const d = await this.deps.decode(name, bytes);
+    if (generation !== this.generation) {
+      URL.revokeObjectURL(d.objectUrl);
+      return;
+    }
+    const oldSec = asset.durationSec;
+    const newSec = d.buffer.duration;
+    if (asset.objectUrl) URL.revokeObjectURL(asset.objectUrl);
+    Object.assign(asset, { name, path, durationSec: newSec, peaks: d.peaks, status: 'ready', buffer: d.buffer, objectUrl: d.objectUrl });
+    this.clips = this.clips.map((c) => {
+      if (c.assetId !== asset.id) return c;
+      const whole = this.wholeFile.delete(c.id) || (c.sourceOffsetSec === 0 && Math.abs(c.durationSec - oldSec) < 0.01);
+      if (whole) return clampFades({ ...c, durationSec: newSec });
+      const sourceOffsetSec = Math.max(0, Math.min(c.sourceOffsetSec, newSec - MIN_CLIP_SEC));
+      return clampFades({ ...c, sourceOffsetSec, durationSec: Math.min(c.durationSec, newSec - sourceOffsetSec) });
+    });
     resolveOverlaps(this.clips);
-    this.version++;
+    this.changed();
   }
 
-  moveClip(id: string, desiredStartSec: number): void {
+  /** Drags a clip; it stays between its neighbours. */
+  moveClip(id: string, desiredStartSec: number, snap?: Snap): void {
     const clip = this.clips.find((c) => c.id === id);
     if (!clip) return;
-    const others = this.clips.filter((c) => c !== clip);
-    const next = clampClipStart(others, clip.startSec, Math.max(0, desiredStartSec), clip.durationSec);
-    if (next === clip.startSec) return;
-    clip.startSec = next;
-    this.version++;
+    const startTimeSec = movedStart(this.clips, id, desiredStartSec, snap);
+    if (startTimeSec !== clip.startTimeSec) this.replace({ ...clip, startTimeSec });
+  }
+
+  /** Drags a clip's left or right edge to `desiredSec`. */
+  trimClip(id: string, edge: 'start' | 'end', desiredSec: number, snap?: Snap): void {
+    const clip = this.clips.find((c) => c.id === id);
+    if (!clip) return;
+    const next = trimmedClip(this.clips, id, edge, desiredSec, this.assets.get(clip.assetId)?.durationSec ?? 0, snap);
+    if (!next || (next.startTimeSec === clip.startTimeSec && next.durationSec === clip.durationSec)) return;
+    this.wholeFile.delete(id);
+    this.replace(next);
+  }
+
+  /** Cuts a clip in two; returns the right half's id, or null if `atSec`
+   * isn't inside it. */
+  splitClip(id: string, atSec: number): string | null {
+    const i = this.clips.findIndex((c) => c.id === id);
+    if (i < 0) return null;
+    const halves = splitClip(this.clips[i]!, atSec, newAudioId('ac'));
+    if (!halves) return null;
+    this.wholeFile.delete(id);
+    this.clips.splice(i, 1, ...halves);
+    this.changed();
+    return halves[1].id;
+  }
+
+  setFades(id: string, fades: { fadeInSec?: number; fadeOutSec?: number }): void {
+    const clip = this.clips.find((c) => c.id === id);
+    if (!clip) return;
+    const next = clampFades({ ...clip, ...fades });
+    if (next.fadeInSec !== clip.fadeInSec || next.fadeOutSec !== clip.fadeOutSec) this.replace(next);
   }
 
   removeClip(id: string): void {
     const i = this.clips.findIndex((c) => c.id === id);
     if (i < 0) return;
-    this.disposeClip(this.clips[i]!);
     this.clips.splice(i, 1);
-    this.version++;
+    this.changed();
   }
 
-  /** Re-opens the blocks a saved project points at. A missing/unreadable
-   * file stays as a "not found" block (so it can be relinked and isn't
-   * lost on the next autosave). `legacy` is the first version's single
-   * file, shown as one block at 0:00. */
-  async restore(saved: GuideClipSaved[] | undefined, legacy?: GuideAudioSaved): Promise<void> {
+  /** Opens a saved project's audio, from any version. The clips are in place
+   * at once; the promise resolves when the files are loaded or known missing.
+   * A missing file stays as "not found" so it can be relinked. */
+  async restore(saved: SavedAudioFields): Promise<void> {
     this.clear();
-    const list: GuideClipSaved[] = saved && saved.length > 0 ? saved : legacy && legacy.name ? [{ ...legacy, startSec: 0 }] : [];
-    for (const s of list) {
-      let loaded = false;
-      if (s.path && inTauri()) {
-        try {
-          const fs = await import('@tauri-apps/plugin-fs');
-          const d = await decodeBytes(s.name, await fs.readFile(s.path));
-          this.clips.push({
-            id: `guide-clip-${++this.seq}`,
-            name: s.name,
-            path: s.path,
-            startSec: Math.max(0, s.startSec),
-            durationSec: d.durationSec,
-            peaks: d.peaks,
-            status: 'ready',
-            audio: d.audio,
-            objectUrl: d.objectUrl,
-          });
-          loaded = true;
-        } catch {
-          // fall through to a "not found" block
-        }
-      }
-      if (!loaded) {
-        this.clips.push({
-          id: `guide-clip-${++this.seq}`,
-          name: s.name,
-          path: s.path,
-          startSec: Math.max(0, s.startSec),
-          durationSec: s.durationSec && s.durationSec > 0 ? s.durationSec : MISSING_DEFAULT_SEC,
-          peaks: [],
-          status: 'missing',
-          audio: null,
-          objectUrl: null,
-        });
-      }
+    const generation = this.generation;
+    const track = readAudioTrack(saved);
+    const readFile = this.deps.readFile;
+    for (const a of track.audioAssets) {
+      const status: GuideClipStatus = a.path !== undefined && readFile ? 'loading' : 'missing';
+      this.assets.set(a.id, { id: a.id, name: a.name, path: a.path, durationSec: a.durationSec ?? 0, peaks: [], status, buffer: null, objectUrl: null });
     }
+    this.clips = track.audioClips.map((c) => {
+      if (c.durationSec > 0) return c;
+      const known = this.assets.get(c.assetId)?.durationSec ?? 0;
+      if (known > c.sourceOffsetSec) return { ...c, durationSec: known - c.sourceOffsetSec };
+      this.wholeFile.add(c.id);
+      return { ...c, durationSec: MISSING_DEFAULT_SEC };
+    });
     resolveOverlaps(this.clips);
-    this.version++;
+    this.changed();
+    for (const asset of [...this.assets.values()]) {
+      if (asset.status !== 'loading') continue;
+      try {
+        const d = await this.deps.decode(asset.name, await readFile!(asset.path!));
+        if (generation !== this.generation) {
+          URL.revokeObjectURL(d.objectUrl);
+          return;
+        }
+        Object.assign(asset, { durationSec: d.buffer.duration, peaks: d.peaks, status: 'ready', buffer: d.buffer, objectUrl: d.objectUrl });
+        for (const c of this.clips) {
+          if (c.assetId !== asset.id || !this.wholeFile.delete(c.id)) continue;
+          c.durationSec = Math.max(MIN_CLIP_SEC, asset.durationSec - c.sourceOffsetSec);
+          this.resolved.set(c.id, c.durationSec);
+        }
+        resolveOverlaps(this.clips);
+      } catch {
+        if (generation !== this.generation) return;
+        asset.status = 'missing';
+      }
+      this.changed();
+    }
   }
 
   clear(): void {
-    for (const c of this.clips) this.disposeClip(c);
+    this.pausePlayback();
+    for (const a of this.assets.values()) if (a.objectUrl) URL.revokeObjectURL(a.objectUrl);
+    this.assets.clear();
     this.clips = [];
-    this.version++;
+    this.wholeFile.clear();
+    this.resolved.clear();
+    this.generation++;
+    this.changed();
   }
 
-  /** Keeps playback in step with the timeline clock; called every frame
-   * by the Timeline panel. The block under the playhead plays from the
-   * matching spot, every other block is paused, and a block is re-synced
-   * if it drifts (scrubbing, a slow frame). */
+  /** Keeps what you hear in step with the Timeline clock; called every frame.
+   * Clips are rescheduled after an edit, a seek or a stall. */
   sync(clockPlaying: boolean, clockSec: number): void {
-    for (const c of this.clips) {
-      const audio = c.audio;
-      if (!audio || c.status !== 'ready') continue;
-      const active = clockPlaying && clockSec >= c.startSec && clockSec < clipEndSec(c);
-      if (!active) {
-        if (!audio.paused) audio.pause();
-        continue;
-      }
-      const local = clockSec - c.startSec;
-      if (audio.paused) {
-        audio.currentTime = local;
-        void audio.play().catch(() => undefined);
-      } else if (Math.abs(audio.currentTime - local) > 0.2) {
-        audio.currentTime = local;
-      }
+    if (!clockPlaying) {
+      this.player?.follow(false, clockSec);
+      return;
     }
+    if (!this.player) {
+      if (!this.clips.some((c) => this.assets.get(c.assetId)?.buffer)) return;
+      const context = this.deps.createContext();
+      this.context = context;
+      this.player = createScheduler(context, context.destination, () => this.loadedBlocks());
+    }
+    if (this.context!.state === 'suspended') {
+      void this.context!.resume();
+      return;
+    }
+    if (this.playedVersion !== this.version) {
+      this.player.silence();
+      this.playedVersion = this.version;
+    }
+    this.player.follow(true, clockSec);
   }
 
-  /** Silences everything without forgetting the blocks (timeline closed). */
+  /** Silences everything without forgetting the clips (timeline closed). */
   pausePlayback(): void {
-    for (const c of this.clips) if (c.audio && !c.audio.paused) c.audio.pause();
+    this.player?.silence();
   }
 
-  private disposeClip(c: GuideClip): void {
-    if (c.audio) {
-      c.audio.pause();
-      c.audio.removeAttribute('src');
-      c.audio = null;
-    }
-    if (c.objectUrl) {
-      URL.revokeObjectURL(c.objectUrl);
-      c.objectUrl = null;
-    }
+  private loadedBlocks(): LoadedBlock[] {
+    return this.clips.flatMap((c) => {
+      const buffer = this.assets.get(c.assetId)?.buffer;
+      return buffer ? [{ buffer, startSec: c.startTimeSec, sourceOffsetSec: c.sourceOffsetSec, durationSec: c.durationSec, fadeInSec: c.fadeInSec, fadeOutSec: c.fadeOutSec, gain: c.gain }] : [];
+    });
+  }
+
+  private describe(c: AudioClip): GuideClip {
+    const a = this.assets.get(c.assetId);
+    return { ...c, name: a?.name ?? 'audio', path: a?.path, status: a?.status ?? 'missing', peaks: a?.peaks ?? [], assetDurationSec: a?.durationSec ?? 0 };
+  }
+
+  private replace(next: AudioClip): void {
+    this.clips = this.clips.map((c) => (c.id === next.id ? next : c));
+    this.changed();
+  }
+
+  private changed(): void {
+    this.version++;
   }
 }
