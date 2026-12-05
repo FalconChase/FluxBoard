@@ -746,10 +746,12 @@ export function Ribbon({
               title="Custom (shared)"
               info="Import your own SVG or image (e.g. from Iconbuddy) — available in every project from then on, not just this one. Drag onto the canvas the same way as a built-in icon."
             >
-              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'flex-start', maxWidth: 320 }}>
-                {customIconLibrary.getAll().map((icon) => (
-                  <CustomIconSwatchButton key={icon.id} icon={icon} onDelete={() => onDeleteCustomIcon(icon.id)} />
-                ))}
+              <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                <div style={customIconListStyle}>
+                  {customIconLibrary.getAll().map((icon) => (
+                    <CustomIconSwatchButton key={icon.id} icon={icon} onDelete={() => onDeleteCustomIcon(icon.id)} />
+                  ))}
+                </div>
                 <ImportCustomIconButton onImport={onImportCustomIcon} />
               </div>
             </RibbonGroup>
@@ -1458,6 +1460,22 @@ export function ModifyOverflowPanel({
     </div>
   );
 }
+
+/** The custom library only grows, so it scrolls inside one row of tiles,
+ * the same height as every other group: it must never make the ribbon
+ * taller and squeeze the canvas. The top padding keeps a tile's "×"
+ * (offset -6px) from being clipped; the negative margin cancels its height. */
+const customIconListStyle: CSSProperties = {
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignContent: 'flex-start',
+  gap: 4,
+  maxWidth: 340,
+  maxHeight: 52,
+  overflowY: 'auto',
+  padding: '6px 6px 0 0',
+  marginTop: -6,
+};
 
 function RibbonGroup({ title, info, children }: { title: string; info?: string; children: ReactNode }) {
   return (
