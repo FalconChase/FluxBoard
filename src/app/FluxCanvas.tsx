@@ -69,6 +69,8 @@ import { SceneDirector, easeInOutCubic, unionBox, type DirectorWorld, type Spotl
 import { drawSpotlight } from '../skin/spotlight';
 import { TEXT_ANIM_VISIBLE } from './textAnimation';
 import { annotationDisplay, coveredCaption, type AnnotationDisplay } from './textTiming';
+import { calloutFrame, calloutPath, inDrawOrder, mediaFrame, onCalloutRing } from './overlayEffects';
+import { mediaStore } from './mediaStore';
 import type { SceneSpan } from './textTimeline';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_DEFAULT_FONT_FAMILY } from '../skin/annotationIcons';
@@ -246,6 +248,7 @@ interface FluxCanvasProps {
       | { kind: 'icon'; icon: AnnotationIconKind }
       | { kind: 'text' }
       | { kind: 'calendar' }
+      | { kind: 'callout' }
       | { kind: 'custom'; customIconId: string },
     worldPoint: Point,
   ) => void;
@@ -1151,14 +1154,18 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     /** Screen overlays are drawn over everything, so they are tested
      * before nodes and paths. */
     function hitTestScreenAnnotation(local: Point): string | undefined {
-      const all = annotationLayer.getAll();
+      const all = inDrawOrder(annotationLayer.getAll());
       const frame = currentFrame();
       for (let i = all.length - 1; i >= 0; i--) {
         const a = all[i]!;
         if (a.anchorMode !== 'screen' || a.backdrop || !displayOf(a)) continue;
         const at = screenPoint(frame, a.position);
         const scale = screenScale(frame);
-        if (a.kind === 'text') {
+        if (a.kind === 'callout' && a.callout) {
+          if (onCalloutRing({ x: (local.x - at.x) / scale, y: (local.y - at.y) / scale }, a.callout, ANNOTATION_HIT_RADIUS_PX / 2 / scale)) return a.id;
+        } else if (a.kind === 'media' && a.media) {
+          if (Math.abs(at.x - local.x) <= (a.media.width * scale) / 2 && Math.abs(at.y - local.y) <= ((a.media.width / a.media.aspect) * scale) / 2) return a.id;
+        } else if (a.kind === 'text') {
           const { box } = captionLayout(a);
           if (local.x >= box.x - 6 && local.x <= box.x + box.w + 6 && local.y >= box.y - 4 && local.y <= box.y + box.h + 4) return a.id;
         } else if (a.kind === 'calendar') {
@@ -1174,7 +1181,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
 
     /** Board annotations only; screen ones: hitTestScreenAnnotation. */
     function hitTestAnnotation(worldPoint: Point): string | undefined {
-      const all = annotationLayer.getAll();
+      const all = inDrawOrder(annotationLayer.getAll());
       for (let i = all.length - 1; i >= 0; i--) {
         const a = all[i]!;
         if (a.anchorMode === 'screen' || a.backdrop || !displayOf(a)) continue;
@@ -1210,6 +1217,14 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           const dx = (a.position.x - worldPoint.x) * camera.zoom;
           const dy = (a.position.y - worldPoint.y) * camera.zoom;
           if (Math.abs(dx) <= halfW && Math.abs(dy) <= halfH) return a.id;
+          continue;
+        }
+        if (a.kind === 'callout' && a.callout) {
+          if (onCalloutRing({ x: worldPoint.x - a.position.x, y: worldPoint.y - a.position.y }, a.callout, ANNOTATION_HIT_RADIUS_PX / 2 / camera.zoom)) return a.id;
+          continue;
+        }
+        if (a.kind === 'media' && a.media) {
+          if (Math.abs(a.position.x - worldPoint.x) <= a.media.width / 2 && Math.abs(a.position.y - worldPoint.y) <= a.media.width / a.media.aspect / 2) return a.id;
           continue;
         }
         if (a.kind === 'calendar') {
@@ -2210,7 +2225,11 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // laid out inside the export frame and untouched by the camera.
       const exportRect = exportFrame(viewport.width, viewport.height, frameRatioRef.current);
       const all = annotationLayer.getAll();
-      const ordered = [...all.filter((a) => !a.backdrop && a.anchorMode !== 'screen'), ...all.filter((a) => !a.backdrop && a.anchorMode === 'screen')];
+      const onBoard = inDrawOrder(all.filter((a) => !a.backdrop && a.anchorMode !== 'screen'));
+      const ordered = [...onBoard, ...inDrawOrder(all.filter((a) => !a.backdrop && a.anchorMode === 'screen'))];
+      // Pictures start loading as soon as they are on the board, not when
+      // their moment arrives.
+      for (const a of all) if (a.media) mediaStore.status(a.media);
       // The selected backdrop's outline sits above the board so it can be seen.
       const picked = sel?.type === 'annotation' ? annotationLayer.get(sel.id) : undefined;
       if (picked?.backdrop && displayOf(picked)) {
@@ -2232,9 +2251,11 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           for (const corner of CORNERS) drawCardHandle(ctx!, camera.worldToScreen(cornerPoint(box, corner), viewport), BACKDROP_HANDLE_SCALE);
         }
       }
-      // The spotlight dims the board but never the captions on screen.
-      const boardCount = ordered.filter((a) => a.anchorMode !== 'screen').length;
-      for (const annotation of [...ordered.slice(0, boardCount), null, ...ordered.slice(boardCount)]) {
+      // The spotlight dims the board but never the captions on screen, nor
+      // the callout rings, which are there to draw the eye.
+      const underSpotlight = onBoard.filter((a) => a.kind !== 'callout');
+      const rings = onBoard.filter((a) => a.kind === 'callout');
+      for (const annotation of [...underSpotlight, null, ...rings, ...ordered.slice(onBoard.length)]) {
         if (!annotation) {
           drawSceneSpotlight();
           continue;
@@ -2259,6 +2280,73 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         }
         ctx!.save();
         if (display.dimmed) ctx!.globalAlpha = ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA;
+
+        if (annotation.kind === 'callout' && annotation.callout) {
+          const ring = annotation.callout;
+          const live = overlayClock.isPlaying() || previewRef.current || captureRef.current !== null;
+          const state = calloutFrame(annotation, ring, overlayClock.getElapsedSec(), live);
+          const points = calloutPath(ring, annotation.id, state.progress);
+          if (points.length > 1 && state.alpha > 0) {
+            ctx!.save();
+            ctx!.globalAlpha *= state.alpha;
+            ctx!.strokeStyle = ring.strokeColor;
+            ctx!.lineWidth = Math.max(1, ring.strokeWidth * zoom);
+            ctx!.lineCap = 'round';
+            ctx!.lineJoin = 'round';
+            ctx!.shadowColor = ring.strokeColor;
+            ctx!.shadowBlur = ring.strokeWidth * zoom * 1.5;
+            ctx!.beginPath();
+            points.forEach((p, i) => (i === 0 ? ctx!.moveTo(screen.x + p.x * zoom, screen.y + p.y * zoom) : ctx!.lineTo(screen.x + p.x * zoom, screen.y + p.y * zoom)));
+            ctx!.stroke();
+            ctx!.restore();
+          }
+          if (isSelected) {
+            ctx!.setLineDash([4, 3]);
+            ctx!.strokeStyle = 'rgba(37, 99, 235, 0.85)';
+            ctx!.lineWidth = 1.5;
+            ctx!.strokeRect(screen.x - ring.radiusX * zoom, screen.y - ring.radiusY * zoom, ring.radiusX * 2 * zoom, ring.radiusY * 2 * zoom);
+          }
+          ctx!.restore(); // outer per-annotation timeframe-alpha wrapper
+          continue;
+        }
+
+        if (annotation.kind === 'media' && annotation.media) {
+          const media = annotation.media;
+          const live = overlayClock.isPlaying() || previewRef.current || captureRef.current !== null;
+          const state = mediaFrame(annotation, media, overlayClock.getElapsedSec(), live);
+          const picture = mediaStore.picture(media, state.localSec, overlayClock.isRolling());
+          const w = media.width * zoom;
+          const h = (media.width / media.aspect) * zoom;
+          const x0 = screen.x - w / 2;
+          const y0 = screen.y - h / 2;
+          const corner = Math.min(w, h) * 0.04;
+          ctx!.save();
+          ctx!.globalAlpha *= state.alpha;
+          if (picture && picture.width > 0) {
+            ctx!.beginPath();
+            ctx!.roundRect(x0, y0, w, h, corner);
+            ctx!.clip();
+            ctx!.drawImage(picture.source, x0, y0, w, h);
+          } else if (!clean) {
+            const missing = mediaStore.status(media) === 'missing';
+            ctx!.fillStyle = 'rgba(31, 36, 48, 0.12)';
+            ctx!.fillRect(x0, y0, w, h);
+            ctx!.fillStyle = missing ? 'rgba(200, 60, 60, 0.95)' : 'rgba(31, 36, 48, 0.7)';
+            ctx!.font = `600 ${Math.max(9, Math.min(w / 14, 16))}px system-ui, sans-serif`;
+            ctx!.textAlign = 'center';
+            ctx!.textBaseline = 'middle';
+            ctx!.fillText(missing ? `Not found: ${media.name}` : 'Loading…', screen.x, screen.y, w - 8);
+          }
+          ctx!.restore();
+          if (isSelected) {
+            ctx!.setLineDash([4, 3]);
+            ctx!.strokeStyle = 'rgba(37, 99, 235, 0.85)';
+            ctx!.lineWidth = 2;
+            ctx!.strokeRect(x0 - 3, y0 - 3, w + 6, h + 6);
+          }
+          ctx!.restore(); // outer per-annotation timeframe-alpha wrapper
+          continue;
+        }
 
         if (annotation.kind === 'calendar') {
           const { w: cw, h: ch } = calendarSize(annotation);
@@ -2501,6 +2589,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         ctx!.restore();
         ctx!.restore(); // outer per-annotation timeframe-alpha wrapper
       }
+
+      mediaStore.endFrame();
 
       // FBP014 (2026-09-05): the marquee rectangle itself, drawn last
       // so it reads on top of everything while the drag is live.
@@ -3739,6 +3829,10 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       const worldPoint = toWorld(e.clientX, e.clientY);
       if (e.dataTransfer?.getData('application/x-fluxboard-annotation-calendar')) {
         onDropAnnotationRef.current({ kind: 'calendar' }, worldPoint);
+        return;
+      }
+      if (e.dataTransfer?.getData('application/x-fluxboard-annotation-callout')) {
+        onDropAnnotationRef.current({ kind: 'callout' }, worldPoint);
         return;
       }
       const isText = e.dataTransfer?.getData('application/x-fluxboard-annotation-text');

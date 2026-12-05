@@ -27,6 +27,7 @@ import type { CustomIconLibrary } from '../skin/customIconLibrary';
 import { cameraSceneTimings, sceneMode, type CameraScene } from './cameraScenes';
 import { CameraSceneModeFields } from './CameraSceneModeFields';
 import type { ObjectSources } from './objectList';
+import { CALLOUT_COLORS, type CalloutSettings, type MediaSettings } from './overlayEffects';
 import { DEFAULT_CLIP_SEC, MIN_CLIP_SEC, annotationWindows, followsScenes, newTextTiming } from './textTiming';
 import { TEXT_ANIM_KINDS, TEXT_ANIM_EXITS, TEXT_ANIM_DEFAULT_KIND, TEXT_ANIM_DEFAULT_DURATION_MS, type TextAnimExit, type TextAnimKind } from './textAnimation';
 import type { OverlayClock } from './overlayClock';
@@ -4210,6 +4211,36 @@ function AnnotationProperties({
   const customEntry = isCustom && annotation.customIconId ? findPicture(customIconLibrary, annotation.customIconId) : undefined;
   const isCharacter = !!customEntry && isMultiState(customIconLibrary, customEntry.id);
 
+  if (annotation.callout || annotation.media) {
+    const noun = annotation.callout ? 'callout' : 'overlay';
+    return (
+      <div>
+        <OverlayFields annotationId={annotationId} annotationLayer={annotationLayer} onChange={() => setReactiveRevision((n) => n + 1)} />
+        <div style={sectionTitleStyle}>Attach to</div>
+        <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+          {(['board', 'screen'] as const).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              onClick={() => {
+                if (mode !== anchorMode) attachTo(mode);
+              }}
+              title={mode === 'board' ? 'Pinned to the board, pans and zooms with it' : 'Fixed inside the video frame, whatever the camera does'}
+              style={{ ...smallButtonStyle, flex: 1, fontWeight: 700, textTransform: 'capitalize', color: anchorMode === mode ? theme.accentStrong : theme.text1, borderColor: anchorMode === mode ? theme.accent : theme.borderStrong }}
+            >
+              {mode}
+            </button>
+          ))}
+        </div>
+        <TimingSection annotationId={annotationId} annotationLayer={annotationLayer} cameraScenes={cameraScenes} overlayClock={overlayClock} />
+        <div style={sectionTitleStyle}>Danger zone</div>
+        <button type="button" onClick={onDelete} style={{ ...smallButtonStyle, width: '100%', color: theme.danger, borderColor: theme.dangerSoft }}>
+          Delete {noun}
+        </button>
+      </div>
+    );
+  }
+
   /** Turns a picture into a locked map behind the board. */
   function lockAsBackground(): void {
     const a = annotationLayer.get(annotationId);
@@ -4550,6 +4581,83 @@ function AnnotationProperties({
 
 
 const round2 = (x: number): number => Math.round(x * 100) / 100;
+
+/** The settings of a circle callout or a media overlay. */
+function OverlayFields({ annotationId, annotationLayer, onChange }: { annotationId: string; annotationLayer: AnnotationLayer; onChange: () => void }) {
+  const a = annotationLayer.get(annotationId);
+  const ring = a?.callout;
+  const media = a?.media;
+  const setRing = (patch: Partial<CalloutSettings>): void => {
+    annotationLayer.update(annotationId, { callout: { ...annotationLayer.get(annotationId)!.callout!, ...patch } });
+    onChange();
+  };
+  const setMedia = (patch: Partial<MediaSettings>): void => {
+    annotationLayer.update(annotationId, { media: { ...annotationLayer.get(annotationId)!.media!, ...patch } });
+    onChange();
+  };
+  const row = { display: 'flex', gap: 8, marginBottom: 8 } as const;
+  if (ring) {
+    return (
+      <>
+        <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 2 }}>Circle callout</div>
+        <p style={{ fontSize: 12, color: theme.text3, lineHeight: 1.5 }}>Draws itself at its Start time and fades out at its End. Drag the ring to move it.</p>
+        <div style={sectionTitleStyle}>Ring</div>
+        <div style={row}>
+          <NumberField label="Width" value={ring.radiusX * 2} accepts={(n) => n >= 10} onCommit={(n) => setRing({ radiusX: n! / 2 })} />
+          <NumberField label="Height" value={ring.radiusY * 2} accepts={(n) => n >= 10} onCommit={(n) => setRing({ radiusY: n! / 2 })} />
+        </div>
+        <label style={labelStyle}>Stroke color</label>
+        <div style={{ display: 'flex', gap: 6, marginBottom: 8, alignItems: 'center' }}>
+          {CALLOUT_COLORS.map((c) => (
+            <button
+              key={c.value}
+              type="button"
+              title={c.label}
+              aria-label={c.label}
+              onClick={() => setRing({ strokeColor: c.value })}
+              style={{ width: 20, height: 20, borderRadius: '50%', background: c.value, cursor: 'pointer', border: ring.strokeColor === c.value ? `2px solid ${theme.accentStrong}` : `1px solid ${theme.borderStrong}` }}
+            />
+          ))}
+          <input type="color" aria-label="Custom stroke color" value={ring.strokeColor} onChange={(e) => setRing({ strokeColor: e.target.value })} style={{ ...inputStyle, width: 40, padding: 2, height: 26 }} />
+        </div>
+        <div style={row}>
+          <NumberField label="Stroke width" value={ring.strokeWidth} accepts={(n) => n >= 0.5} onCommit={(n) => setRing({ strokeWidth: n! })} />
+          <NumberField label="Sweep (%)" value={ring.sweep * 100} accepts={(n) => n >= 5 && n <= 200} onCommit={(n) => setRing({ sweep: n! / 100 })} />
+        </div>
+        <div style={row}>
+          <NumberField label="Draw (ms)" value={ring.drawDurationMs} onCommit={(n) => setRing({ drawDurationMs: n! })} />
+          <NumberField label="Fade out (ms)" value={ring.fadeOutMs} onCommit={(n) => setRing({ fadeOutMs: n! })} />
+        </div>
+        <label style={labelStyle}>Line</label>
+        <select value={ring.style} onChange={(e) => setRing({ style: e.target.value as CalloutSettings['style'] })} style={{ ...inputStyle, marginBottom: 10 }}>
+          <option value="hand">Hand-drawn</option>
+          <option value="clean">Architectural</option>
+        </select>
+      </>
+    );
+  }
+  if (!media) return null;
+  const kind = media.type === 'video' ? 'Video clip' : media.type === 'gif' ? 'GIF' : 'Image';
+  return (
+    <>
+      <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 2 }}>{kind} overlay</div>
+      <p style={{ fontSize: 12, color: theme.text3, lineHeight: 1.5, overflowWrap: 'anywhere' }}>
+        {media.name}
+        {media.type === 'video' ? ' — plays without its own sound.' : ''}
+      </p>
+      <div style={row}>
+        <NumberField label="Width" value={media.width} accepts={(n) => n >= 10} onCommit={(n) => setMedia({ width: n! })} />
+        <NumberField label="Fade in/out (s)" value={media.fadeSec} onCommit={(n) => setMedia({ fadeSec: n! })} />
+      </div>
+      {media.type !== 'image' && (
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: theme.text1, marginBottom: 10 }}>
+          <input type="checkbox" checked={media.loop} onChange={(e) => setMedia({ loop: e.target.checked })} />
+          Loop if shorter than its time on screen
+        </label>
+      )}
+    </>
+  );
+}
 
 const hintStyle = { fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: 0, marginBottom: 8 } as const;
 

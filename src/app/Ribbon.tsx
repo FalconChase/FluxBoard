@@ -27,6 +27,7 @@ import { INK_ON_PAPER, imageStates, moodImageUrl } from '../skin/reactiveSvg';
 import type { CustomIconDef, CustomIconLibrary } from '../skin/customIconLibrary';
 import { InfoTooltip } from './InfoTooltip';
 import { overflowRowStyle, overflowRowLabelStyle, overflowPanelListStyle, overflowBackButtonStyle, overflowSectionLabelStyle } from './overflowRowStyle';
+import type { MediaDefaults } from './overlayEffects';
 import {
   theme,
   CANVAS_BACKGROUND_LABELS,
@@ -306,6 +307,10 @@ interface RibbonProps {
   onToggleSceneAnimation: () => void;
   /** Records every scene from the start and stops by itself. */
   onRecordFromStart: () => void;
+  onPlayFromStart: () => void;
+  onInsertMedia: () => void;
+  mediaDefaults: MediaDefaults;
+  onMediaDefaultsChange: (next: MediaDefaults) => void;
   /** Falcon, 2026-09-16, phase 1 of the bottom Timeline panel
    * proposal: Ribbon carries no timeline data of its own -- just this
    * toggle, same "one entry point, state lives elsewhere" role
@@ -438,6 +443,10 @@ export function Ribbon({
   canAnimateScenes,
   onToggleSceneAnimation,
   onRecordFromStart,
+  onPlayFromStart,
+  onInsertMedia,
+  mediaDefaults,
+  onMediaDefaultsChange,
   timelinePanelOpen,
   onToggleTimelinePanel,
 }: RibbonProps) {
@@ -724,6 +733,19 @@ export function Ribbon({
             <RibbonGroup title="Text" info="Drag onto the canvas to drop a plain text box — no icon, no simulation meaning.">
               <TextBoxSwatchButton />
             </RibbonGroup>
+            <RibbonGroup
+              title="Callout / Media"
+              info="Circle: drag onto the board or a node; it draws itself at its Start time and fades out at its End. Media: adds a PNG, JPG, WebP, GIF, MP4 or WebM in the middle of the video frame from the playhead. The seconds set how long new overlays stay up; change any one afterwards in Properties or on the Timeline. Video clips play without their own sound."
+            >
+              <div style={{ display: 'flex', gap: 4, alignItems: 'flex-start' }}>
+                <CalloutSwatchButton />
+                <RibbonIconButton label="Media" title="Add a temporary image, GIF or video clip" onClick={onInsertMedia} icon={<MediaIcon />} />
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginRight: 18 }}>
+                  <DefaultSecondsInput label="Image (s)" value={mediaDefaults.imageSec} onCommit={(imageSec) => onMediaDefaultsChange({ ...mediaDefaults, imageSec })} />
+                  <DefaultSecondsInput label="GIF/clip (s)" value={mediaDefaults.clipSec} onCommit={(clipSec) => onMediaDefaultsChange({ ...mediaDefaults, clipSec })} />
+                </div>
+              </div>
+            </RibbonGroup>
             <RibbonGroup title="Characters / Figures" info="Drag onto a node to attach it, or onto empty canvas to place it. Its mood follows the money it watches; set it by hand in Properties or with a Sensor → Command wire.">
               <div style={{ display: 'flex', gap: 4, alignItems: 'flex-start' }}>
                 {FEATURED_CHARACTERS.map((icon) => (
@@ -805,6 +827,17 @@ export function Ribbon({
                 onClick={onToggleSceneAnimation}
                 icon={isAnimatingScenes ? <StopIcon /> : <PlayIcon />}
                 dangerous={isAnimatingScenes}
+              />
+              <RibbonIconButton
+                label="Play From Start"
+                title={
+                  recordEnd.endSec > 0
+                    ? 'Preview the whole video: reset the simulation to Day 1 and play scenes, cues, captions and audio from the start, without recording. Esc stops'
+                    : 'Add a scene, a timed caption or guide audio first'
+                }
+                disabled={recordEnd.endSec <= 0 || isRecordingVideo}
+                onClick={onPlayFromStart}
+                icon={<PlayIcon />}
               />
               <RibbonIconButton
                 label="Record from Start"
@@ -1653,6 +1686,59 @@ function MoreTileButton({ label, title, onClick }: { label: string; title: strin
  * dataTransfer MIME type (no payload data needed — its presence alone
  * says "drop a text box here") so FluxCanvas's onDrop can tell the two
  * apart without overloading the icon key with a fake sentinel value. */
+function CalloutSwatchButton() {
+  return (
+    <div
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData('application/x-fluxboard-annotation-callout', '1');
+        e.dataTransfer.effectAllowed = 'copy';
+      }}
+      title="Drag onto the board or a node: an animated circle callout, from the playhead"
+      style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, padding: '4px 6px', cursor: 'grab', fontFamily: 'system-ui, sans-serif', fontSize: 10, fontWeight: 600, color: theme.text1 }}
+    >
+      <svg width={28} height={28} viewBox="0 0 28 28" aria-hidden="true">
+        <path d="M11 4.5C19 2 26 7.5 25 15s-8 11.5-15 9.5S1.500 15 4 10 10 4 16 4.500" fill="none" stroke="#f59e0b" strokeWidth={2.4} strokeLinecap="round" />
+      </svg>
+      Circle
+    </div>
+  );
+}
+
+function MediaIcon() {
+  return (
+    <svg width={20} height={20} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={1.6} aria-hidden="true">
+      <rect x={2.5} y={3.5} width={15} height={13} rx={2} />
+      <path d="M8 7.500l5 2.500-5 2.500z" fill="currentColor" />
+    </svg>
+  );
+}
+
+/** A default length in seconds; kept once it is a usable number. */
+function DefaultSecondsInput({ label, value, onCommit }: { label: string; value: number; onCommit: (n: number) => void }) {
+  return (
+    <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4, fontSize: 11, color: theme.text2, whiteSpace: 'nowrap' }}>
+      {label}
+      <input
+        key={value}
+        type="text"
+        inputMode="decimal"
+        aria-label={`Default length, ${label}`}
+        defaultValue={String(value)}
+        onBlur={(e) => {
+          const n = Number(e.target.value);
+          if (Number.isFinite(n) && n >= 0.2) onCommit(n);
+          else e.target.value = String(value);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') e.currentTarget.blur();
+        }}
+        style={{ width: 40, fontSize: 11, padding: '2px 4px', borderRadius: 4, border: `1px solid ${theme.borderStrong}`, background: theme.bgPanel, color: theme.text1 }}
+      />
+    </label>
+  );
+}
+
 function TextBoxSwatchButton() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 

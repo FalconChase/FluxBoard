@@ -160,6 +160,8 @@ export function clipLabel(a: Annotation): string {
   if (a.label) return a.label;
   if (a.kind === 'text') return 'Text';
   if (a.kind === 'calendar') return 'Calendar';
+  if (a.kind === 'callout') return 'Circle callout';
+  if (a.kind === 'media') return a.media?.name ?? 'Media';
   return a.kind === 'custom' ? 'Custom icon' : (a.icon ?? 'Icon');
 }
 

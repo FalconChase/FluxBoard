@@ -24,6 +24,7 @@ import type { BackdropSettings } from '../skin/backdrop';
 export type { AnnotationIconKind };
 
 import type { TextAnimKind, TextAnimExit } from './textAnimation';
+import type { CalloutSettings, MediaSettings } from './overlayEffects';
 
 export type AnchorMode = 'board' | 'screen' | 'world';
 export type ScreenPreset = 'top' | 'center' | 'bottom-third';
@@ -43,7 +44,11 @@ export interface Annotation {
    * customIconLibrary.ts) instead of a built-in glyph — looked up by
    * `customIconId` at render time so deleting/renaming a library
    * entry never requires touching every annotation that uses it. */
-  kind?: 'icon' | 'text' | 'custom' | 'calendar';
+  kind?: 'icon' | 'text' | 'custom' | 'calendar' | 'callout' | 'media';
+  /** 'callout' only: the animated ring around something worth looking at. */
+  callout?: CalloutSettings;
+  /** 'media' only: a temporary image, GIF or video clip (mediaStore.ts). */
+  media?: MediaSettings;
   /** Only meaningful when kind is 'icon' (or absent) — ignored for a
    * plain text box or a custom icon. */
   icon?: AnnotationIconKind;

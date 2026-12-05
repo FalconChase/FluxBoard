@@ -50,6 +50,8 @@ function describeAnnotation(a: Annotation, library: CustomIconLibrary): { name: 
   if (a.backdrop) return { name: `${picture ?? 'Missing picture'} map`, detail: `${Math.round(a.backdrop.width)} wide` };
   if (a.kind === 'text') return { name: a.label?.trim() || 'Empty text box', detail: a.anchorMode === 'screen' ? 'Caption on screen' : 'Text' };
   if (a.kind === 'calendar') return { name: 'Calendar', detail: 'Calendar' };
+  if (a.kind === 'callout') return { name: 'Circle callout', detail: 'Callout' };
+  if (a.kind === 'media') return { name: a.media?.name ?? 'Media', detail: a.media?.type === 'video' ? 'Video clip' : a.media?.type === 'gif' ? 'GIF' : 'Image' };
   if (a.kind === 'custom') return { name: a.label?.trim() || picture || 'Missing picture', detail: 'Picture' };
   return { name: a.label?.trim() || ANNOTATION_ICON_LABEL[a.icon ?? 'marker'], detail: 'Icon' };
 }

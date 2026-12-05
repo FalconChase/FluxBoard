@@ -58,6 +58,8 @@ import { CueFields } from './CueFields';
 import { actionsFor, cueGroup } from '../core/cues';
 import { CueRunner, cueTargets, cueTickAt, cuesEndSec, normalizeCues, roundCueSec, scheduleCues, sortCues, type TimelineCue } from './timelineCues';
 import { newTextTiming } from './textTiming';
+import { DEFAULT_CALLOUT, DEFAULT_CALLOUT_SEC, DEFAULT_MEDIA_FADE_SEC, loadMediaDefaults, mediaDurationFor, newOverlayTiming, saveMediaDefaults, type MediaDefaults } from './overlayEffects';
+import { mediaStore, pickMediaFile } from './mediaStore';
 import { timelineContentEndSec } from './textTimeline';
 import { GuideAudio, pickAudioFiles } from './guideAudio';
 import { TimelinePanel, DEFAULT_TIMELINE_PANEL_HEIGHT } from './TimelinePanel';
@@ -1514,6 +1516,8 @@ export function App() {
   const recordingBusyRef = useRef(false);
   /** Set when Record from Start had to release a held simulation. */
   const holdAfterRecordingRef = useRef(false);
+  /** True while "Play from Start" runs: a take that records nothing. */
+  const previewTakeRef = useRef(false);
   /** Sound for the recording in progress; undefined = silent export. */
   const exportAudioRef = useRef<ExportAudio | undefined>(undefined);
   const [includeAudio, setIncludeAudio] = useState(true);
@@ -1546,6 +1550,7 @@ export function App() {
   autosaveBusyRef.current = () =>
     recordingRef.current !== null ||
     recordingBusyRef.current ||
+    previewTakeRef.current ||
     playbackRef.current !== null ||
     undoScheduler.isHeld() ||
     (overlayClock.isPlaying() && (timelineContentEndSec(cameraScenesRef.current, annotationLayer.getAll(), guideAudio.getEndSec()) > 0 || cuesRef.current.length > 0));
@@ -1651,8 +1656,38 @@ export function App() {
   /** One click: rewind to scene 1 and the start of the timeline, record,
    * play every scene, caption and the voiceover, and stop by itself. */
   async function handleRecordFromStart(): Promise<void> {
-    await recordTake();
+    await runTake();
   }
+
+  /** The same take as Record from Start, watched in the presentation
+   * preview with the guide audio, and nothing recorded. */
+  async function handlePlayFromStart(): Promise<void> {
+    await runTake(undefined, true);
+  }
+
+  /** Winds up "Play from Start": at its end point, or when the user leaves. */
+  function endPreviewTake(reached: boolean): void {
+    if (!previewTakeRef.current) return;
+    previewTakeRef.current = false;
+    const end = recordEndRef.current;
+    recordEndRef.current = null;
+    stopSceneAnimation();
+    overlayClock.pause();
+    if (reached && end !== null) overlayClock.seekSec(end);
+    guideAudio.pausePlayback();
+    endCueTake();
+    if (holdAfterRecordingRef.current) {
+      holdAfterRecordingRef.current = false;
+      fluxCanvasRef.current?.toggleRunning();
+    }
+    setPresenting(false);
+  }
+
+  // Leaving the presentation preview (Esc, Tab, H) stops the playback.
+  useEffect(() => {
+    if (!presenting) endPreviewTake(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [presenting]);
 
   /** Records one scene on its own: its camera, captions and slice of the
    * voiceover, with the simulation where a full take would have it. */
@@ -1663,11 +1698,13 @@ export function App() {
       flashMessage('This scene has no length yet — give it a delay above 0 seconds first');
       return;
     }
-    await recordTake(shot);
+    await runTake(shot);
   }
 
-  async function recordTake(shot?: { scene: CameraScene; startSec: number; endSec: number }): Promise<void> {
-    if (recordingRef.current || recordingBusyRef.current) return;
+  /** One deterministic run from the top (or of one scene): recorded, or
+   * with `preview` only shown. */
+  async function runTake(shot?: { scene: CameraScene; startSec: number; endSec: number }, preview = false): Promise<void> {
+    if (recordingRef.current || recordingBusyRef.current || previewTakeRef.current) return;
     const first = shot?.scene ?? cameraScenes[0];
     const startSec = shot?.startSec ?? 0;
     const end = shot?.endSec ?? plannedRecordingEnd().endSec;
@@ -1678,21 +1715,32 @@ export function App() {
       overlayClock.pause();
       overlayClock.seekSec(startSec);
       const project = activeProjectIdRef.current;
-      const audio = await prepareExportAudio();
-      if (audio === null) return;
-      exportAudioRef.current = audio;
-      // Open on the first shot rather than flying there from the editing view.
-      if (first) jumpToSceneView(first, { blend: false, clock: () => 0 });
-      await prepareCapture();
-      const canvas = fluxCanvasRef.current?.getCanvas();
-      if (canvas) {
-        flashMessage('Preparing the video encoder…');
-        await warmUpEncoder(canvas, videoFormat, exportSettings);
+      if (preview) {
+        guideAudio.pausePlayback();
+        setPresenting(true);
+        // The board is resized before the first shot is framed.
+        await nextFrame();
+        await nextFrame();
+        if (first) jumpToSceneView(first, { blend: false, clock: () => 0 });
+      } else {
+        const audio = await prepareExportAudio();
+        if (audio === null) return;
+        exportAudioRef.current = audio;
+        // Open on the first shot rather than flying there from the editing view.
+        if (first) jumpToSceneView(first, { blend: false, clock: () => 0 });
+        await prepareCapture();
+        const canvas = fluxCanvasRef.current?.getCanvas();
+        if (canvas) {
+          flashMessage('Preparing the video encoder…');
+          await warmUpEncoder(canvas, videoFormat, exportSettings);
+        }
       }
-      if (activeProjectIdRef.current !== project) {
+      if (activeProjectIdRef.current !== project || (preview && !presentingRef.current)) {
         abandonCapture();
         return;
       }
+      // Overlays are decoded before the clock starts, so none pops in late.
+      await Promise.all(annotationLayer.getAll().flatMap((a) => (a.media ? [mediaStore.load(a.media)] : [])));
       // Every take starts from Day 1, so retakes match each other.
       // The sim fires the cues itself, on the same tick in every take.
       simFiresCuesRef.current = true;
@@ -1701,9 +1749,10 @@ export function App() {
       await nextFrame();
       if (first && !startScenePlaybackAt(startSec, shot !== undefined)) {
         abandonCapture();
+        if (preview) setPresenting(false);
         return;
       }
-      if (!beginRecorder()) {
+      if (!preview && !beginRecorder()) {
         stopSceneAnimation();
         return;
       }
@@ -1717,7 +1766,8 @@ export function App() {
       overlayClock.play(leadMs);
       exportAudioRef.current?.startAt(startSec, leadMs / 1000);
       recordEndRef.current = end;
-      autoRecordRef.current = true;
+      if (preview) previewTakeRef.current = true;
+      else autoRecordRef.current = true;
       if (!isRunning) {
         holdAfterRecordingRef.current = true;
         fluxCanvasRef.current?.toggleRunning();
@@ -1734,11 +1784,16 @@ export function App() {
     if (overlayClock.isRolling()) runCues();
     stepScenePlayback();
     exportAudioRef.current?.follow(overlayClock.isPlaying(), overlayClock.getElapsedSec());
+    if (previewTakeRef.current) guideAudio.sync(overlayClock.isRolling(), overlayClock.getElapsedSec());
     const end = recordEndRef.current;
-    if (!autoRecordRef.current || end === null) return;
+    if ((!autoRecordRef.current && !previewTakeRef.current) || end === null) return;
     const reached = overlayClock.getElapsedSec() >= end - 1e-6;
     const stopped = !overlayClock.isPlaying() || (cameraScenes.length > 0 && !playbackRef.current);
     if (!reached && !stopped) return;
+    if (previewTakeRef.current) {
+      endPreviewTake(reached);
+      return;
+    }
     autoRecordRef.current = false;
     stopSceneAnimation();
     overlayClock.pause();
@@ -2996,6 +3051,7 @@ export function App() {
       | { kind: 'icon'; icon: AnnotationIconKind }
       | { kind: 'text' }
       | { kind: 'calendar' }
+      | { kind: 'callout' }
       | { kind: 'custom'; customIconId: string },
     position: Point,
   ): void {
@@ -3013,7 +3069,20 @@ export function App() {
       }
     }
     const id = `annotation-${nextIdRef.current++}`;
-    if (payload.kind === 'calendar') {
+    if (payload.kind === 'callout') {
+      // Dropped on a node, the ring is centred on it and sized to go round.
+      const host = graph.getAllNodes().find((n) => {
+        const p = floorLayout.getNodePosition(n.id);
+        return p && Math.hypot(p.x - position.x, p.y - position.y) <= NODE_RADIUS * 1.4;
+      });
+      annotationLayer.add({
+        id,
+        position: host ? { ...floorLayout.getNodePosition(host.id)! } : position,
+        kind: 'callout',
+        callout: { ...DEFAULT_CALLOUT, ...(host ? { radiusX: NODE_RADIUS * 2, radiusY: NODE_RADIUS * 1.8 } : {}) },
+        ...newOverlayTiming(overlayClock.getElapsedSec(), DEFAULT_CALLOUT_SEC),
+      });
+    } else if (payload.kind === 'calendar') {
       annotationLayer.add({ id, position, kind: 'calendar' });
     } else if (payload.kind === 'text') {
       // New text is a caption on the Timeline, starting at the playhead.
@@ -3027,6 +3096,41 @@ export function App() {
       annotationLayer.add({ id, position, kind: 'icon', icon: payload.icon });
     }
     updateSelection({ type: 'annotation', id });
+  }
+
+  /** How long new image / GIF / video overlays stay up. */
+  const [mediaDefaults, setMediaDefaults] = useState<MediaDefaults>(loadMediaDefaults);
+
+  function handleChangeMediaDefaults(next: MediaDefaults): void {
+    setMediaDefaults(next);
+    saveMediaDefaults(next);
+  }
+
+  /** Picks a file and shows it in the middle of the video frame from the
+   * playhead, for the default length. */
+  async function handleInsertMedia(): Promise<void> {
+    try {
+      const picked = await pickMediaFile();
+      if (!picked) return;
+      const { durationSec: _length, ...loaded } = await mediaStore.import(picked);
+      const view = fluxCanvasRef.current?.getCameraSnapshot();
+      const id = `annotation-${nextIdRef.current++}`;
+      annotationLayer.add({
+        id,
+        kind: 'media',
+        anchorMode: 'screen',
+        screenPreset: 'center',
+        position: { x: 0.5, y: 0.5 },
+        boardPosition: { x: view?.x ?? 0, y: view?.y ?? 0 },
+        media: { ...loaded, width: Math.min(260, 220 * loaded.aspect), fadeSec: DEFAULT_MEDIA_FADE_SEC, loop: true },
+        ...newOverlayTiming(overlayClock.getElapsedSec(), mediaDurationFor(loaded.type, mediaDefaults)),
+      });
+      updateSelection({ type: 'annotation', id });
+      setTimelinePanelOpen(true);
+    } catch (err) {
+      console.error('FluxBoard: adding media failed', err);
+      flashMessage('Could not open that file — use PNG, JPG, WebP, GIF, MP4 or WebM');
+    }
   }
 
   function handleUnlockBackdrops(): void {
@@ -3787,6 +3891,10 @@ export function App() {
         canAnimateScenes={cameraScenes.length > 0}
         onToggleSceneAnimation={handleToggleSceneAnimation}
         onRecordFromStart={() => void handleRecordFromStart()}
+        onPlayFromStart={() => void handlePlayFromStart()}
+        onInsertMedia={() => void handleInsertMedia()}
+        mediaDefaults={mediaDefaults}
+        onMediaDefaultsChange={handleChangeMediaDefaults}
         timelinePanelOpen={timelinePanelOpen}
         onToggleTimelinePanel={() => setTimelinePanelOpen((v) => !v)}
         onPreview={() => setPresenting(true)}
