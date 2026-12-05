@@ -20,6 +20,7 @@ import {
   warmUpEncoder,
   saveRecording,
   videoFormatRatio,
+  DEFAULT_VIDEO_FORMAT,
   type CanvasRecording,
   type ExportSettings,
   type VideoFormat,
@@ -1575,7 +1576,7 @@ export function App() {
   // Export video (Falcon, 2026-10-24): records the canvas to MP4 (WebM
   // if the webview can't); click Export once to start, again to stop.
   const recordingRef = useRef<CanvasRecording | null>(null);
-  const [videoFormat, setVideoFormat] = useState<VideoFormat>('short');
+  const [videoFormat, setVideoFormat] = useState<VideoFormat>(DEFAULT_VIDEO_FORMAT);
   const [exportSettings, setExportSettings] = useState<ExportSettings>(DEFAULT_EXPORT_SETTINGS);
   const [showVideoGuide, setShowVideoGuide] = useState(true);
   const [isRecordingVideo, setIsRecordingVideo] = useState(false);
@@ -1955,6 +1956,7 @@ export function App() {
     resetUndoHistory();
     autosave.reset();
     setRecordEndText('');
+    setVideoFormat(DEFAULT_VIDEO_FORMAT);
     updateSelection(null);
     activeProjectIdRef.current = id;
     setActiveProjectId(id);
@@ -2022,6 +2024,7 @@ export function App() {
     resetUndoHistory();
     autosave.reset();
     setRecordEndText('');
+    setVideoFormat(DEFAULT_VIDEO_FORMAT);
     updateSelection(null);
     activeProjectIdRef.current = id;
     setActiveProjectId(id);

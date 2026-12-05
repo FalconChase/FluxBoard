@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { captureLayout, captureSize } from '../videoExport';
+import { captureLayout, captureSize, DEFAULT_VIDEO_FORMAT } from '../videoExport';
 
 describe('capture sizing', () => {
+  it('starts new and opened boards in 16:9 widescreen', () => {
+    expect(captureSize(DEFAULT_VIDEO_FORMAT, 600, 900, 1)).toEqual({ width: 1920, height: 1080 });
+  });
+
   it('renders fixed formats at their exact output size whatever the window is', () => {
     expect(captureSize('short', 800, 600, 1)).toEqual({ width: 1080, height: 1920 });
     expect(captureSize('youtube', 333, 777, 2)).toEqual({ width: 1920, height: 1080 });

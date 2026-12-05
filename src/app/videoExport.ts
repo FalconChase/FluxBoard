@@ -84,6 +84,10 @@ export function takeFrame(nowMs: number, dueMs: number, frameMs: number): number
  * video is 1920x1080. */
 export type VideoFormat = 'window' | 'short' | 'youtube';
 
+/** What the app starts in, and returns to for every new or opened board.
+ * 9:16 is only used when picked in the ribbon or carried by a template. */
+export const DEFAULT_VIDEO_FORMAT: VideoFormat = 'youtube';
+
 export const VIDEO_FORMATS: Record<VideoFormat, { label: string; width: number; height: number } | { label: string; width?: undefined; height?: undefined }> = {
   window: { label: 'Match window' },
   short: { label: 'YouTube Short (9:16, 1080×1920)', width: 1080, height: 1920 },
