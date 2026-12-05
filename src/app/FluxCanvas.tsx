@@ -1791,6 +1791,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const graphNode = graph.getNode(edge.target);
         if (graphNode?.kind === 'progress') {
           const series = progressSeries(graphNode, graph, skinConfig, (id) => engine.getNodeState(id)).find((s) => s.id === edge.source);
+          if (series?.hideLink) continue;
           const points = samplePoints(curve).map((p) => camera.worldToScreen(p, viewport));
           ctx!.save();
           ctx!.beginPath();

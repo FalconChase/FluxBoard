@@ -3,16 +3,16 @@
  * the saved board. It writes a temporary override into runtime state, so
  * Reset (which clears runtime state) puts every setting back.
  *
- * The key a cue acts on is a node id, or `a:<annotation id>` for a character
- * placed on the canvas.
+ * The key a cue acts on is a node id, `a:<annotation id>` for a character
+ * placed on the canvas, or SIM_KEY for the simulation as a whole.
  */
 import { commandSignals, withMarketCommand } from './market';
 import type { RuntimeState } from './NodeRuntimeState';
 
-export type CueTargetKind = 'orderbook' | 'agent' | 'power' | 'character';
+export type CueTargetKind = 'orderbook' | 'agent' | 'power' | 'character' | 'sim';
 
 /** What a cue overrides. 'do' is a one-off action and overrides nothing. */
-export type CueGroup = 'view' | 'style' | 'layout' | 'pace' | 'auto' | 'power' | 'mood' | 'do';
+export type CueGroup = 'view' | 'style' | 'layout' | 'pace' | 'auto' | 'power' | 'mood' | 'speed' | 'do';
 
 export const CUE_ACTIONS = [
   { id: 'view:ladder', kind: 'orderbook', heading: 'View', label: 'Ladder Only', short: 'Ladder Only' },
@@ -38,6 +38,11 @@ export const CUE_ACTIONS = [
   { id: 'mood:happy', kind: 'character', heading: 'Mood', label: 'Mood: Happy', short: 'Happy' },
   { id: 'mood:worried', kind: 'character', heading: 'Mood', label: 'Mood: Worried', short: 'Worried' },
   { id: 'mood:sad', kind: 'character', heading: 'Mood', label: 'Mood: Sad', short: 'Sad' },
+  { id: 'speed:1', kind: 'sim', heading: 'Simulation Speed', label: '1x (Normal)', short: 'Speed 1x' },
+  { id: 'speed:2', kind: 'sim', heading: 'Simulation Speed', label: '2x', short: 'Speed 2x' },
+  { id: 'speed:3', kind: 'sim', heading: 'Simulation Speed', label: '3x', short: 'Speed 3x' },
+  { id: 'speed:4', kind: 'sim', heading: 'Simulation Speed', label: '4x', short: 'Speed 4x' },
+  { id: 'speed:5', kind: 'sim', heading: 'Simulation Speed', label: '5x', short: 'Speed 5x' },
 ] as const;
 
 export type CueAction = (typeof CUE_ACTIONS)[number]['id'];
@@ -94,6 +99,12 @@ export function applyCueAction(state: RuntimeState, action: CueAction): RuntimeS
       return { ...state, cueActive: true };
     case 'power:off':
       return { ...state, cueActive: false };
+    case 'speed:1':
+    case 'speed:2':
+    case 'speed:3':
+    case 'speed:4':
+    case 'speed:5':
+      return { ...state, cueSpeed: speedOfAction(action) };
     default:
       return { ...state, cueMood: action.slice('mood:'.length) };
   }
@@ -120,6 +131,7 @@ export function releaseCueGroup(state: RuntimeState, group: CueGroup): RuntimeSt
   if (group === 'pace') return without(state, 'paceCue');
   if (group === 'power') return without(state, 'cueActive');
   if (group === 'mood') return without(state, 'cueMood');
+  if (group === 'speed') return without(state, 'cueSpeed');
   if (group === 'auto') {
     const command = commandSignals(state);
     if (command.auto === undefined) return state;
@@ -137,3 +149,11 @@ export interface ScheduledCue {
 }
 
 export const ANNOTATION_KEY = 'a:';
+/** The simulation as a whole. Node ids never start with '@'. */
+export const SIM_KEY = '@sim';
+
+/** The speed a Simulation Speed action sets; undefined for any other. */
+export const speedOfAction = (action: CueAction): number | undefined => (cueGroup(action) === 'speed' ? Number(action.slice('speed:'.length)) : undefined);
+
+/** How many times normal speed the sim's clock runs. 1 unless a cue says so. */
+export const simSpeed = (state: RuntimeState | undefined): number => (typeof state?.cueSpeed === 'number' && state.cueSpeed > 0 ? state.cueSpeed : 1);

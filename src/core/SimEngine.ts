@@ -1,7 +1,7 @@
 import { GraphModel } from './GraphModel';
 import { NodeRuntimeStateStore } from './NodeRuntimeState';
 import { withMarketCommand, type MarketVerb, type PaceVerb } from './market';
-import { ANNOTATION_KEY, applyCueAction, releaseCueGroup, type CueAction, type CueGroup, type ScheduledCue } from './cues';
+import { ANNOTATION_KEY, SIM_KEY, applyCueAction, releaseCueGroup, simSpeed, speedOfAction, type CueAction, type CueGroup, type ScheduledCue } from './cues';
 import { withMood } from './nodes/mood';
 import { nodeHandlers, type Action, type NodeTickContext } from './nodes/index';
 import type { EdgeDef, EdgeId, Item, NodeDef } from './types';
@@ -125,7 +125,7 @@ export class SimEngine {
       this.items.set(inFlight.item.id, inFlight);
     }
     for (const [id, st] of Object.entries(snap.nodeStates ?? {})) {
-      if (this.graph.getNode(id) || id.startsWith(ANNOTATION_KEY)) this.runtime.set(id, st);
+      if (this.graph.getNode(id) || id.startsWith(ANNOTATION_KEY) || id === SIM_KEY) this.runtime.set(id, st);
     }
   }
 
@@ -143,7 +143,7 @@ export class SimEngine {
 
   /** Fires one Timeline cue now. Its override lives in runtime state. */
   applyCue(key: string, action: CueAction): void {
-    if (!key.startsWith(ANNOTATION_KEY) && !this.graph.getNode(key)) return;
+    if (key !== SIM_KEY && !key.startsWith(ANNOTATION_KEY) && !this.graph.getNode(key)) return;
     this.runtime.set(key, applyCueAction(this.runtime.get(key) ?? {}, action));
   }
 
@@ -162,6 +162,16 @@ export class SimEngine {
   /** Fires every scheduled cue the sim has reached. */
   applyDueCues(): void {
     for (let c = this.schedule[this.scheduleAt]; c && c.tick <= this.tickCount; c = this.schedule[++this.scheduleAt]) this.applyCue(c.key, c.action);
+  }
+
+  /** How fast the sim's clock should run now, counting a speed cue that is
+   * due and fires with the next tick. Whoever paces the ticks asks this. */
+  getSpeed(): number {
+    let speed = simSpeed(this.runtime.get(SIM_KEY));
+    for (let i = this.scheduleAt, c = this.schedule[i]; c && c.tick <= this.tickCount; c = this.schedule[++i]) {
+      if (c.key === SIM_KEY) speed = speedOfAction(c.action) ?? speed;
+    }
+    return speed;
   }
 
   getTick(): number {

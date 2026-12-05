@@ -1,6 +1,6 @@
 /** Timeline cues on the app side: what they are saved as, what they can act
  * on, and which are due as the timeline plays. Pure, no DOM. */
-import { ANNOTATION_KEY, cueGroup, isCueAction, type CueAction, type CueGroup, type CueTargetKind, type ScheduledCue } from '../core/cues';
+import { ANNOTATION_KEY, SIM_KEY, cueGroup, isCueAction, speedOfAction, type CueAction, type CueGroup, type CueTargetKind, type ScheduledCue } from '../core/cues';
 import type { GraphModel } from '../core/GraphModel';
 import type { NodeKind } from '../core/types';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
@@ -83,11 +83,42 @@ export function cueTargets(s: CueTargetSources): CueTarget[] {
     const name = a.label?.trim() || findPicture(s.customIconLibrary, a.customIconId)?.name || 'Character';
     out.push({ key: `${ANNOTATION_KEY}${a.id}`, name: `${name} (${a.id})`, kinds: ['character'] });
   }
+  // Last, so a new cue starts on something on the board when there is one.
+  out.push({ key: SIM_KEY, name: 'Whole board (simulation)', kinds: ['sim'] });
   return out;
 }
 
+/** Turns Timeline seconds into sim ticks, which speed cues pack closer. Call
+ * with cues in time order; each answer counts the speed cues passed so far. */
+function tickClock(tickIntervalMs: number) {
+  let atSec = 0;
+  let ticks = 0;
+  let speed = 1;
+  const at = (sec: number): number => ticks + (((sec - atSec) * 1000) / tickIntervalMs) * speed;
+  return {
+    at: (sec: number): number => Math.round(at(sec)),
+    pass(c: TimelineCue): void {
+      ticks = at(c.atSec);
+      atSec = c.atSec;
+      speed = (c.target === SIM_KEY ? speedOfAction(c.action) : undefined) ?? speed;
+    },
+  };
+}
+
 export function scheduleCues(cues: readonly TimelineCue[], tickIntervalMs: number): ScheduledCue[] {
-  return sortCues(cues).map((c) => ({ tick: Math.round((c.atSec * 1000) / tickIntervalMs), key: c.target, action: c.action }));
+  const clock = tickClock(tickIntervalMs);
+  return sortCues(cues).map((c) => {
+    const tick = clock.at(c.atSec);
+    clock.pass(c);
+    return { tick, key: c.target, action: c.action };
+  });
+}
+
+/** The ticks the sim has run by `sec` on the Timeline, from 0:00. */
+export function cueTickAt(cues: readonly TimelineCue[], sec: number, tickIntervalMs: number): number {
+  const clock = tickClock(tickIntervalMs);
+  for (const c of sortCues(cues)) if (c.atSec < sec) clock.pass(c);
+  return clock.at(sec);
 }
 
 export type CueOp = { type: 'apply'; key: string; action: CueAction } | { type: 'release'; key: string; group: CueGroup };

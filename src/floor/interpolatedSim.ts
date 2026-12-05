@@ -132,7 +132,9 @@ export class InterpolatedSimDriver {
     // where they are.
     if (!this.running) return;
 
-    this.accumulatorMs += deltaMs;
+    // The accumulator holds sim time, which a speed cue runs faster than real.
+    let speed = this.engine.getSpeed();
+    this.accumulatorMs += deltaMs * speed;
 
     while (this.accumulatorMs >= this.tickIntervalMs) {
       this.firePulses(1);
@@ -142,6 +144,10 @@ export class InterpolatedSimDriver {
       this.accumulatorMs -= this.tickIntervalMs;
       this.ticksRun += 1;
       this.recordArrivals();
+      // What is left of this frame runs at the new speed.
+      const next = this.engine.getSpeed();
+      this.accumulatorMs *= next / speed;
+      speed = next;
     }
 
     this.firePulses(this.alpha());

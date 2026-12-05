@@ -56,7 +56,7 @@ import { AnnotationLayer, type AnnotationIconKind } from './annotationLayer';
 import { OverlayClock } from './overlayClock';
 import { CueFields } from './CueFields';
 import { actionsFor, cueGroup } from '../core/cues';
-import { CueRunner, cueTargets, cuesEndSec, normalizeCues, roundCueSec, scheduleCues, sortCues, type TimelineCue } from './timelineCues';
+import { CueRunner, cueTargets, cueTickAt, cuesEndSec, normalizeCues, roundCueSec, scheduleCues, sortCues, type TimelineCue } from './timelineCues';
 import { newTextTiming } from './textTiming';
 import { timelineContentEndSec } from './textTimeline';
 import { GuideAudio, pickAudioFiles } from './guideAudio';
@@ -1696,7 +1696,7 @@ export function App() {
       // Every take starts from Day 1, so retakes match each other.
       // The sim fires the cues itself, on the same tick in every take.
       simFiresCuesRef.current = true;
-      fluxCanvasRef.current?.restartSim(Math.round((startSec * 1000) / tickIntervalMs), scheduleCues(cuesRef.current, tickIntervalMs));
+      fluxCanvasRef.current?.restartSim(cueTickAt(cuesRef.current, startSec, tickIntervalMs), scheduleCues(cuesRef.current, tickIntervalMs));
       autosave.markDirty();
       await nextFrame();
       if (first && !startScenePlaybackAt(startSec, shot !== undefined)) {

@@ -107,6 +107,7 @@ export function ProgressFields({
       )}
 
       <div style={headingStyle}>Goal line</div>
+      <Check label="Add up the tracked figures in the title" checked={config.showTotal === true} onChange={(on) => onChange({ showTotal: on })} />
       <Check label="Show a goal / target line" checked={goalEnabled} onChange={(on) => onChange({ goalEnabled: on })} />
       {goalEnabled && (
         <>
@@ -141,6 +142,7 @@ export function ProgressFields({
           <div style={{ fontSize: 11, color: theme.text3, marginTop: 3 }}>
             {s.id} · now {formatAmount(s.current, s.money ? symbol : '')}
           </div>
+          <Check label="Hide its link on the board" checked={s.hideLink === true} onChange={(on) => setSeries(s.id, { hideLink: on })} />
         </div>
       ))}
       <p style={hintStyle}>Tracking only reads: nothing is taken from the node. To stop, select its dashed link and delete it.</p>

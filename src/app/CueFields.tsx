@@ -64,7 +64,9 @@ export function CueFields({
           ? 'Fires once as the playhead crosses it.'
           : cueGroup(cue.action) === 'power'
             ? 'Switched off, the node sends nothing; what it owes waits inside it until it is switched on.'
-            : 'Stays until a later cue changes it.'}{' '}
+            : cueGroup(cue.action) === 'speed'
+              ? 'Runs the whole board faster until a later cue changes it. Captions, scenes and audio keep real time.'
+              : 'Stays until a later cue changes it.'}{' '}
         Your saved settings are not edited: Reset puts them back.
       </p>
       <div style={{ display: 'flex', gap: 6 }}>

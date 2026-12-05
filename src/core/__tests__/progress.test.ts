@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SkinConfig } from '../../skin/SkinConfig';
-import { formatAmount, formatAxis, goalProgress, niceTicks, progressSeries, progressSymbol, type ProgressSeries } from '../../skin/progressSkin';
+import { formatAmount, formatAxis, goalProgress, niceTicks, progressHeading, progressSeries, progressSymbol, type ProgressSeries } from '../../skin/progressSkin';
 import { GraphModel } from '../GraphModel';
 import { SimEngine } from '../SimEngine';
 import { MAX_DAYS, MAX_ENTRIES, flowBuckets, progressHistory, progressWiringError, recordReading, trackedValue, windowStart, type ProgressHistory } from '../nodes/progress';
@@ -178,5 +178,15 @@ describe('progress graph chart', () => {
     expect(goalProgress(series(2500, [0, 10000, 6000]), 0)).toEqual({ percent: 75, reached: false });
     expect(goalProgress(series(0, [10000]), 0)).toEqual({ percent: 100, reached: true });
     expect(goalProgress(series(0, [0]), 0)).toBeUndefined();
+  });
+});
+
+describe('progress graph total', () => {
+  const figure = (id: string, current: number): ProgressSeries => ({ id, label: id, defaultLabel: id, color: '#fff', money: true, current, values: [] });
+  it('adds the tracked figures into the title only when asked', () => {
+    const series = [figure('a', 1000), figure('b', 900), figure('c', 8099.6)];
+    expect(progressHeading({ title: 'Total' }, series, '$')).toBe('Total');
+    expect(progressHeading({ title: 'Total', showTotal: true }, series, '$')).toBe('Total: $10,000');
+    expect(progressHeading({ title: 'Total', showTotal: true }, [], '$')).toBe('Total');
   });
 });

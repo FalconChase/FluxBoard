@@ -35,11 +35,14 @@ export interface ProgressSeries {
   current: number;
   /** Aligned with the history's samples. */
   values: (number | null)[];
+  /** Its observer link is not drawn on the board. */
+  hideLink?: boolean;
 }
 
 export interface SeriesStyle {
   label?: string;
   color?: string;
+  hideLink?: boolean;
 }
 
 /** Distinct on the dark card; used when two series would share a color. */
@@ -105,6 +108,14 @@ export function readableColor(hex: string): string {
   return `#${rgb.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
 }
 
+/** The card's title, with the tracked figures added up after it when asked.
+ * The total is rounded to whole units, to stay short. */
+export function progressHeading(config: Record<string, unknown>, series: readonly ProgressSeries[], symbol: string): string {
+  if (config.showTotal !== true || series.length === 0) return progressTitle(config);
+  const total = Math.round(series.reduce((sum, s) => sum + s.current, 0));
+  return `${progressTitle(config)}: ${formatAmount(total, series.some((s) => s.money) ? symbol : '')}`;
+}
+
 /** The graph's tracked nodes with their names, colors and figures. */
 export function progressSeries(
   node: NodeDef,
@@ -138,6 +149,7 @@ export function progressSeries(
       money: live.money,
       current: live.value,
       values: history.series[source.id] ?? history.days.map(() => null),
+      ...(style?.hideLink === true ? { hideLink: true } : {}),
     });
   }
   return out;
@@ -247,7 +259,7 @@ export function drawProgressCard(
     text(ctx, goalText, w - 10, 17, 10, goalColor, 'right', 700);
   }
   const goalW = goalText ? ctx.measureText(goalText).width + 10 : 0;
-  text(ctx, fit(ctx, progressTitle(config), w - 20 - goalW, 13, 700), 10, 17, 13, TEXT, 'left', 700);
+  text(ctx, fit(ctx, progressHeading(config, series, symbol), w - 20 - goalW, 13, 700), 10, 17, 13, TEXT, 'left', 700);
   const slot = (w - 20) / Math.max(1, series.length);
   series.forEach((s, i) => {
     const x = 10 + i * slot;

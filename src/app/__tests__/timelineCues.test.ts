@@ -4,7 +4,9 @@ import { actionsFor, applyCueAction, cueView, releaseCueGroup, type CueAction } 
 import { GraphModel } from '../../core/GraphModel';
 import { SimEngine } from '../../core/SimEngine';
 import type { NodeDef } from '../../core/types';
-import { CueRunner, cuesEndSec, normalizeCues, scheduleCues, snapCueSec, type CueOp, type TimelineCue } from '../timelineCues';
+import { InterpolatedSimDriver } from '../../floor/interpolatedSim';
+import { SIM_KEY } from '../../core/cues';
+import { CueRunner, cueTickAt, cuesEndSec, normalizeCues, scheduleCues, snapCueSec, type CueOp, type TimelineCue } from '../timelineCues';
 
 const node = (id: string, kind: NodeDef['kind'], config: Record<string, unknown> = {}): NodeDef => ({ id, kind, config });
 const cue = (atSec: number, target: string, action: CueAction): TimelineCue => ({ id: `${atSec}:${action}`, atSec, target, action });
@@ -185,5 +187,48 @@ describe('saved cues', () => {
     expect(snapCueSec(4.5, [0, 5, 9], 0.2)).toBe(4.5);
     expect(snapCueSec(-1, [], 0.2)).toBe(0);
     expect(scheduleCues([cue(5, 'book', 'pace:slow'), cue(2, 'book', 'view:ladder')], 400).map((c) => c.tick)).toEqual([5, 13]);
+  });
+});
+
+describe('simulation speed cues', () => {
+  const SPEEDS = [cue(2, SIM_KEY, 'speed:4'), cue(6, 'book', 'view:ladder'), cue(8, SIM_KEY, 'speed:1')];
+  /** Plays the driver for `sec` of real time at 50 frames a second. */
+  const play = (driver: InterpolatedSimDriver, from: number, sec: number): void => {
+    for (let ms = from * 1000 + 20; ms <= (from + sec) * 1000; ms += 20) driver.update(ms);
+  };
+
+  it('counts the ticks a faster clock packs into the Timeline', () => {
+    expect(scheduleCues(SPEEDS, 500).map((c) => c.tick)).toEqual([4, 36, 52]);
+    expect([1, 2, 5, 8, 10].map((sec) => cueTickAt(SPEEDS, sec, 500))).toEqual([2, 4, 28, 52, 56]);
+  });
+
+  it('paces the driver by the cue, and Reset goes back to 1x', () => {
+    const engine = new SimEngine(market());
+    engine.setCueSchedule(scheduleCues(SPEEDS, 500));
+    const driver = new InterpolatedSimDriver(engine, 500);
+    driver.update(0);
+    play(driver, 0, 10.01);
+    expect(engine.getTick()).toBe(cueTickAt(SPEEDS, 10, 500));
+    expect(engine.getSpeed()).toBe(1);
+
+    engine.setCueSchedule([]);
+    engine.applyCue(SIM_KEY, 'speed:5');
+    expect(engine.getSpeed()).toBe(5);
+    const saved = engine.exportState();
+    engine.resetState();
+    expect(engine.getSpeed()).toBe(1);
+    engine.importState(saved);
+    expect(engine.getSpeed()).toBe(5);
+    engine.releaseCue(SIM_KEY, 'speed');
+    expect(engine.getSpeed()).toBe(1);
+  });
+
+  it('restores the speed for wherever the playhead jumps', () => {
+    const engine = new SimEngine(market());
+    const runner = new CueRunner();
+    apply(engine, runner.advance(SPEEDS, 5, { version: 1, sec: 5 }));
+    expect(engine.getSpeed()).toBe(4);
+    apply(engine, runner.advance(SPEEDS, 0, { version: 2, sec: 0 }));
+    expect(engine.getSpeed()).toBe(1);
   });
 });
