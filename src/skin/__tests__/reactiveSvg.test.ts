@@ -59,7 +59,7 @@ describe('multi-state SVG files', () => {
 
 describe('architectural figures', () => {
   it('use the state-* layer ids', () => {
-    expect(FIGURE_CHARACTERS).toHaveLength(4);
+    expect(FIGURE_CHARACTERS.map((c) => c.id)).toEqual(['builtin-investor', 'builtin-saver', 'builtin-founder', 'builtin-sam', 'builtin-company', 'builtin-bank', 'builtin-exchange']);
     for (const c of FIGURE_CHARACTERS) {
       for (const mood of MOODS) expect(svgFromDataUrl(c.dataUrl)).toContain(`id="state-${mood}"`);
     }
