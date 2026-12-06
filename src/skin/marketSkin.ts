@@ -12,6 +12,7 @@ import { formatLeverage, type Liquidation, type MarginView } from '../core/nodes
 import { NODE_RADIUS } from '../floor/floorLayout';
 import type { Point } from '../floor/bezier';
 import { roundRectPath } from './canvasUtil';
+import { numberInText, numberStyleOf, type NumberDrawContext } from './numberAnimator';
 import { drawOrderBlocks, ladderSettings, type LadderAnimator, type LadderSettings } from './orderBlocks';
 
 export type CardSide = 'above' | 'below' | 'left' | 'right';
@@ -92,6 +93,9 @@ function text(ctx: CanvasRenderingContext2D, value: string, x: number, y: number
 /** What the Order Blocks ladder needs to animate. */
 export interface LadderClock {
   animator: LadderAnimator;
+  /** Animated numbers (numberAnimator.ts); the card's price follows the
+   * node's `numberStyle` when this is given. */
+  numbers?: NumberDrawContext['animator'];
   nowMs: number;
   running: boolean;
 }
@@ -143,7 +147,19 @@ export function drawMarketCard(ctx: CanvasRenderingContext2D, node: NodeDef, sta
   // units traded since Day 1.
   text(ctx, symbol, 10, 17, 13, TEXT, 'left', 700);
   const nameW = ctx.measureText(symbol).width;
-  text(ctx, money(m.last), 18 + nameW, 17, 18, changeColor, 'left', 800);
+  const price = money(m.last);
+  const priceStyle = numberStyleOf(node.config.numberStyle);
+  if (clock.numbers && (priceStyle || typeof state.cuePopSeq === 'number')) {
+    clock.numbers.drawAnimatedNumber(ctx, `price:${node.id}`, price, numberInText(price)?.value ?? NaN, 18 + nameW, 17, {
+      align: 'left',
+      baseline: 'middle',
+      font: `800 18px ${FONT}`,
+      color: changeColor,
+      elapsedMs: clock.nowMs,
+      style: priceStyle,
+      state,
+    });
+  } else text(ctx, price, 18 + nameW, 17, 18, changeColor, 'left', 800);
   const sign = m.last >= open ? '+' : '-';
   const delta = `${m.last >= open ? '▲' : '▼'} ${sign}${money(Math.abs(m.last - open))} (${sign}${Math.abs(change).toFixed(2)}%)`;
   text(ctx, delta, 10, 37, 11, changeColor, 'left', 700);
@@ -361,7 +377,7 @@ export interface MarginBadge {
   elapsedMs: number;
 }
 
-function pill(ctx: CanvasRenderingContext2D, value: string, x: number, y: number, size: number, fill: string, color: string, stroke?: string): void {
+function pill(ctx: CanvasRenderingContext2D, value: string, x: number, y: number, size: number, fill: string, color: string, stroke?: string, animate?: { numbers: NumberDrawContext; key: string; state: RuntimeState; style: ReturnType<typeof numberStyleOf> }): void {
   ctx.font = `700 ${size}px ${FONT}`;
   const w = ctx.measureText(value).width + size;
   const h = size * 1.55;
@@ -373,7 +389,17 @@ function pill(ctx: CanvasRenderingContext2D, value: string, x: number, y: number
     ctx.lineWidth = 1.2;
     ctx.stroke();
   }
-  text(ctx, value, x, y + 0.5, size, color, 'center', 700);
+  if (animate) {
+    animate.numbers.animator.drawAnimatedNumber(ctx, animate.key, value, numberInText(value)?.value ?? NaN, x, y + 0.5, {
+      align: 'center',
+      baseline: 'middle',
+      font: `700 ${size}px ${FONT}`,
+      color,
+      elapsedMs: animate.numbers.elapsedMs,
+      style: animate.style,
+      state: animate.state,
+    });
+  } else text(ctx, value, x, y + 0.5, size, color, 'center', 700);
 }
 
 /** What the Agent owns under it (in its Order Book's unit), its role and mode
@@ -387,6 +413,7 @@ export function drawAgentReadout(
   radius: number,
   zoom: number,
   margin?: MarginBadge,
+  numbers?: NumberDrawContext,
 ): void {
   if (zoom < 0.35) return;
   // A margin call is shown even on an Agent whose holdings are hidden.
@@ -397,7 +424,9 @@ export function drawAgentReadout(
   const size = Math.max(8, 10.5 * zoom);
   const auto = agentIsAuto(node.config, state);
   ctx.save();
-  pill(ctx, `${formatMarket(held.cash, sym)} · ${held.shares} sh`, center.x, center.y + radius + size * 1.2, size, '#ffffff', '#0f172a', '#334155');
+  const style = numberStyleOf(node.config.numberStyle);
+  const animate = numbers && (style || typeof state.cuePopSeq === 'number') ? { numbers, key: `holdings:${node.id}`, state, style } : undefined;
+  pill(ctx, `${formatMarket(held.cash, sym)} · ${held.shares} sh`, center.x, center.y + radius + size * 1.2, size, '#ffffff', '#0f172a', '#334155', animate);
   const title = typeof node.config.title === 'string' && node.config.title.trim() ? node.config.title.trim() : AGENT_ROLES[agentRoleOf(node.config)].label;
   pill(ctx, `${title} · ${auto ? 'AUTO' : 'MANUAL'}`, center.x, center.y + radius + size * 3, size * 0.85, 'rgba(15, 23, 42, 0.8)', '#e2e8f0');
   const badge = !book ? { label: 'NO BOOK', color: '#b45309' } : ACTION_BADGE[String(state.action)];

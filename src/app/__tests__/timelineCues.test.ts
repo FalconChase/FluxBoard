@@ -187,3 +187,15 @@ describe('saved cues', () => {
     expect(scheduleCues([cue(5, 'book', 'pace:slow'), cue(2, 'book', 'view:ladder')], 400).map((c) => c.tick)).toEqual([5, 13]);
   });
 });
+
+describe('number pop cues', () => {
+  it('survive a save and bump the pop sequence each time they fire', async () => {
+    const { applyCueAction } = await import('../../core/cues');
+    const cues = normalizeCues([{ id: 'c1', atSec: 1, target: 'n1', action: 'do:pop' }, { id: 'c2', atSec: 2, target: 'n1', action: 'do:pop-hold' }]);
+    expect(cues.map((c) => c.action)).toEqual(['do:pop', 'do:pop-hold']);
+    const first = applyCueAction({}, 'do:pop');
+    const second = applyCueAction(first, 'do:pop-hold');
+    expect(first).toMatchObject({ cuePopSeq: 1, cuePopMode: 'punch' });
+    expect(second).toMatchObject({ cuePopSeq: 2, cuePopMode: 'hold' });
+  });
+});

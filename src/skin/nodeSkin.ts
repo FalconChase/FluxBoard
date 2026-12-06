@@ -8,6 +8,7 @@ import { roundRectPath, darkenHex } from './canvasUtil';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_DEFAULT_FONT_FAMILY } from './annotationIcons';
 import { NODE_ICON_DEFAULT_SIZE, type NodeIconSkin } from './SkinConfig';
 import { formatPeso, currencySymbol } from '../core/money';
+import { numberInText, numberStyleOf, type NumberDrawContext } from './numberAnimator';
 
 /**
  * Per-node-kind visual defaults (design doc §4.5, §2 property table:
@@ -206,6 +207,17 @@ export function getBadgeCount(node: NodeDef, state: RuntimeState): number | stri
   return undefined;
 }
 
+/** What a node's badge says, as text plus the number inside it, ignoring
+ * "hide the digit display" -- for a caption bound to a node (annotation
+ * `bindNodeId`). Undefined when the node has no live number. */
+export function readoutOf(node: NodeDef, state: RuntimeState): { text: string; value: number } | undefined {
+  const shown = getBadgeCount({ ...node, config: { ...node.config, hideBadge: false } }, state);
+  if (shown === undefined) return undefined;
+  const text = String(shown);
+  const value = typeof shown === 'number' ? shown : numberInText(text)?.value;
+  return value === undefined ? undefined : { text, value };
+}
+
 /** Operation node display formatting (build prompt "Display
  * Properties" — "Format: General Number | Currency ... a property on
  * the node, not a separate node type"). General Number rounds to 2
@@ -245,16 +257,43 @@ function drawBadge(
   count: number | string,
   zoom: number,
   accentColor: string,
+  /** Animated numbers (numberAnimator.ts): used when the node has a
+   * `numberStyle` or a Timeline cue has popped it; otherwise the badge
+   * draws exactly as it always has. */
+  numbers?: NumberDrawContext,
+  node?: NodeDef,
+  state?: RuntimeState,
 ): void {
   const text = String(count);
   const fontSize = Math.max(8, 10 * zoom);
-  ctx.font = `700 ${fontSize}px system-ui, sans-serif`;
+  const font = `700 ${fontSize}px system-ui, sans-serif`;
+  ctx.font = font;
   const textWidth = ctx.measureText(text).width;
   const paddingX = 5 * zoom;
   const height = fontSize + 5 * zoom;
   const width = Math.max(height, textWidth + paddingX * 2);
   const bx = center.x + radius * 0.68;
   const by = center.y - radius * 0.68;
+
+  const style = numberStyleOf(node?.config.numberStyle);
+  const cued = typeof state?.cuePopSeq === 'number' && state.cuePopSeq > 0;
+  const animated = !!(numbers && node && (style || cued));
+  const key = `badge:${node?.id}`;
+  let popped = false;
+  if (animated) {
+    // Sync first so a change this frame starts its pop before it is drawn.
+    const value = typeof count === 'number' ? count : (numberInText(text)?.value ?? NaN);
+    numbers.animator.syncValue(key, value, numbers.elapsedMs, style);
+    numbers.animator.syncCue(key, state, numbers.elapsedMs, style);
+    const scale = numbers.animator.popScale(key, numbers.elapsedMs);
+    if (scale !== 1) {
+      popped = true;
+      ctx.save();
+      ctx.translate(bx, by);
+      ctx.scale(scale, scale);
+      ctx.translate(-bx, -by);
+    }
+  }
 
   roundRectPath(ctx, bx - width / 2, by - height / 2, width, height, height / 2);
   ctx.fillStyle = '#ffffff';
@@ -263,10 +302,25 @@ function drawBadge(
   ctx.strokeStyle = accentColor;
   ctx.stroke();
 
-  ctx.fillStyle = '#1c1c1e';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(text, bx, by + 0.5 * zoom);
+  if (animated) {
+    const value = typeof count === 'number' ? count : (numberInText(text)?.value ?? NaN);
+    numbers.animator.drawAnimatedNumber(ctx, key, text, value, bx, by + 0.5 * zoom, {
+      align: 'center',
+      baseline: 'middle',
+      font,
+      color: '#1c1c1e',
+      elapsedMs: numbers.elapsedMs,
+      style,
+      state,
+      applyPop: false,
+    });
+  } else {
+    ctx.fillStyle = '#1c1c1e';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, bx, by + 0.5 * zoom);
+  }
+  if (popped) ctx.restore();
 }
 
 /**
@@ -369,6 +423,8 @@ export function drawNode(
   showPorts = true,
   /** A reactive character, drawn in place of the glyph or icon. */
   art?: () => void,
+  /** Animated badge numbers (numberAnimator.ts). */
+  numbers?: NumberDrawContext,
 ): void {
   const skin = nodeSkinDefaults[node.kind];
 
@@ -444,7 +500,7 @@ export function drawNode(
 
   const count = getBadgeCount(node, state);
   if (count !== undefined) {
-    drawBadge(ctx, center, radius, count, zoom, skin.stroke);
+    drawBadge(ctx, center, radius, count, zoom, skin.stroke, numbers, node, state);
   }
   // Two-way paths: items sent back by a refusing node and held here.
   const heldReturned = Array.isArray(state.returned) ? state.returned.length : 0;

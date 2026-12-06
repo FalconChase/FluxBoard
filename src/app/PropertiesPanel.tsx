@@ -41,7 +41,8 @@ import { theme } from './theme';
 import { MARKET_VERBS, PACE_VERBS, isPaceVerb, type MarketVerb, type PaceVerb } from '../core/market';
 import { isSideEdge } from '../core/nodes/margin';
 import { ProgressFields } from './ProgressFields';
-import { AgentFields, DeskFields, OrderBookFields } from './MarketFields';
+import { AgentFields, DeskFields, NumberStyleFields, OrderBookFields } from './MarketFields';
+import { numberStyleOf, type NumberStyleConfig } from '../skin/numberAnimator';
 import { nodeKindLabel } from '../skin/nodeSkin';
 
 interface PropertiesPanelProps {
@@ -172,6 +173,9 @@ const inputStyle: CSSProperties = {
   boxSizing: 'border-box',
 };
 const rowStyle: CSSProperties = { marginBottom: 10 };
+
+/** Nodes whose badge is a live number a caption can show. */
+const BINDABLE_KINDS: readonly NodeDef['kind'][] = ['counter', 'buffer', 'source', 'time', 'operation', 'salary', 'account', 'yield', 'debt'];
 const sectionTitleStyle: CSSProperties = {
   fontSize: 11,
   fontWeight: 700,
@@ -2709,6 +2713,7 @@ function CounterFields({
         />
         Hide digit display
       </label>
+      <NumberStyleFields value={numberStyleOf(node.config.numberStyle)} onChange={(numberStyle) => onChange({ numberStyle })} />
     </div>
   );
 }
@@ -4177,6 +4182,8 @@ function AnnotationProperties({
   const [iconSize, setIconSize] = useState(annotation?.iconSize ?? 18);
   const [badge, setBadge] = useState(annotation?.badge ?? false);
   const [badgeColor, setBadgeColor] = useState(annotation?.badgeColor ?? '#ffffff');
+  const [bindNodeId, setBindNodeId] = useState(annotation?.bindNodeId ?? '');
+  const [numberStyle, setNumberStyle] = useState<NumberStyleConfig | undefined>(numberStyleOf(annotation?.numberStyle));
   const [, setReactiveRevision] = useState(0);
 
   // Dragging and resizing on the canvas change these too.
@@ -4379,6 +4386,45 @@ function AnnotationProperties({
           }}
         />
       </div>
+
+      {isText && (
+        <>
+          <div style={rowStyle}>
+            <label style={labelStyle}>Bind value to node</label>
+            <select
+              aria-label="Bind value to node"
+              value={graph.getNode(bindNodeId) ? bindNodeId : ''}
+              style={inputStyle}
+              onChange={(e) => {
+                setBindNodeId(e.target.value);
+                annotationLayer.update(annotationId, { bindNodeId: e.target.value || undefined });
+              }}
+            >
+              <option value="">None (plain text)</option>
+              {graph
+                .getAllNodes()
+                .filter((n) => BINDABLE_KINDS.includes(n.kind))
+                .map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {`${nodeKindLabel(n.kind)} (${n.id})`}
+                  </option>
+                ))}
+            </select>
+            <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, margin: '4px 0 0' }}>
+              Shows that node's live number. Put {'{value}'} in the text to place it (e.g. “Balance: {'{value}'}”); with no text, the number is the whole caption.
+            </p>
+          </div>
+          {bindNodeId && (
+            <NumberStyleFields
+              value={numberStyle}
+              onChange={(next) => {
+                setNumberStyle(next);
+                annotationLayer.update(annotationId, { numberStyle: next });
+              }}
+            />
+          )}
+        </>
+      )}
 
       <div style={sectionTitleStyle}>Font</div>
       <div style={rowStyle}>
