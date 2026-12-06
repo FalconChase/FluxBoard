@@ -420,6 +420,12 @@ export class GuideAudio {
   /** Keeps what you hear in step with the Timeline clock; called every frame.
    * Clips are rescheduled after an edit, a seek or a stall. */
   sync(clockPlaying: boolean, clockSec: number): void {
+    // An offline export races the clock far faster than real time; the file's
+    // sound is mixed separately, so nothing is played aloud meanwhile.
+    if (this.monitorOff) {
+      this.player?.silence();
+      return;
+    }
     if (!clockPlaying) {
       this.player?.follow(false, clockSec);
       return;
@@ -439,6 +445,14 @@ export class GuideAudio {
       this.playedVersion = this.version;
     }
     this.player.follow(true, clockSec);
+  }
+
+  private monitorOff = false;
+
+  /** Turns the live speakers off or on, without touching the clips. */
+  setMonitorOff(off: boolean): void {
+    this.monitorOff = off;
+    if (off) this.player?.silence();
   }
 
   /** Silences everything without forgetting the clips (timeline closed). */

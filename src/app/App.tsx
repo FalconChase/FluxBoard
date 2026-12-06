@@ -56,7 +56,7 @@ import { SketchLayer, getSketchReshapePoints, applySketchReshapePoints, type Ske
 import { AnnotationLayer, type AnnotationIconKind } from './annotationLayer';
 import { OverlayClock } from './overlayClock';
 import { setVirtualNow } from './timeSource';
-import { chooseSaveTarget, frameCount, runOfflineExport } from './offlineExport';
+import { chooseSaveTarget, describeDrawProfile, formatDuration, describeTimings, frameCount, runOfflineExport } from './offlineExport';
 import { CueFields } from './CueFields';
 import { actionsFor, cueGroup, isOneShot } from '../core/cues';
 import { CueRunner, cueSeekPlan, cueTargets, cueTickAt, cuesEndSec, normalizeCues, roundCueSec, scheduleCues, sortCues, type TimelineCue } from './timelineCues';
@@ -1737,7 +1737,7 @@ export function App() {
   }
 
   /** Progress of a fast offline export; null when none is running. */
-  const [fastExport, setFastExport] = useState<{ frame: number; total: number; phase: string } | null>(null);
+  const [fastExport, setFastExport] = useState<{ frame: number; total: number; phase: string; stats?: string; etaSec?: number } | null>(null);
   const fastCancelRef = useRef(false);
 
   /** Manage -> Export Video (Fast Offline Render). The same take as Record
@@ -1761,6 +1761,7 @@ export function App() {
       const { sources, missing } = guideAudio.getExportSources();
       const audio = includeAudio ? sources : [];
       fastCancelRef.current = false;
+      guideAudio.setMonitorOff(true);
       setFastExport({ frame: 0, total: frameCount(end, exportSettings.fps), phase: 'Preparing' });
       stopSceneAnimation();
       overlayClock.pause();
@@ -1797,13 +1798,11 @@ export function App() {
         audio,
         save,
         isCancelled: () => fastCancelRef.current,
-        onProgress: (frame, total) => setFastExport({ frame, total, phase: 'Rendering' }),
-        renderFrame: async (index, timeSec) => {
+        onProgress: (frame, total, stats, etaSec) => setFastExport({ frame, total, phase: 'Rendering', stats, etaSec }),
+        renderFrame: (_index, timeSec) => {
           const ms = base + timeSec * 1000;
           setVirtualNow(ms);
           canvasApi?.renderFrameAt(ms);
-          // Let React and the UI breathe every so often (progress, Cancel).
-          if (index % 15 === 14) await new Promise<void>((resolve) => setTimeout(resolve, 0));
         },
       });
       if (result.cancelled) flashMessage('Export cancelled');
@@ -1814,7 +1813,8 @@ export function App() {
           result.audio === 'opus' ? 'sound is Opus (AAC unavailable)' : '',
           result.videoCodec !== 'avc' ? `video is ${result.videoCodec.toUpperCase()}, not H.264` : '',
         ].filter(Boolean);
-        flashMessage(`${result.path ? `Saved ${result.path}` : 'Saved'} — ${result.frames} frames in ${Math.round(result.seconds)} s${note.length ? ` (${note.join('; ')})` : ''}`);
+        console.info(`FluxBoard export finished: ${describeTimings(result.timings)}`);
+        flashMessage(`${result.path ? `Saved ${result.path}` : 'Saved'} — ${result.frames} frames in ${Math.round(result.seconds)} s (${describeTimings(result.timings)}; ${describeDrawProfile()})${note.length ? ` (${note.join('; ')})` : ''}`);
       }
     } catch (err) {
       console.error('FluxBoard: fast export failed', err);
@@ -1824,6 +1824,7 @@ export function App() {
       stopSceneAnimation();
       overlayClock.pause();
       setVirtualNow(null);
+      guideAudio.setMonitorOff(false);
       if (offline) canvasApi?.endOffline();
       overlayClock.seekSec(0);
       recordEndRef.current = null;
@@ -4309,6 +4310,8 @@ export function App() {
             <div style={{ height: 8, borderRadius: 4, background: '#3a4048', overflow: 'hidden' }}>
               <div style={{ width: `${(fastExport.frame / Math.max(1, fastExport.total)) * 100}%`, height: '100%', background: '#3b82f6' }} />
             </div>
+            {fastExport.etaSec !== undefined && <div style={{ fontSize: 13, color: '#e5e7eb', marginTop: 8 }}>About {formatDuration(fastExport.etaSec)} left</div>}
+            {fastExport.stats && <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 8, lineHeight: 1.4 }}>{fastExport.stats}</div>}
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 10 }}>
               <button
                 type="button"

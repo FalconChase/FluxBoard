@@ -66,6 +66,7 @@ import { scheduleMonthDays, scheduleAmounts, accountOverdraftLimit } from '../co
 import { normalizeMultiParts, collapseSelection, type Selection } from './selection';
 import { SketchLayer, getSketchReshapePoints, applySketchReshapePoints, type SketchAttachment, type SketchSegment } from './sketchLayer';
 import { AnnotationLayer, type Annotation, type AnnotationIconKind } from './annotationLayer';
+import { drawProfile } from './offlineExport';
 import { OverlayClock } from './overlayClock';
 import { SceneDirector, easeInOutCubic, unionBox, type DirectorWorld, type Spotlight } from './sceneDirector';
 import { drawSpotlight } from '../skin/spotlight';
@@ -487,6 +488,12 @@ const ANNOTATION_ICON_SIZE = 18;
 function offCamera(at: Point, iconSize: number, bounds: { minX: number; maxX: number; minY: number; maxY: number }): boolean {
   const reach = Math.max(iconSize * 4, 240);
   return at.x < bounds.minX - reach || at.x > bounds.maxX + reach || at.y < bounds.minY - reach || at.y > bounds.maxY + reach;
+}
+/** Generous half-extent of a text box: its longest line at a wide glyph width, or its stacked lines. */
+function textReach(label: string, fontSize: number): number {
+  const lines = label.split('\n');
+  const longest = lines.reduce((m, l) => Math.max(m, l.length), 0);
+  return (Math.max(longest * 0.75, lines.length * 1.5) * fontSize) / 4;
 }
 /** Node kinds drawn with a resizable chart card beside them. */
 const hasChartCard = (kind: NodeKind): boolean => kind === 'orderbook' || kind === 'progress';
@@ -922,6 +929,39 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     // itself, so renaming/re-importing under a new id naturally gets
     // its own fresh load.
     const customIconImageCache = new Map<string, HTMLImageElement>();
+    // Pictures are SVG, which the browser re-draws from its vector
+    // description on every drawImage. While recording or exporting, each one
+    // is drawn once into a bitmap at its on-screen size and reused, within
+    // a memory budget (least recently used goes first).
+    const RASTER_BUDGET_PX = 90_000_000;
+    const rasters = new Map<string, HTMLCanvasElement>();
+    let rasterPx = 0;
+    function rasterOf(id: string, img: HTMLImageElement, w: number, h: number): CanvasImageSource {
+      if (!img.src.startsWith('data:image/svg') || w < 1 || h < 1) return img;
+      // Sizes round up to steps of about 9%, so a slow glide keeps hitting the same bitmap.
+      const step = (n: number): number => Math.min(4096, Math.ceil(Math.pow(2, Math.ceil(Math.log2(n) * 8) / 8)));
+      const pw = step(w);
+      const ph = Math.max(1, Math.round((pw * h) / w));
+      const key = `${id}:${pw}x${ph}`;
+      const known = rasters.get(key);
+      if (known) {
+        rasters.delete(key);
+        rasters.set(key, known);
+        return known;
+      }
+      const bitmap = document.createElement('canvas');
+      bitmap.width = pw;
+      bitmap.height = ph;
+      bitmap.getContext('2d')?.drawImage(img, 0, 0, pw, ph);
+      rasters.set(key, bitmap);
+      rasterPx += pw * ph;
+      for (const [oldKey, old] of rasters) {
+        if (rasterPx <= RASTER_BUDGET_PX || oldKey === key) break;
+        rasters.delete(oldKey);
+        rasterPx -= old.width * old.height;
+      }
+      return bitmap;
+    }
     function getCustomIconImage(id: string, dataUrl: string): HTMLImageElement {
       let img = customIconImageCache.get(id);
       if (!img) {
@@ -1628,7 +1668,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
 
     let lastZoomFrameMs = nowMs();
     function frame(nowMs: number): void {
+      const profileStart = performance.now();
       onFrameRef.current?.();
+      const profileAfterApp = performance.now();
       /** Recording or preview: the content only, no editing aids. */
       const clean = captureRef.current !== null || previewRef.current;
       const sinceLastMs = Math.min(100, Math.max(0, nowMs - lastZoomFrameMs));
@@ -2359,6 +2401,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // the callout rings, which are there to draw the eye.
       const bright = (a: Annotation): boolean => a.kind === 'callout' || !!a.aboveSpotlight;
       const underSpotlight = onBoard.filter((a) => !bright(a));
+      const profileAnnotations = performance.now();
       for (const annotation of [...underSpotlight, null, ...onBoard.filter(bright), ...ordered.slice(onBoard.length)]) {
         if (!annotation) {
           drawSceneSpotlight();
@@ -2368,6 +2411,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // A picture or icon well outside the camera costs nothing: it is not
         // even timed. (Text and media can be large, so they always go on.)
         if (!onScreen && annotation.kind === 'custom' && offCamera(annotation.position, annotation.iconSize ?? ANNOTATION_ICON_SIZE, bounds)) continue;
+        // Plain text boxes too: sized generously from their longest line, so a box that could still reach the view is kept.
+        if (!onScreen && annotation.kind === 'text' && !annotation.bindNodeId && annotation.label && offCamera(annotation.position, textReach(annotation.label, annotation.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE), bounds)) continue;
         const screen = onScreen ? screenPoint(exportRect, annotation.position) : camera.worldToScreen(annotation.position, viewport);
         /** Screen pixels per annotation size unit. */
         const zoom = onScreen ? screenScale(exportRect) : camera.zoom;
@@ -2605,7 +2650,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
               const boxSize = r * 1.6;
               const w = aspect >= 1 ? boxSize : boxSize * aspect;
               const h = aspect >= 1 ? boxSize / aspect : boxSize;
-              ctx!.drawImage(img, screen.x - w / 2, screen.y - h / 2, w, h);
+              ctx!.drawImage(clean ? rasterOf(entry.id, img, w, h) : img, screen.x - w / 2, screen.y - h / 2, w, h);
             } else {
               // Still loading -- a faint placeholder ring so the drop
               // isn't invisible for the one/two frames before the
@@ -2712,6 +2757,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         ctx!.restore(); // outer per-annotation timeframe-alpha wrapper
       }
 
+      const profileAnnotationsEnd = performance.now();
       mediaStore.endFrame();
 
       // FBP014 (2026-09-05): the marquee rectangle itself, drawn last
@@ -2754,6 +2800,12 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         drawDockGapHud(ctx!, dockGapHud.screenPoint, dockGapHud.gapWorld);
       }
 
+      if (offlineRef.current) {
+        drawProfile.frames += 1;
+        drawProfile.totalMs += performance.now() - profileStart;
+        drawProfile.appMs += profileAfterApp - profileStart;
+        drawProfile.annotationsMs += profileAnnotationsEnd - profileAnnotations;
+      }
       if (!offlineRef.current) raf = requestAnimationFrame(frame);
     }
     raf = requestAnimationFrame(frame);

@@ -38,3 +38,30 @@ describe('virtual time', () => {
     expect(nowMs()).toBeGreaterThan(0);
   });
 });
+
+describe('export diagnostics and yielding', () => {
+  it('describes where the time went as percentages', async () => {
+    const { describeTimings } = await import('../offlineExport');
+    expect(describeTimings({ drawMs: 600, encodeAddMs: 300, yieldMs: 50, audioMs: 50 })).toBe('draw 60% · encode 30% · yield 5% · audio 5%');
+  });
+
+  it('updates progress once per video second at 60 fps', async () => {
+    const { PROGRESS_EVERY_FRAMES } = await import('../offlineExport');
+    expect(PROGRESS_EVERY_FRAMES).toBe(60);
+  });
+
+});
+
+describe('time left', () => {
+  it('formats minutes and seconds', async () => {
+    const { formatDuration } = await import('../offlineExport');
+    expect(formatDuration(500)).toBe('8 min 20 s');
+    expect(formatDuration(45)).toBe('45 s');
+    expect(formatDuration(61)).toBe('1 min 01 s');
+  });
+  it('smooths the frame rate', async () => {
+    const { smoothRate } = await import('../offlineExport');
+    expect(smoothRate(null, 40)).toBe(40);
+    expect(smoothRate(40, 20)).toBeCloseTo(34, 5);
+  });
+});

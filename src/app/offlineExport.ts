@@ -26,6 +26,70 @@ export function audioSlice(n: number, length: number, rate = AUDIO_RATE, sliceSe
 /** Whole slices of sound that should already be in the file once the video has reached `videoSec`. */
 export const slicesDueBy = (videoSec: number, sliceSec = AUDIO_SLICE_SEC): number => Math.floor(videoSec / sliceSec + 1e-9) + 1;
 
+/** Time spent per stage, in ms, summed over the whole export. */
+export interface ExportTimings {
+  drawMs: number;
+  encodeAddMs: number;
+  yieldMs: number;
+  audioMs: number;
+}
+
+/** "draw 62% · encode 31% · yield 4% · audio 3%" */
+export function describeTimings(t: ExportTimings): string {
+  const total = Math.max(1, t.drawMs + t.encodeAddMs + t.yieldMs + t.audioMs);
+  const pct = (ms: number): string => `${Math.round((ms / total) * 100)}%`;
+  return `draw ${pct(t.drawMs)} · encode ${pct(t.encodeAddMs)} · yield ${pct(t.yieldMs)} · audio ${pct(t.audioMs)}`;
+}
+
+/** Hands control back to the event loop without a timer, so a minimized or
+ * covered window (where timers are throttled to about 1 s) can't slow the export. */
+export function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      channel.port1.close();
+      resolve();
+    };
+    channel.port2.postMessage(0);
+  });
+}
+
+/** Frames between UI updates: once per video second at 60 fps. */
+export const PROGRESS_EVERY_FRAMES = 60;
+/** Frames between yields to the event loop (progress, Cancel). */
+export const YIELD_EVERY_FRAMES = 15;
+
+/** Where the draw time goes inside the canvas, summed over the export (filled by FluxCanvas). */
+export const drawProfile = { frames: 0, totalMs: 0, annotationsMs: 0, appMs: 0 };
+export const resetDrawProfile = (): void => {
+  drawProfile.frames = drawProfile.totalMs = drawProfile.annotationsMs = drawProfile.appMs = 0;
+};
+/** "per frame: draw 9.1 ms (pictures & text 6.2, app logic 0.8)" */
+export function describeDrawProfile(): string {
+  const n = Math.max(1, drawProfile.frames);
+  const f = (ms: number): string => (ms / n).toFixed(1);
+  return `per frame: draw ${f(drawProfile.totalMs)} ms (pictures & text ${f(drawProfile.annotationsMs)}, app logic ${f(drawProfile.appMs)})`;
+}
+
+/** "8 min 20 s", "45 s" */
+export function formatDuration(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  const m = Math.floor(s / 60);
+  return m > 0 ? `${m} min ${String(s % 60).padStart(2, '0')} s` : `${s} s`;
+}
+
+/** Blends the frame rate of the latest stretch into the running estimate, so the
+ * time left follows the speed of the scenes being drawn now without jumping about. */
+export function smoothRate(previous: number | null, latest: number, weight = 0.3): number {
+  return previous === null ? latest : previous * (1 - weight) + latest * weight;
+}
+
+/** Measured on a 1080p60 H.264 test: asking for hardware with 'quality' latency ran at
+ * about 32 fps, while leaving the choice to the browser with 'realtime' ran at 40-46 fps.
+ * So the browser picks the encoder, and the speed mode is 'realtime'. */
+export type Acceleration = 'no-preference';
+export const chooseAcceleration = async (): Promise<Acceleration> => 'no-preference';
+
 export interface SaveTarget {
   target: BufferTarget | StreamTarget;
   /** Closes the file; resolves with where it went (or the name for a browser download). */
@@ -105,7 +169,7 @@ export interface OfflineExportOptions {
   save: SaveTarget;
   /** Moves the board to `timeSec` and draws it into `canvas`. */
   renderFrame: (index: number, timeSec: number) => Promise<void> | void;
-  onProgress: (frame: number, total: number) => void;
+  onProgress: (frame: number, total: number, stats: string, etaSec: number) => void;
   isCancelled: () => boolean;
 }
 
@@ -117,6 +181,8 @@ export interface OfflineExportResult {
   audio: 'aac' | 'opus' | 'none' | 'unavailable';
   videoCodec: string;
   seconds: number;
+  acceleration: Acceleration;
+  timings: ExportTimings;
 }
 
 /** Encodes the whole video. Throws if the webview can't encode video at all. */
@@ -142,9 +208,13 @@ export async function runOfflineExport(o: OfflineExportOptions): Promise<Offline
     copy.imageSmoothingQuality = 'high';
   }
 
+  const acceleration = await chooseAcceleration();
+  console.info(`FluxBoard export: ${videoCodec.toUpperCase()} ${outW}x${outH} @ ${fps} fps, ${(bitrate / 1e6).toFixed(0)} Mbps, encoder: browser's choice, realtime mode`);
+  const timings: ExportTimings = { drawMs: 0, encodeAddMs: 0, yieldMs: 0, audioMs: 0 };
+  resetDrawProfile();
   const total = frameCount(o.durationSec, fps);
   const output = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target: o.save.target });
-  const video = new CanvasSource(frameCanvas, { codec: videoCodec, bitrate, keyFrameInterval: 2 });
+  const video = new CanvasSource(frameCanvas, { codec: videoCodec, bitrate, keyFrameInterval: 2, hardwareAcceleration: acceleration, latencyMode: 'realtime' });
   output.addVideoTrack(video, { frameRate: fps });
 
   let audioKind: OfflineExportResult['audio'] = 'none';
@@ -153,7 +223,9 @@ export async function runOfflineExport(o: OfflineExportOptions): Promise<Offline
   if (o.audio.length > 0) {
     const codec = await getFirstEncodableAudioCodec(['aac', 'opus'], { numberOfChannels: 2, sampleRate: AUDIO_RATE, bitrate: AUDIO_BITS_PER_SECOND });
     if (codec) {
+      const mixStart = performance.now();
       mix = await renderAudioMix(o.audio, total / fps, AUDIO_RATE);
+      timings.audioMs += performance.now() - mixStart;
       audioSource = new AudioBufferSource({ codec, bitrate: AUDIO_BITS_PER_SECOND });
       output.addAudioTrack(audioSource);
       audioKind = codec === 'aac' ? 'aac' : 'opus';
@@ -174,19 +246,34 @@ export async function runOfflineExport(o: OfflineExportOptions): Promise<Offline
   await output.start();
   let sliceNext = 0;
   let done = 0;
+  let stage = 'starting';
+  let rate: number | null = null;
+  let lapAt = performance.now();
+  let lapFrames = 0;
+  const now = (): number => performance.now();
+  const heapMb = (): string => {
+    const mem = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
+    return mem ? `, ${Math.round(mem.usedJSHeapSize / 1048576)} MB heap` : '';
+  };
+  const finishedTimings = (): number => (now() - startedAt) / 1000;
   try {
     for (let i = 0; i < total; i++) {
       if (o.isCancelled()) {
         await output.cancel();
         await o.save.abort();
-        return { cancelled: true, frames: i, audio: audioKind, videoCodec, seconds: (performance.now() - startedAt) / 1000 };
+        return { cancelled: true, frames: i, audio: audioKind, videoCodec, seconds: finishedTimings(), acceleration, timings };
       }
       const t = frameTimeSec(i, fps);
+      stage = 'drawing';
+      let mark = now();
       await o.renderFrame(i, t);
       if (copy) {
         const { sx, sy, sw, sh } = centeredCrop(o.canvas.width, o.canvas.height, outW / outH);
         copy.drawImage(o.canvas, sx, sy, sw, sh, 0, 0, outW, outH);
       }
+      timings.drawMs += now() - mark;
+      stage = 'encoding';
+      mark = now();
       await video.add(t, 1 / fps);
       done = i + 1;
       // Keep the sound level with the picture, so the file stays interleaved.
@@ -195,19 +282,38 @@ export async function runOfflineExport(o: OfflineExportOptions): Promise<Offline
         if (!part) break;
         await audioSource.add(part);
       }
-      if (done % 15 === 0 || done === total) o.onProgress(done, total);
+      timings.encodeAddMs += now() - mark;
+      if (done % PROGRESS_EVERY_FRAMES === 0 || done === total) {
+        const at = now();
+        const secs = Math.max(0.001, (at - startedAt) / 1000);
+        const lapSec = Math.max(0.001, (at - lapAt) / 1000);
+        rate = smoothRate(rate, (done - lapFrames) / lapSec);
+        lapAt = at;
+        lapFrames = done;
+        o.onProgress(done, total, `${(done / secs).toFixed(0)} frames/s · ${describeTimings(timings)} · ${describeDrawProfile()}`, (total - done) / Math.max(1, rate));
+      }
+      if (done % YIELD_EVERY_FRAMES === 0) {
+        stage = 'yielding';
+        mark = now();
+        await yieldToEventLoop();
+        timings.yieldMs += now() - mark;
+      }
     }
+    stage = 'finishing the file';
+    const tail = now();
     while (audioSource) {
       const part = slice(sliceNext++);
       if (!part) break;
       await audioSource.add(part);
     }
     await output.finalize();
+    timings.encodeAddMs += now() - tail;
   } catch (err) {
     await output.cancel().catch(() => undefined);
     await o.save.abort();
-    throw err;
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new Error(`stopped at frame ${(done + 1).toLocaleString()} of ${total.toLocaleString()} (${frameTimeSec(done, fps).toFixed(1)} s) while ${stage}${heapMb()}: ${reason}`);
   }
   const path = await o.save.finish();
-  return { cancelled: false, path, frames: done, audio: audioKind, videoCodec, seconds: (performance.now() - startedAt) / 1000 };
+  return { cancelled: false, path, frames: done, audio: audioKind, videoCodec, seconds: finishedTimings(), acceleration, timings };
 }
