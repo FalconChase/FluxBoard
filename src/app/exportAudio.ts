@@ -213,3 +213,27 @@ export async function createExportAudio(
     },
   };
 }
+
+/** Mixes every clip at its exact timeline position into one stereo buffer,
+ * faster than real time: the sound for a fast offline export. `durationSec`
+ * is the length of the video; sound past it is cut. */
+export async function renderAudioMix(sources: readonly ExportAudioSource[], durationSec: number, sampleRate = 48_000): Promise<AudioBuffer> {
+  const ctx = new OfflineAudioContext(2, Math.max(1, Math.ceil(durationSec * sampleRate)), sampleRate);
+  const files = new Map<string, Promise<AudioBuffer>>();
+  const load = (url: string): Promise<AudioBuffer> => {
+    const known = files.get(url);
+    if (known) return known;
+    const next = fetch(url).then(async (r) => ctx.decodeAudioData(await r.arrayBuffer()));
+    files.set(url, next);
+    return next;
+  };
+  const blocks: LoadedBlock[] = await Promise.all(
+    sources.map(async ({ url, ...clip }) => {
+      const buffer = await load(url);
+      const left = Math.max(0, buffer.duration - (clip.sourceOffsetSec ?? 0));
+      return { ...clip, durationSec: Math.min(clip.durationSec ?? left, left), buffer };
+    }),
+  );
+  createScheduler(ctx, ctx.destination, () => blocks).startAt(0, 0);
+  return ctx.startRendering();
+}

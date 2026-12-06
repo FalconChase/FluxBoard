@@ -309,6 +309,8 @@ interface RibbonProps {
   onToggleSceneAnimation: () => void;
   /** Records every scene from the start and stops by itself. */
   onRecordFromStart: () => void;
+  /** Fast offline render of the whole video, not in real time. */
+  onExportVideoFast: () => void;
   onPlayFromStart: () => void;
   onInsertMedia: () => void;
   mediaDefaults: MediaDefaults;
@@ -447,6 +449,7 @@ export function Ribbon({
   canAnimateScenes,
   onToggleSceneAnimation,
   onRecordFromStart,
+  onExportVideoFast,
   onPlayFromStart,
   onInsertMedia,
   mediaDefaults,
@@ -856,6 +859,17 @@ export function Ribbon({
                 }
                 disabled={recordEnd.endSec <= 0 || isRecordingVideo}
                 onClick={onRecordFromStart}
+                icon={<ExportIcon />}
+              />
+              <RibbonIconButton
+                label="Export Video"
+                title={
+                  recordEnd.endSec > 0
+                    ? 'Fast Offline Render: renders every frame as fast as this computer can (no real-time wait) and saves an MP4 with the guide audio mixed in. Uses the format, quality and FPS shown here'
+                    : 'Add a scene, a timed caption or guide audio first'
+                }
+                disabled={recordEnd.endSec <= 0 || isRecordingVideo}
+                onClick={onExportVideoFast}
                 icon={<ExportIcon />}
               />
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4, justifyContent: 'center', marginLeft: 4 }}>

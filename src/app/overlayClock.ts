@@ -24,6 +24,8 @@
  * readout live while playing -- this class itself never schedules
  * anything.
  */
+import { nowMs } from './timeSource';
+
 export class OverlayClock {
   private accumulatedMs = 0;
   private playing = false;
@@ -39,12 +41,12 @@ export class OverlayClock {
    * whatever it was the moment `pause()` was called otherwise. */
   getElapsedMs(): number {
     if (!this.playing) return this.accumulatedMs;
-    return this.accumulatedMs + Math.max(0, performance.now() - this.playStartWallMs);
+    return this.accumulatedMs + Math.max(0, nowMs() - this.playStartWallMs);
   }
 
   /** False while paused, and during a delayed start's lead-in. */
   isRolling(): boolean {
-    return this.playing && performance.now() >= this.playStartWallMs;
+    return this.playing && nowMs() >= this.playStartWallMs;
   }
 
   getElapsedSec(): number {
@@ -55,7 +57,7 @@ export class OverlayClock {
    * line the picture up with audio scheduled the same time ahead. */
   play(delayMs = 0): void {
     if (this.playing) return;
-    this.playStartWallMs = performance.now() + delayMs;
+    this.playStartWallMs = nowMs() + delayMs;
     this.playing = true;
     // Starting off counts too: the Timeline may have moved while paused.
     this.seek = { version: this.seek.version + 1, sec: this.accumulatedMs / 1000 };
@@ -82,7 +84,7 @@ export class OverlayClock {
   seekMs(ms: number): void {
     const clamped = Math.max(0, ms);
     this.accumulatedMs = clamped;
-    if (this.playing) this.playStartWallMs = performance.now();
+    if (this.playing) this.playStartWallMs = nowMs();
     this.seek = { version: this.seek.version + 1, sec: clamped / 1000 };
   }
 

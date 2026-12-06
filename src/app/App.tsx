@@ -55,6 +55,8 @@ import {
 import { SketchLayer, getSketchReshapePoints, applySketchReshapePoints, type Sketch, type SketchAttachment, type SketchSegment } from './sketchLayer';
 import { AnnotationLayer, type AnnotationIconKind } from './annotationLayer';
 import { OverlayClock } from './overlayClock';
+import { setVirtualNow } from './timeSource';
+import { chooseSaveTarget, frameCount, runOfflineExport } from './offlineExport';
 import { CueFields } from './CueFields';
 import { actionsFor, cueGroup, isOneShot } from '../core/cues';
 import { CueRunner, cueSeekPlan, cueTargets, cueTickAt, cuesEndSec, normalizeCues, roundCueSec, scheduleCues, sortCues, type TimelineCue } from './timelineCues';
@@ -1732,6 +1734,105 @@ export function App() {
    * play every scene, caption and the voiceover, and stop by itself. */
   async function handleRecordFromStart(): Promise<void> {
     await runTake();
+  }
+
+  /** Progress of a fast offline export; null when none is running. */
+  const [fastExport, setFastExport] = useState<{ frame: number; total: number; phase: string } | null>(null);
+  const fastCancelRef = useRef(false);
+
+  /** Manage -> Export Video (Fast Offline Render). The same take as Record
+   * from Start (scenes, cues, captions, sim from Day 1) but stepped on a
+   * virtual clock of exactly 1/fps per frame, so it renders as fast as the
+   * machine can draw and encode instead of in real time. The sound is mixed
+   * offline at its exact timeline positions. */
+  async function handleExportVideoFast(): Promise<void> {
+    if (recordingRef.current || recordingBusyRef.current || previewTakeRef.current) return;
+    const end = plannedRecordingEnd().endSec;
+    if (end <= 0) return;
+    recordingBusyRef.current = true;
+    const canvasApi = fluxCanvasRef.current;
+    let offline = false;
+    let toggledRun = false;
+    const wasRunning = isRunning;
+    try {
+      const name = projects.find((p) => p.id === activeProjectIdRef.current)?.name ?? 'fluxboard';
+      const save = await chooseSaveTarget(name);
+      if (!save) return;
+      const { sources, missing } = guideAudio.getExportSources();
+      const audio = includeAudio ? sources : [];
+      fastCancelRef.current = false;
+      setFastExport({ frame: 0, total: frameCount(end, exportSettings.fps), phase: 'Preparing' });
+      stopSceneAnimation();
+      overlayClock.pause();
+      overlayClock.seekSec(0);
+      const first = cameraScenes[0];
+      if (first) jumpToSceneView(first, { blend: false, clock: () => 0 });
+      await prepareCapture();
+      const canvas = canvasApi?.getCanvas();
+      if (!canvas) throw new Error('The canvas is not ready');
+      await Promise.all(annotationLayer.getAll().flatMap((a) => (a.media ? [mediaStore.load(a.media)] : [])));
+      simFiresCuesRef.current = true;
+      canvasApi?.restartSim(cueTickAt(cuesRef.current, 0, tickIntervalMs), scheduleCues(cuesRef.current, tickIntervalMs));
+      autosave.markDirty();
+      await nextFrame();
+      if (first) startScenePlaybackAt(0);
+      recordEndRef.current = end;
+      if (!wasRunning) {
+        canvasApi?.toggleRunning();
+        toggledRun = true;
+      }
+      // From here the render loop is ours: a virtual clock, one fixed step per frame.
+      canvasApi?.beginOffline();
+      offline = true;
+      const base = performance.now();
+      setVirtualNow(base);
+      canvasApi?.renderFrameAt(base);
+      overlayClock.play();
+      setFastExport((p) => (p ? { ...p, phase: 'Rendering' } : p));
+      const result = await runOfflineExport({
+        canvas,
+        format: videoFormat,
+        settings: exportSettings,
+        durationSec: end,
+        audio,
+        save,
+        isCancelled: () => fastCancelRef.current,
+        onProgress: (frame, total) => setFastExport({ frame, total, phase: 'Rendering' }),
+        renderFrame: async (index, timeSec) => {
+          const ms = base + timeSec * 1000;
+          setVirtualNow(ms);
+          canvasApi?.renderFrameAt(ms);
+          // Let React and the UI breathe every so often (progress, Cancel).
+          if (index % 15 === 14) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        },
+      });
+      if (result.cancelled) flashMessage('Export cancelled');
+      else {
+        const note = [
+          audio.length > 0 && missing > 0 ? `${missing} audio block${missing === 1 ? '' : 's'} not found, left silent` : '',
+          result.audio === 'unavailable' ? 'this window cannot encode audio — saved without sound' : '',
+          result.audio === 'opus' ? 'sound is Opus (AAC unavailable)' : '',
+          result.videoCodec !== 'avc' ? `video is ${result.videoCodec.toUpperCase()}, not H.264` : '',
+        ].filter(Boolean);
+        flashMessage(`${result.path ? `Saved ${result.path}` : 'Saved'} — ${result.frames} frames in ${Math.round(result.seconds)} s${note.length ? ` (${note.join('; ')})` : ''}`);
+      }
+    } catch (err) {
+      console.error('FluxBoard: fast export failed', err);
+      flashMessage(`Fast export failed — ${err instanceof Error ? err.message : String(err)}. Record from Start still works`);
+    } finally {
+      // Pause on the virtual clock first so the banked position is exact.
+      stopSceneAnimation();
+      overlayClock.pause();
+      setVirtualNow(null);
+      if (offline) canvasApi?.endOffline();
+      overlayClock.seekSec(0);
+      recordEndRef.current = null;
+      endCueTake();
+      canvasApi?.setCapture(null);
+      if (toggledRun) canvasApi?.toggleRunning();
+      setFastExport(null);
+      recordingBusyRef.current = false;
+    }
   }
 
   /** The same take as Record from Start, watched in the presentation
@@ -3975,6 +4076,7 @@ export function App() {
         canAnimateScenes={cameraScenes.length > 0}
         onToggleSceneAnimation={handleToggleSceneAnimation}
         onRecordFromStart={() => void handleRecordFromStart()}
+        onExportVideoFast={() => void handleExportVideoFast()}
         onPlayFromStart={() => void handlePlayFromStart()}
         onInsertMedia={() => void handleInsertMedia()}
         mediaDefaults={mediaDefaults}
@@ -4192,6 +4294,35 @@ export function App() {
         />
       )}
       </div>
+      {fastExport && (
+        <div style={{ position: 'fixed', inset: 0, zIndex: 10002, display: 'flex', alignItems: 'flex-end', justifyContent: 'center', paddingBottom: 28, pointerEvents: 'auto', background: 'rgba(0,0,0,0.25)' }}>
+          <div
+            role="status"
+            aria-live="polite"
+            style={{ width: 460, padding: '14px 18px', borderRadius: 10, background: '#1f2328', color: '#fff', fontFamily: 'system-ui, sans-serif', boxShadow: '0 8px 32px rgba(0,0,0,0.5)' }}
+          >
+            <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
+              {fastExport.phase === 'Rendering'
+                ? `Rendering frame ${fastExport.frame.toLocaleString()} / ${fastExport.total.toLocaleString()} — ${Math.floor((fastExport.frame / Math.max(1, fastExport.total)) * 100)}% complete`
+                : 'Preparing the export…'}
+            </div>
+            <div style={{ height: 8, borderRadius: 4, background: '#3a4048', overflow: 'hidden' }}>
+              <div style={{ width: `${(fastExport.frame / Math.max(1, fastExport.total)) * 100}%`, height: '100%', background: '#3b82f6' }} />
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 10 }}>
+              <button
+                type="button"
+                onClick={() => {
+                  fastCancelRef.current = true;
+                }}
+                style={{ padding: '5px 14px', borderRadius: 6, border: '1px solid #6b7280', background: 'transparent', color: '#fff', cursor: 'pointer', fontSize: 12 }}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {saveToast && (
         <div
           role="status"

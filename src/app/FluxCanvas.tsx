@@ -1,3 +1,4 @@
+import { nowMs } from './timeSource';
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import { Camera, type Viewport } from '../floor/camera';
 import { NODE_RADIUS, bodyGap, type AnchorHit, type FloorLayout } from '../floor/floorLayout';
@@ -404,6 +405,12 @@ export interface FluxCanvasHandle {
   /** Record mode: render at the export's own resolution with editing aids
    * hidden. null returns to the normal editing view. */
   setCapture: (format: VideoFormat | null) => void;
+  /** Fast offline export: stops the live render loop so frames can be drawn by hand... */
+  beginOffline: () => void;
+  /** ...one at a time with a virtual timestamp (ms, the same clock as `timeSource`)... */
+  renderFrameAt: (ms: number) => void;
+  /** ...and puts the live render loop back. */
+  endOffline: () => void;
   jumpToCamera: (
     x: number,
     y: number,
@@ -728,6 +735,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
   sceneSpansRef.current = sceneSpans;
   const zoomEaseRef = useRef(new ZoomEase());
   const captureRef = useRef<VideoFormat | null>(null);
+  /** True while a fast offline export steps the render loop itself. */
+  const offlineRef = useRef(false);
+  const offlineControlRef = useRef<{ pause: () => void; step: (ms: number) => void; resume: () => void } | null>(null);
   const resizeRef = useRef<() => void>(() => {});
   function setCapture(format: VideoFormat | null): void {
     captureRef.current = format;
@@ -792,7 +802,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       toX: x,
       toY: y,
       toZoom: zoom,
-      startMs: performance.now(),
+      startMs: nowMs(),
       durationMs: CAMERA_SCENE_TRANSITION_DURATIONS_MS[transition.speed ?? 'normal'],
     };
   }
@@ -866,7 +876,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     driverRef.current?.resync();
   }
 
-  useImperativeHandle(ref, () => ({ directScene, restartSim, applyCueOps, setCueSchedule, seekSim, holdSim, getNodeState, commandNode, getSimState, setSimState, toggleRunning, getCameraSnapshot, jumpToCamera, setCapture, getCanvas: () => canvasRef.current }));
+  useImperativeHandle(ref, () => ({ directScene, restartSim, applyCueOps, setCueSchedule, seekSim, holdSim, getNodeState, commandNode, getSimState, setSimState, toggleRunning, getCameraSnapshot, jumpToCamera, setCapture, getCanvas: () => canvasRef.current, beginOffline: () => offlineControlRef.current?.pause(), renderFrameAt: (ms: number) => offlineControlRef.current?.step(ms), endOffline: () => offlineControlRef.current?.resume() }));
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -1558,7 +1568,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       drawSpotlight(ctx!, spotLevel, rects, paths, camera.zoom);
     }
 
-    let lastZoomFrameMs = performance.now();
+    let lastZoomFrameMs = nowMs();
     function frame(nowMs: number): void {
       onFrameRef.current?.();
       /** Recording or preview: the content only, no editing aids. */
@@ -2670,9 +2680,22 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         drawDockGapHud(ctx!, dockGapHud.screenPoint, dockGapHud.gapWorld);
       }
 
-      raf = requestAnimationFrame(frame);
+      if (!offlineRef.current) raf = requestAnimationFrame(frame);
     }
     raf = requestAnimationFrame(frame);
+    // Fast offline export drives `frame` by hand with a virtual clock.
+    offlineControlRef.current = {
+      pause: () => {
+        offlineRef.current = true;
+        cancelAnimationFrame(raf);
+      },
+      step: (ms) => frame(ms),
+      resume: () => {
+        offlineRef.current = false;
+        cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(frame);
+      },
+    };
 
     // --- Pointer interaction state machine ---
     // A click (movement under the threshold) selects/deselects or
