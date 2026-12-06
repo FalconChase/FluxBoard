@@ -371,7 +371,7 @@ function building(kind: Building, mood: Mood): string {
     for (let y = 58; y <= 192; y += 22) for (const x of [79, 95, 111]) wins += windowAt(x, y, 10, 14, litFor(mood, i++));
     return (
       ground +
-      stroke('M100 18V3M95 8h10', 1.6) +
+      stroke('M100 18V2', 1.8) +
       form({ points: [[82, 18], [118, 18], [118, 40], [82, 40]], tension: 0 }) +
       form({ points: [[70, 40], [130, 40], [130, 250], [70, 250]], tension: 0, hatch: 5 }) +
       wins +
