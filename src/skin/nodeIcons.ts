@@ -286,25 +286,22 @@ const operation: IconDrawFn = (ctx, cx, cy, size) => {
   ctx.stroke();
 };
 
-/** Salary (Economics, 2026-10-24) — a peso sign: a P-shaped stem and
- * bowl with two horizontal bars through it. */
+/** Salary (Economics, 2026-10-24) — a US dollar sign (default currency
+ * glyph): an S-curve with one vertical bar through it. */
 const salary: IconDrawFn = (ctx, cx, cy, size) => {
   const s = size * 0.5;
   ctx.lineWidth = Math.max(1.5, size * 0.13);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.beginPath();
-  ctx.moveTo(cx - s * 0.45, cy + s);
-  ctx.lineTo(cx - s * 0.45, cy - s);
-  ctx.lineTo(cx + s * 0.15, cy - s);
-  ctx.arc(cx + s * 0.15, cy - s * 0.4, s * 0.6, -Math.PI / 2, Math.PI / 2);
-  ctx.lineTo(cx - s * 0.45, cy + s * 0.2);
+  ctx.moveTo(cx + s * 0.55, cy - s * 0.55);
+  ctx.bezierCurveTo(cx + s * 0.4, cy - s * 0.95, cx - s * 0.6, cy - s * 1.0, cx - s * 0.6, cy - s * 0.4);
+  ctx.bezierCurveTo(cx - s * 0.6, cy + s * 0.1, cx + s * 0.6, cy - s * 0.05, cx + s * 0.6, cy + s * 0.45);
+  ctx.bezierCurveTo(cx + s * 0.6, cy + s * 1.0, cx - s * 0.4, cy + s * 0.95, cx - s * 0.55, cy + s * 0.55);
   ctx.stroke();
   ctx.beginPath();
-  ctx.moveTo(cx - s * 0.95, cy - s * 0.55);
-  ctx.lineTo(cx + s * 0.95, cy - s * 0.55);
-  ctx.moveTo(cx - s * 0.95, cy - s * 0.2);
-  ctx.lineTo(cx + s * 0.95, cy - s * 0.2);
+  ctx.moveTo(cx, cy - s * 1.2);
+  ctx.lineTo(cx, cy + s * 1.2);
   ctx.stroke();
 };
 
