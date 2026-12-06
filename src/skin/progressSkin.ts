@@ -11,6 +11,7 @@ import type { NodeDef, NodeId } from '../core/types';
 import type { Point } from '../floor/bezier';
 import { roundRectPath } from './canvasUtil';
 import { nodeKindLabel, nodeSkinDefaults } from './nodeSkin';
+import { numberInText, numberStyleOf, type NumberDrawContext } from './numberAnimator';
 import type { SkinConfig } from './SkinConfig';
 
 export const PROGRESS_STYLES = [
@@ -227,6 +228,9 @@ export function drawProgressCard(
   zoom: number,
   w: number,
   h: number,
+  /** Animated numbers (numberAnimator.ts): the header figures follow the
+   * node's `numberStyle` and Timeline cue pops. */
+  numbers?: { draw: NumberDrawContext; nodeId: NodeId; state: RuntimeState },
 ): void {
   const style = progressStyleOf(config);
   const goal = goalOf(config);
@@ -273,7 +277,18 @@ export function drawProgressCard(
     const label = fit(ctx, s.label, Math.max(12, slot - amountW - 22), 10, 600);
     text(ctx, label, x + 12, 37, 10, DIM, 'left', 600);
     const labelW = ctx.measureText(label).width;
-    text(ctx, amount, x + 17 + labelW, 37, 12, TEXT, 'left', 800);
+    const numberStyle = numberStyleOf(config.numberStyle);
+    if (numbers && (numberStyle || typeof numbers.state.cuePopSeq === 'number')) {
+      numbers.draw.animator.drawAnimatedNumber(ctx, `amount:${numbers.nodeId}:${s.id}`, amount, numberInText(amount)?.value ?? NaN, x + 17 + labelW, 37, {
+        align: 'left',
+        baseline: 'middle',
+        font: `800 12px ${FONT}`,
+        color: TEXT,
+        elapsedMs: numbers.draw.elapsedMs,
+        style: numberStyle,
+        state: numbers.state,
+      });
+    } else text(ctx, amount, x + 17 + labelW, 37, 12, TEXT, 'left', 800);
   });
 
   const empty = series.length === 0 ? 'Draw a path from an Account into this graph' : '';

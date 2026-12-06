@@ -29,7 +29,7 @@ import { curveBetween, BezierPath, shapeCenter, translatePoints, rotatePoints, t
 import type { SkinConfig } from '../skin/SkinConfig';
 import type { ObjectRegistry } from '../skin/ObjectRegistry';
 import { darkenHex } from '../skin/canvasUtil';
-import { drawNode, drawNodeLockBadge, drawNodeSelectionRing } from '../skin/nodeSkin';
+import { drawNode, drawNodeLockBadge, drawNodeSelectionRing, readoutOf } from '../skin/nodeSkin';
 import {
   ORDER_COLORS,
   cardHandlePoint,
@@ -78,6 +78,7 @@ import type { CustomIconLibrary } from '../skin/customIconLibrary';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_DEFAULT_FONT_FAMILY } from '../skin/annotationIcons';
 import { isAnimatedIcon, setIconAnimContext, resetIconAnimContext } from '../skin/animatedIcons';
 import { NodeIconAnimator } from '../skin/iconAnimator';
+import { NumberAnimator, numberStyleOf } from '../skin/numberAnimator';
 import {
   CharacterDirector,
   MOOD_BADGE,
@@ -989,6 +990,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     // progress along the path.
     let animElapsedMs = 0;
     const iconAnimator = new NodeIconAnimator();
+    // Animated numbers (badges, cards, bound captions): per-key tracks, fed by elapsedMs.
+    const numberAnimator = new NumberAnimator();
     const characters = new CharacterDirector(customIconLibrary);
     const ladders = new LadderAnimator();
 
@@ -1169,12 +1172,67 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       return annotationDisplay(a, sceneSpansRef.current, sec, live);
     }
 
+    /** A caption bound to a node shows that node's live number. */
+    function boundReadout(a: Annotation): { text: string; value: number } | undefined {
+      const node = a.bindNodeId ? graph.getNode(a.bindNodeId) : undefined;
+      return node ? readoutOf(node, engine.getNodeState(node.id) ?? {}) : undefined;
+    }
+
+    /** What a text annotation says right now. */
+    function captionText(a: Annotation): string {
+      const bound = boundReadout(a);
+      if (!bound) return a.label || 'Text';
+      return a.label?.includes('{value}') ? a.label.replace('{value}', bound.text) : bound.text;
+    }
+
+    /** drawTextLines, with the bound number (if any) drawn by the animator. */
+    function drawCaptionLines(lines: string[], centre: Point, lineHeight: number, reveal: number, a: Annotation, bound: { text: string; value: number } | undefined, elapsedMs: number): void {
+      const at = bound && reveal >= 1 ? lines.findIndex((l) => l.includes(bound.text)) : -1;
+      if (at < 0) {
+        drawTextLines(ctx!, lines, centre, lineHeight, reveal);
+        return;
+      }
+      const font = ctx!.font;
+      const color = String(ctx!.fillStyle);
+      lines.forEach((line, i) => {
+        const y = centre.y + (i - (lines.length - 1) / 2) * lineHeight;
+        if (i !== at) {
+          ctx!.fillText(line, centre.x, y);
+          return;
+        }
+        // The bound text sits somewhere inside the line: draw what is around
+        // it as it is, and the number itself through the animator.
+        const from = line.indexOf(bound!.text);
+        const before = line.slice(0, from);
+        const shownNumber = bound!.text;
+        const after = line.slice(from + shownNumber.length);
+        ctx!.save();
+        ctx!.textAlign = 'left';
+        const total = ctx!.measureText(line).width;
+        const left = centre.x - total / 2;
+        ctx!.fillText(before, left, y);
+        const beforeW = ctx!.measureText(before).width;
+        const numberW = ctx!.measureText(shownNumber).width;
+        numberAnimator.drawAnimatedNumber(ctx!, `cap:${a.id}`, shownNumber, bound!.value, left + beforeW, y, {
+          align: 'left',
+          baseline: 'middle',
+          font,
+          color,
+          elapsedMs,
+          style: numberStyleOf(a.numberStyle),
+          applyPop: false,
+        });
+        ctx!.fillText(after, left + beforeW + numberW, y);
+        ctx!.restore();
+      });
+    }
+
     function captionLayout(a: Annotation): CaptionLayout {
       const frame = currentFrame();
       const fontPx = captionFontPx(a.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE, frame);
       ctx!.save();
       ctx!.font = annotationFont(a, fontPx / (a.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE));
-      const layout = layoutCaption(a, a.label || 'Text', fontPx, frame, (s) => ctx!.measureText(s).width);
+      const layout = layoutCaption(a, captionText(a), fontPx, frame, (s) => ctx!.measureText(s).width);
       ctx!.restore();
       return layout;
     }
@@ -1892,11 +1950,11 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const topLeft = camera.worldToScreen({ x: card.x, y: card.y }, viewport);
         const state = engine.getNodeState(node.id) ?? {};
         if (node.kind === 'orderbook') {
-          drawMarketCard(ctx!, node, state, topLeft, camera.zoom, card.w, card.h, { animator: ladders, nowMs: elapsedMs, running: driver.isRunning() });
+          drawMarketCard(ctx!, node, state, topLeft, camera.zoom, card.w, card.h, { animator: ladders, nowMs: elapsedMs, running: driver.isRunning(), numbers: numberAnimator });
         } else {
           const series = progressSeries(node, graph, skinConfig, (id) => engine.getNodeState(id));
           const tracked = series.map((s) => graph.getNode(s.id)!);
-          drawProgressCard(ctx!, node.config, series, progressSymbol(node.config, tracked), progressHistory(state), topLeft, camera.zoom, card.w, card.h);
+          drawProgressCard(ctx!, node.config, series, progressSymbol(node.config, tracked), progressHistory(state), topLeft, camera.zoom, card.w, card.h, { draw: { animator: numberAnimator, elapsedMs }, nodeId: node.id, state });
         }
         if (sel?.type === 'node' && sel.id === node.id) {
           drawCardHandle(ctx!, camera.worldToScreen(cardHandlePoint(pos, node.config), viewport), camera.zoom);
@@ -2135,6 +2193,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           iconAnim,
           !clean,
           nodeCharacterArt(node.id, nodeFrames, screen),
+          { animator: numberAnimator, elapsedMs },
         );
         if (!clean && skinConfig.getNodeLocked(node.id)) {
           drawNodeLockBadge(ctx!, screen, r, camera.zoom);
@@ -2145,7 +2204,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           const view = marginView(node, state, bookState?.market as Market | undefined, (id) => graph.getNode(id), (id) => engine.getNodeState(id));
           const liquidation = state.liquidation as Liquidation | undefined;
           const margin = view.borrowed > 0 || liquidation ? { view, liquidation, elapsedMs } : undefined;
-          drawAgentReadout(ctx!, node, state, book && { node: book, state: bookState! }, screen, r, camera.zoom, margin);
+          drawAgentReadout(ctx!, node, state, book && { node: book, state: bookState! }, screen, r, camera.zoom, margin, { animator: numberAnimator, elapsedMs });
         }
         // Account (2026-10-24): "reveal obligations" -- a pill beside
         // each wired output port with what that port must pay, red
@@ -2321,7 +2380,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // while editing: empty text boxes, missing images.
         if (
           clean &&
-          ((annotation.kind === 'text' && !annotation.label) ||
+          ((annotation.kind === 'text' && !annotation.label && !annotation.bindNodeId) ||
             (annotation.kind === 'custom' && !(annotation.customIconId && findPicture(customIconLibrary, annotation.customIconId))))
         ) {
           continue;
@@ -2454,7 +2513,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           // glyph/badge at all -- an empty one still renders a faint
           // "Text" placeholder so a freshly-dropped box is findable
           // and clickable before anything's been typed into it.
-          const hasLabel = !!annotation.label;
+          const bound = boundReadout(annotation);
+          const hasLabel = !!annotation.label || !!bound;
           const caption = onScreen ? captionLayout(annotation) : undefined;
           ctx!.save();
           const fontPx = caption ? caption.fontPx : Math.max(4, (annotation.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE) * camera.zoom);
@@ -2462,7 +2522,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           ctx!.textAlign = 'center';
           ctx!.textBaseline = 'middle';
           ctx!.fillStyle = hasLabel ? (annotation.color ?? ANNOTATION_DEFAULT_COLOR) : 'rgba(31, 36, 48, 0.4)';
-          const lines = caption ? caption.lines : [hasLabel ? annotation.label! : 'Text'];
+          const lines = caption ? caption.lines : [hasLabel ? captionText(annotation) : 'Text'];
           const lineHeight = caption ? caption.lineHeight : fontPx;
           const centre = caption
             ? { x: caption.box.x + caption.box.w / 2, y: caption.box.y + caption.box.h / 2 }
@@ -2470,16 +2530,30 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           // Enter/exit animation: alpha / slide / pop / typewriter on top
           // of the normal draw.
           const anim = display.anim;
+          // Number animation (numberAnimator.ts): a bound number counts, and a
+          // Timeline cue pops the whole caption.
+          const capKey = `cap:${annotation.id}`;
+          const capStyle = numberStyleOf(annotation.numberStyle);
+          numberAnimator.syncCue(capKey, engine.getNodeState(`${ANNOTATION_KEY}${annotation.id}`), elapsedMs, capStyle);
+          if (bound) numberAnimator.syncValue(capKey, bound.value, elapsedMs, capStyle);
+          const popScale = numberAnimator.popScale(capKey, elapsedMs);
+          if (popScale !== 1) {
+            ctx!.save();
+            ctx!.translate(centre.x, centre.y);
+            ctx!.scale(popScale, popScale);
+            ctx!.translate(-centre.x, -centre.y);
+          }
           if (anim === TEXT_ANIM_VISIBLE) {
-            drawTextLines(ctx!, lines, centre, lineHeight, 1);
+            drawCaptionLines(lines, centre, lineHeight, 1, annotation, bound, elapsedMs);
           } else if (anim.alpha > 0 && anim.scale > 0 && anim.chars > 0) {
             ctx!.save();
             ctx!.globalAlpha *= anim.alpha;
             ctx!.translate(centre.x, centre.y + anim.dyEm * fontPx);
             ctx!.scale(anim.scale, anim.scale);
-            drawTextLines(ctx!, lines, { x: 0, y: 0 }, lineHeight, anim.chars);
+            drawCaptionLines(lines, { x: 0, y: 0 }, lineHeight, anim.chars, annotation, bound, elapsedMs);
             ctx!.restore();
           }
+          if (popScale !== 1) ctx!.restore();
           if (isSelected) {
             const box = caption
               ? caption.box

@@ -8,6 +8,7 @@ import { AGENT_BEHAVIORS, AGENT_ROLES, agentSettings, isShockRole, sidesToRest }
 import { marketRoute } from '../core/nodes/desk';
 import { itemShockUnits, shockUnits } from '../core/nodes/orderbook';
 import { CARD_LIMITS, cardSideOf } from '../skin/marketSkin';
+import { DEFAULT_DIMINISH_SPEED, DEFAULT_ODOMETER_SPEED, DEFAULT_POP_SCALE, isCountMode, numberStyleOf, type NumberStyleConfig } from '../skin/numberAnimator';
 import { MAX_BLOCKS, MAX_RUNGS, MIN_RUNGS, ladderSettings } from '../skin/orderBlocks';
 import { theme } from './theme';
 
@@ -120,6 +121,7 @@ export function AgentFields({ node, graph, getNodeState, onChange, onCommand }: 
       </div>
       <p style={hintStyle}>Starting amounts apply from Day 1 (press Reset). Money wired into the Agent is added to its cash. Prices are shown in the Order Book's unit.</p>
       <Check label="Show holdings on the board" checked={node.config.hideBadge !== true} onChange={(on) => onChange({ hideBadge: !on })} />
+      <NumberStyleFields value={numberStyleOf(node.config.numberStyle)} onChange={(numberStyle) => onChange({ numberStyle })} />
     </div>
   );
 }
@@ -301,6 +303,7 @@ export function OrderBookFields({ node, graph, onChange, onCommand }: FieldsProp
       </div>
 
       <PacingFields node={node} onChange={onChange} onCommand={onCommand} />
+      <NumberStyleFields value={numberStyleOf(node.config.numberStyle)} onChange={(numberStyle) => onChange({ numberStyle })} />
 
       <div style={headingStyle}>Chart and ladder</div>
       <Row label="View">
@@ -448,6 +451,37 @@ function PacingFields({ node, onChange, onCommand }: Pick<FieldsProps, 'node' | 
       </div>
       <p style={hintStyle}>These switch the speed mid-run, as a Command wire does. “Use setting” and Reset go back to the speed above.</p>
       <Check label="Show slow-mo badge on the card" checked={node.config.showPaceBadge !== false} onChange={(showPaceBadge) => onChange({ showPaceBadge })} />
+    </>
+  );
+}
+
+/**
+ * How a number on the board counts and pops (skin/numberAnimator.ts). Shared
+ * by every place that shows one: a Counter's badge, the chart cards, an
+ * Agent's holdings and a caption bound to a node. `onChange(undefined)` is
+ * "back to plain", which is also what a board saved before this reads as.
+ */
+export function NumberStyleFields({ value, onChange }: { value: NumberStyleConfig | undefined; onChange: (next: NumberStyleConfig | undefined) => void }) {
+  const style = value ?? {};
+  const mode = style.countMode ?? 'instant';
+  const set = (patch: Partial<NumberStyleConfig>): void => onChange({ ...style, ...patch });
+  return (
+    <>
+      <div style={headingStyle}>Number animation</div>
+      <Row label="Count mode">
+        <select aria-label="Count mode" value={mode} style={inputStyle} onChange={(e) => isCountMode(e.target.value) && set({ countMode: e.target.value })}>
+          <option value="instant">Instant</option>
+          <option value="diminish">Fast Diminish (Crunch)</option>
+          <option value="odometer">Odometer Roll</option>
+        </select>
+      </Row>
+      {mode !== 'instant' && (
+        <Num label="Speed" value={style.speed ?? (mode === 'odometer' ? DEFAULT_ODOMETER_SPEED : DEFAULT_DIMINISH_SPEED)} min={0.5} max={60} onCommit={(speed) => set({ speed })} />
+      )}
+      {mode === 'diminish' && <Check label="Motion blur while counting" checked={style.motionBlur === true} onChange={(motionBlur) => set({ motionBlur })} />}
+      <Check label="Pop on value change" checked={style.popOnChange === true} onChange={(popOnChange) => set({ popOnChange })} />
+      <Num label="Pop scale (also used by Timeline pops)" value={style.popScale ?? DEFAULT_POP_SCALE} min={1} max={3} onCommit={(popScale) => set({ popScale })} />
+      <p style={hintStyle}>The count only moves while the simulation runs. A Timeline cue (“Scale Pop”, “Scale Up & Hold”) can also pop this number.</p>
     </>
   );
 }

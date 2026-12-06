@@ -6,8 +6,9 @@ import type { RuntimeState } from '../core/NodeRuntimeState';
 import type { NodeDef, NodeId } from '../core/types';
 import { CARD_LIMITS, cardSideOf } from '../skin/marketSkin';
 import { FLOW_PERIODS, PROGRESS_STYLES, WINDOW_CHOICES, formatAmount, progressStyleOf, progressSeries, progressSymbol, windowDaysOf, type SeriesStyle } from '../skin/progressSkin';
+import { numberStyleOf } from '../skin/numberAnimator';
 import type { SkinConfig } from '../skin/SkinConfig';
-import { Check, Num, Row, headingStyle, hintStyle, inputStyle, pairStyle } from './MarketFields';
+import { Check, Num, NumberStyleFields, Row, headingStyle, hintStyle, inputStyle, pairStyle } from './MarketFields';
 import { theme } from './theme';
 
 /** Properties for the Progress / Balance Graph node. */
@@ -161,6 +162,7 @@ export function ProgressFields({
         <Num label="Height" value={height} min={CARD_LIMITS.minH} max={CARD_LIMITS.maxH} onCommit={(v) => onChange({ cardHeight: Math.round(v) })} />
       </div>
       <p style={hintStyle}>Or drag the square at the card's outer corner while the node is selected.</p>
+      <NumberStyleFields value={numberStyleOf(node.config.numberStyle)} onChange={(numberStyle) => onChange({ numberStyle })} />
     </div>
   );
 }

@@ -65,6 +65,8 @@ export interface CueTargetSources {
 
 const SWITCHABLE: readonly NodeKind[] = ['source', 'salary', 'account', 'yield', 'debt'];
 const EMITTERS: readonly NodeKind[] = ['source', 'salary', 'account'];
+/** Nodes that show a number a cue can pop: a badge, a chart card or a readout. */
+const NUMBERED: readonly NodeKind[] = ['counter', 'buffer', 'time', 'operation', 'salary', 'account', 'yield', 'debt', 'progress', 'orderbook', 'agent'];
 
 /** Everything on the board a cue can act on. */
 export function cueTargets(s: CueTargetSources): CueTarget[] {
@@ -76,6 +78,7 @@ export function cueTargets(s: CueTargetSources): CueTarget[] {
     if (node.kind === 'orderbook') kinds.push('orderbook');
     if (node.kind === 'agent') kinds.push('agent');
     if (SWITCHABLE.includes(node.kind)) kinds.push('power');
+    if (NUMBERED.includes(node.kind)) kinds.push('number');
     if (s.skinConfig.getNodeCharacter(node.id)) kinds.push('character');
     if (EMITTERS.includes(node.kind)) kinds.push('emit');
     const list = kinds.length === 0 ? clearOnly : out;
@@ -87,6 +90,10 @@ export function cueTargets(s: CueTargetSources): CueTarget[] {
     list.push({ key: node.id, name: `${name} (${node.id})`, kinds });
   }
   for (const a of s.annotationLayer.getAll()) {
+    if (a.kind === 'text') {
+      out.push({ key: `${ANNOTATION_KEY}${a.id}`, name: `${a.label?.trim().slice(0, 30) || 'Text'} (${a.id})`, kinds: ['number'] });
+      continue;
+    }
     if (a.kind !== 'custom' || a.backdrop || !a.customIconId || !(a.reactive || isMultiState(s.customIconLibrary, a.customIconId))) continue;
     const name = a.label?.trim() || findPicture(s.customIconLibrary, a.customIconId)?.name || 'Character';
     out.push({ key: `${ANNOTATION_KEY}${a.id}`, name: `${name} (${a.id})`, kinds: ['character'] });

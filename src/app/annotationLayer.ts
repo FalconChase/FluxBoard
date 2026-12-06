@@ -2,6 +2,8 @@ import type { Point } from '../floor/bezier';
 import type { AnnotationIconKind } from '../skin/annotationIcons';
 import type { ReactiveSettings } from '../skin/reactiveCharacter';
 import type { BackdropSettings } from '../skin/backdrop';
+import type { NodeId } from '../core/types';
+import type { NumberStyleConfig } from '../skin/numberAnimator';
 
 /** Falcon, 2026-09-09: the INSERT tab's long-deferred "icon/label
  * overlays for explaining a flow" concept, scoped down to its first,
@@ -150,6 +152,13 @@ export interface Annotation {
   animDurationMs?: number;
   animDelayMs?: number;
   animExit?: TextAnimExit;
+  /** Text only: show a live number from this node (its badge value, e.g. a
+   * Counter's count or an Account's balance). `{value}` in `label` marks
+   * where it goes; without it the number is the whole caption. */
+  bindNodeId?: NodeId;
+  /** Text only: how a bound number counts and pops (skin/numberAnimator.ts).
+   * Absent = instant, no pop, exactly as before. */
+  numberStyle?: NumberStyleConfig;
 }
 
 /** The annotation's timing, inferred for boards saved before `timing`

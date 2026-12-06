@@ -10,7 +10,7 @@
 import { commandSignals, withMarketCommand } from './market';
 import type { RuntimeState } from './NodeRuntimeState';
 
-export type CueTargetKind = 'orderbook' | 'agent' | 'power' | 'character' | 'sim' | 'emit' | 'node' | 'path' | 'board';
+export type CueTargetKind = 'orderbook' | 'agent' | 'power' | 'character' | 'sim' | 'emit' | 'node' | 'path' | 'board' | 'number';
 
 /** What a cue overrides. 'do' is a one-off action and overrides nothing. */
 export type CueGroup = 'view' | 'style' | 'layout' | 'pace' | 'auto' | 'power' | 'mood' | 'gesture' | 'speed' | 'do';
@@ -34,6 +34,8 @@ export const CUE_ACTIONS = [
   { id: 'auto:off', kind: 'agent', heading: 'Automation', label: 'Auto Off', short: 'Auto Off' },
   { id: 'power:on', kind: 'power', heading: 'Switch', label: 'Switch On / Active', short: 'On' },
   { id: 'power:off', kind: 'power', heading: 'Switch', label: 'Switch Off / Hold', short: 'Hold' },
+  { id: 'do:pop', kind: 'number', heading: 'Number Emphasis', label: 'Scale Pop (Punch)', short: 'Pop' },
+  { id: 'do:pop-hold', kind: 'number', heading: 'Number Emphasis', label: 'Scale Up & Hold', short: 'Hold Scale' },
   { id: 'mood:auto', kind: 'character', heading: 'Mood', label: 'Mood: Auto', short: 'Auto mood' },
   { id: 'mood:neutral', kind: 'character', heading: 'Mood', label: 'Mood: Neutral', short: 'Neutral' },
   { id: 'mood:happy', kind: 'character', heading: 'Mood', label: 'Mood: Happy', short: 'Happy' },
@@ -113,6 +115,11 @@ export function applyCueAction(state: RuntimeState, action: CueAction): RuntimeS
       return withMarketCommand(state, 'buy');
     case 'do:sell':
       return withMarketCommand(state, 'sell');
+    case 'do:pop':
+    case 'do:pop-hold':
+      // The skin sees the bumped sequence on its next frame and plays the
+      // pop once; Reset clears runtime state, which lets go of a hold.
+      return { ...state, cuePopSeq: (Number(state.cuePopSeq) || 0) + 1, cuePopMode: action === 'do:pop-hold' ? 'hold' : 'punch' };
     case 'power:on':
       return { ...state, cueActive: true };
     case 'power:off':
