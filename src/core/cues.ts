@@ -13,7 +13,7 @@ import type { RuntimeState } from './NodeRuntimeState';
 export type CueTargetKind = 'orderbook' | 'agent' | 'power' | 'character' | 'sim' | 'emit' | 'node' | 'path' | 'board';
 
 /** What a cue overrides. 'do' is a one-off action and overrides nothing. */
-export type CueGroup = 'view' | 'style' | 'layout' | 'pace' | 'auto' | 'power' | 'mood' | 'speed' | 'do';
+export type CueGroup = 'view' | 'style' | 'layout' | 'pace' | 'auto' | 'power' | 'mood' | 'gesture' | 'speed' | 'do';
 
 export const CUE_ACTIONS = [
   { id: 'view:ladder', kind: 'orderbook', heading: 'View', label: 'Ladder Only', short: 'Ladder Only' },
@@ -39,11 +39,19 @@ export const CUE_ACTIONS = [
   { id: 'mood:happy', kind: 'character', heading: 'Mood', label: 'Mood: Happy', short: 'Happy' },
   { id: 'mood:worried', kind: 'character', heading: 'Mood', label: 'Mood: Worried', short: 'Worried' },
   { id: 'mood:sad', kind: 'character', heading: 'Mood', label: 'Mood: Sad', short: 'Sad' },
+  { id: 'gesture:agree', kind: 'character', heading: 'Gesture (one-shot)', label: 'Gesture: Agree (nod)', short: 'Agree' },
+  { id: 'gesture:disagree', kind: 'character', heading: 'Gesture (one-shot)', label: 'Gesture: Disagree (head shake)', short: 'Disagree' },
   { id: 'speed:1', kind: 'sim', heading: 'Simulation Speed', label: '1x (Normal)', short: 'Speed 1x' },
   { id: 'speed:2', kind: 'sim', heading: 'Simulation Speed', label: '2x', short: 'Speed 2x' },
   { id: 'speed:3', kind: 'sim', heading: 'Simulation Speed', label: '3x', short: 'Speed 3x' },
   { id: 'speed:4', kind: 'sim', heading: 'Simulation Speed', label: '4x', short: 'Speed 4x' },
   { id: 'speed:5', kind: 'sim', heading: 'Simulation Speed', label: '5x', short: 'Speed 5x' },
+  // Slow motion: the whole board (packets, Agents, charts) slows together.
+  // Listed after 5x so the action a new Speed cue starts on stays 1x.
+  { id: 'speed:0.5', kind: 'sim', heading: 'Simulation Speed', label: '0.5x (Slow)', short: 'Speed 0.5x' },
+  { id: 'speed:0.25', kind: 'sim', heading: 'Simulation Speed', label: '0.25x (Slower)', short: 'Speed 0.25x' },
+  { id: 'speed:0.2', kind: 'sim', heading: 'Simulation Speed', label: '0.2x (Very Slow)', short: 'Speed 0.2x' },
+  { id: 'speed:0.1', kind: 'sim', heading: 'Simulation Speed', label: '0.1x (Slowest)', short: 'Speed 0.1x' },
   // Last, so the actions a new cue starts on stay what they were.
   { id: 'do:emit', kind: 'emit', heading: 'Trigger', label: 'Fire Item (trigger / emit)', short: 'Fire' },
   { id: 'do:burst', kind: 'emit', heading: 'Trigger', label: 'Fire Burst (3 items)', short: 'Burst' },
@@ -57,6 +65,8 @@ export type CueAction = (typeof CUE_ACTIONS)[number]['id'];
 
 export const isCueAction = (v: unknown): v is CueAction => CUE_ACTIONS.some((a) => a.id === v);
 export const cueGroup = (action: CueAction): CueGroup => action.slice(0, action.indexOf(':')) as CueGroup;
+/** One-off groups fire once as the playhead crosses and leave nothing to release or replay. */
+export const isOneShot = (group: CueGroup): boolean => group === 'do' || group === 'gesture';
 export const actionsFor = (kinds: readonly CueTargetKind[]) => CUE_ACTIONS.filter((a) => kinds.includes(a.kind));
 
 export function cueActionInfo(action: CueAction, kinds: readonly CueTargetKind[] = []) {
@@ -112,7 +122,15 @@ export function applyCueAction(state: RuntimeState, action: CueAction): RuntimeS
     case 'speed:3':
     case 'speed:4':
     case 'speed:5':
+    case 'speed:0.5':
+    case 'speed:0.25':
+    case 'speed:0.2':
+    case 'speed:0.1':
       return { ...state, cueSpeed: speedOfAction(action) };
+    case 'gesture:agree':
+    case 'gesture:disagree':
+      // `seq` lets the character tell a fresh gesture from one it already played.
+      return { ...state, cueGesture: { kind: action.slice('gesture:'.length), seq: gestureSeq(state) + 1 } };
     case 'do:emit':
     case 'do:burst':
       return { ...state, emitQueue: queuedEmits(state) + (action === 'do:burst' ? BURST_ITEMS : 1) };
@@ -146,6 +164,7 @@ export function releaseCueGroup(state: RuntimeState, group: CueGroup): RuntimeSt
   if (group === 'pace') return without(state, 'paceCue');
   if (group === 'power') return without(state, 'cueActive');
   if (group === 'mood') return without(state, 'cueMood');
+  if (group === 'gesture') return without(state, 'cueGesture');
   if (group === 'speed') return without(state, 'cueSpeed');
   if (group === 'auto') {
     const command = commandSignals(state);
@@ -179,3 +198,15 @@ export const speedOfAction = (action: CueAction): number | undefined => (cueGrou
 
 /** How many times normal speed the sim's clock runs. 1 unless a cue says so. */
 export const simSpeed = (state: RuntimeState | undefined): number => (typeof state?.cueSpeed === 'number' && state.cueSpeed > 0 ? state.cueSpeed : 1);
+
+export type GestureKind = 'agree' | 'disagree';
+export interface CueGesture {
+  kind: GestureKind;
+  seq: number;
+}
+/** The latest gesture cue a character was given, if any. */
+export const cueGesture = (state: RuntimeState | undefined): CueGesture | undefined => {
+  const g = state?.cueGesture as CueGesture | undefined;
+  return g && (g.kind === 'agree' || g.kind === 'disagree') && typeof g.seq === 'number' ? g : undefined;
+};
+const gestureSeq = (state: RuntimeState): number => cueGesture(state)?.seq ?? 0;

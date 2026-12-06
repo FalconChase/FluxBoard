@@ -1,4 +1,4 @@
-import { actionsFor, cueGroup, isCueAction } from '../core/cues';
+import { actionsFor, cueGroup, isCueAction, isOneShot } from '../core/cues';
 import { Num, Row, buttonStyle, hintStyle, inputStyle } from './MarketFields';
 import { theme } from './theme';
 import type { CueTarget, TimelineCue } from './timelineCues';
@@ -64,12 +64,12 @@ export function CueFields({
           ? 'Sends from this node at this time, even while it is held. An Account pays only what its balance covers.'
           : cue.action === 'do:wipe' || cue.action === 'do:reset'
             ? 'Removes items in flight once, as the playhead crosses it.'
-            : cueGroup(cue.action) === 'do'
+            : isOneShot(cueGroup(cue.action))
           ? 'Fires once as the playhead crosses it.'
           : cueGroup(cue.action) === 'power'
             ? 'Switched off, the node sends nothing; what it owes waits inside it until it is switched on.'
             : cueGroup(cue.action) === 'speed'
-              ? 'Runs the whole board faster until a later cue changes it. Captions, scenes and audio keep real time.'
+              ? 'Changes how fast the whole board runs (packets, Agents and charts together; below 1x is slow motion) until a later cue changes it. Captions, scenes and audio keep real time.'
               : 'Stays until a later cue changes it.'}{' '}
         Your saved settings are not edited: Reset puts them back.
       </p>

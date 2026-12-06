@@ -1,6 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import { videoFormatRatio, VIDEO_FORMATS, type VideoFormat } from './videoExport';
 
+/** Where captions and platform UI take over, in export pixels. */
+export const SAFE_ZONES = {
+  youtube: { frame: { w: 1920, h: 1080 }, y: 860 },
+  short: { frame: { w: 1080, h: 1920 }, y: 1440, x: 920 },
+} as const;
+
+const SAFE_KEY = 'fluxboard.safeZones';
+const readSafe = (): boolean => {
+  try {
+    return localStorage.getItem(SAFE_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
+
 /**
  * Frame guide for Export video (Falcon, 2026-10-24): an HTML overlay
  * (NOT drawn on the canvas, so it never ends up in the recording) that
@@ -8,6 +23,17 @@ import { videoFormatRatio, VIDEO_FORMATS, type VideoFormat } from './videoExport
  * actually capture. Matches videoExport.centeredCrop exactly.
  */
 export function RecordingGuide({ format, preview = false }: { format: VideoFormat; preview?: boolean }) {
+  const [safe, setSafe] = useState(readSafe);
+  const toggleSafe = (): void => {
+    setSafe((on) => {
+      try {
+        localStorage.setItem(SAFE_KEY, on ? '0' : '1');
+      } catch {
+        /* a private window: the toggle just does not stick */
+      }
+      return !on;
+    });
+  };
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   useEffect(() => {
@@ -26,6 +52,9 @@ export function RecordingGuide({ format, preview = false }: { format: VideoForma
     const w = Math.min(size.w, size.h * ratio);
     box = { w, h: w / ratio };
   }
+  const zone = format === 'youtube' || format === 'short' ? SAFE_ZONES[format] : undefined;
+  const line = { position: 'absolute', borderColor: 'rgba(255, 90, 90, 0.95)', borderStyle: 'dashed', borderWidth: 0 } as const;
+  const tag = { position: 'absolute', fontSize: 10, fontWeight: 700, color: '#ff8a8a', textShadow: '0 1px 2px rgba(0,0,0,0.8)' } as const;
   return (
     <div ref={rootRef} style={{ position: 'absolute', inset: 0, overflow: 'hidden', pointerEvents: 'none' }}>
       {box && (
@@ -56,7 +85,24 @@ export function RecordingGuide({ format, preview = false }: { format: VideoForma
           >
             {VIDEO_FORMATS[format].label}
           </span>
+          {safe && zone && !preview && (
+            <>
+              <div data-testid="safe-zone-y" style={{ ...line, left: 0, right: 0, top: (box.h * zone.y) / zone.frame.h, borderTopWidth: 2 }} />
+              <span style={{ ...tag, left: 8, top: (box.h * zone.y) / zone.frame.h + 3 }}>Caption / UI zone · y {zone.y}</span>
+              {'x' in zone && (
+                <>
+                  <div data-testid="safe-zone-x" style={{ ...line, top: 0, bottom: 0, left: (box.w * zone.x) / zone.frame.w, borderLeftWidth: 2 }} />
+                  <span style={{ ...tag, top: 22, left: (box.w * zone.x) / zone.frame.w + 4 }}>x {zone.x}</span>
+                </>
+              )}
+            </>
+          )}
         </div>
+      )}
+      {zone && !preview && (
+        <label style={{ position: 'absolute', right: 8, bottom: 8, pointerEvents: 'auto', fontSize: 11, color: '#fff', background: 'rgba(0,0,0,0.6)', padding: '3px 8px', borderRadius: 4, cursor: 'pointer', display: 'flex', gap: 5, alignItems: 'center' }}>
+          <input type="checkbox" checked={safe} onChange={toggleSafe} /> Safe Zones
+        </label>
       )}
     </div>
   );

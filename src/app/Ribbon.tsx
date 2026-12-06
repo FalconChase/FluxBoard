@@ -155,6 +155,8 @@ interface RibbonProps {
   onExportSettingsChange: (settings: ExportSettings) => void;
   onVideoFormatChange: (f: VideoFormat) => void;
   showVideoGuide: boolean;
+  showGhosts: boolean;
+  onShowGhostsChange: (v: boolean) => void;
   onShowVideoGuideChange: (v: boolean) => void;
   isRecordingVideo: boolean;
   /** Mix the Timeline's guide audio into exported video. */
@@ -366,6 +368,8 @@ export function Ribbon({
   onExportSettingsChange,
   onVideoFormatChange,
   showVideoGuide,
+  showGhosts,
+  onShowGhostsChange,
   onShowVideoGuideChange,
   isRecordingVideo,
   includeAudio,
@@ -637,6 +641,10 @@ export function Ribbon({
                 <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: theme.text2, cursor: 'pointer' }}>
                   <input type="checkbox" checked={showVideoGuide} onChange={(e) => onShowVideoGuideChange(e.target.checked)} />
                   Show frame guide
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: theme.text2, cursor: 'pointer' }} title="While paused, also show timed items that are off their time window, dimmed">
+                  <input type="checkbox" checked={showGhosts} onChange={(e) => onShowGhostsChange(e.target.checked)} />
+                  Show Ghosts
                 </label>
                 <IncludeAudioToggle checked={includeAudio} hasAudio={hasGuideAudio} disabled={isRecordingVideo} onChange={onIncludeAudioChange} />
               </div>

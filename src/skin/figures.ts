@@ -121,7 +121,7 @@ function leg(form: Form_, hip: P, [knee, ankle]: readonly [P, P], width: number,
   return form({ points: limb([hip, mix(hip, knee, 0.5), knee, mix(knee, ankle, 0.45), ankle], [width, width * 0.84, width * 0.62, width * 0.6, 7]), hatch }) + form({ points: shoe, tension: 0.5, hatch: 2.6 });
 }
 
-type Hair = 'crop' | 'bun' | 'slick';
+type Hair = 'crop' | 'bun' | 'slick' | 'curl';
 
 /** A faceless head: an oval, its construction lines and the hair. */
 function head(form: Form_, { head: c, tilt }: Pose, hair: Hair): string {
@@ -129,6 +129,7 @@ function head(form: Form_, { head: c, tilt }: Pose, hair: Hair): string {
   const caps: Record<Hair, number[][]> = {
     crop: [[-12, -2], [-14, -12], [-5, -20], [7, -19], [13, -9], [4, -11], [-5, -8], [-8, 1]],
     slick: [[-12, 3], [-15, -9], [-8, -19], [5, -21], [15, -13], [11, -9], [-1, -12], [-8, -5]],
+    curl: [[-13, 4], [-17, -6], [-11, -14], [-12, -21], [-3, -24], [5, -22], [15, -17], [15, -8], [6, -11], [-4, -7], [-8, 0]],
     bun: [[-11, 7], [-20, 3], [-21, -8], [-14, -9], [-10, -18], [5, -20], [13, -10], [2, -12], [-7, -6]],
   };
   const cap: P[] = caps[hair].map(([x, y]) => add(c, x!, y!));
@@ -197,7 +198,7 @@ const BOWED = { head: [125, 78], tilt: 40, chest: [110, 86], hip: [94, 148], slu
 
 const HANGING = { back: [[93, 130], [92, 164]], front: [[132, 132], [134, 168]] } as const;
 
-const POSES: Record<'investor' | 'saver' | 'founder', Record<Mood, Pose>> = {
+const POSES: Record<'investor' | 'saver' | 'founder' | 'sam', Record<Mood, Pose>> = {
   investor: {
     neutral: { ...UPRIGHT, ...STANCE, back: [[73, 103], [70, 134]], front: [[130, 106], [124, 117]] },
     happy: { ...LIFTED, ...STANCE, back: [[68, 99], [58, 126]], front: [[137, 60], [150, 29]] },
@@ -214,6 +215,13 @@ const POSES: Record<'investor' | 'saver' | 'founder', Record<Mood, Pose>> = {
     neutral: { ...UPRIGHT, ...STANCE, back: [[71, 101], [76, 133]], front: [[135, 100], [161, 94]] },
     happy: { ...LIFTED, ...STANCE, back: [[66, 96], [86, 124]], front: [[141, 66], [166, 40]] },
     worried: { ...TENSE, ...BENT, back: [[90, 117], [123, 111]], front: [[137, 112], [128, 77]] },
+    sad: { ...BOWED, ...BENT, ...HANGING },
+  },
+  // Sam: an everyday figure with empty hands, so the story props belong to the others.
+  sam: {
+    neutral: { ...UPRIGHT, ...STANCE, back: [[76, 104], [82, 136]], front: [[126, 104], [120, 136]] },
+    happy: { ...LIFTED, ...STANCE, back: [[64, 70], [54, 40]], front: [[138, 100], [158, 82]] },
+    worried: { ...TENSE, ...BENT, back: [[94, 118], [118, 98]], front: [[140, 112], [124, 84]] },
     sad: { ...BOWED, ...BENT, ...HANGING },
   },
 };
@@ -309,8 +317,8 @@ function figure(who: keyof typeof POSES, mood: Mood): string {
     leg(form, hipBack, p.legBack, legWidth, 3.8) +
     leg(form, hipFront, p.legFront, legWidth, who === 'saver' ? 7 : 5) +
     neck(form, p) +
-    torso(form, p, who === 'saver' ? 'casual' : who === 'founder' ? 'tailored' : 'suit') +
-    head(form, p, who === 'saver' ? 'bun' : who === 'founder' ? 'slick' : 'crop') +
+    torso(form, p, who === 'saver' || who === 'sam' ? 'casual' : who === 'founder' ? 'tailored' : 'suit') +
+    head(form, p, who === 'saver' ? 'bun' : who === 'founder' ? 'slick' : who === 'sam' ? 'curl' : 'crop') +
     carried +
     arm(form, sr, p.front, 6) +
     ahead +
@@ -327,6 +335,7 @@ export const FIGURE_CHARACTERS: readonly CustomIconDef[] = [
   { id: 'builtin-investor', name: 'Investor', dataUrl: svgToDataUrl(file('investor')) },
   { id: 'builtin-saver', name: 'Saver', dataUrl: svgToDataUrl(file('saver')) },
   { id: 'builtin-founder', name: 'Founder', dataUrl: svgToDataUrl(file('founder')) },
+  { id: 'builtin-sam', name: 'Sam', dataUrl: svgToDataUrl(file('sam')) },
 ];
 
 export const isFigure = (id: string): boolean => FIGURE_CHARACTERS.some((c) => c.id === id);

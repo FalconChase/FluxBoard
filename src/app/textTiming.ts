@@ -85,8 +85,23 @@ function sceneWindows(a: Annotation, scenes: readonly SceneSpan[]): TimeWindow[]
   });
 }
 
+/** Each annotation's windows, worked out once per (annotation, scene list)
+ * and indexed by both. Annotations are replaced, never edited in place, and
+ * the scene list is a fresh array whenever scenes change, so an entry never
+ * goes stale. Redraws ask for these several times per annotation per frame. */
+const windowIndex = new WeakMap<readonly SceneSpan[], WeakMap<Annotation, TimeWindow[] | null>>();
+
 /** null = on screen at every moment. */
 export function annotationWindows(a: Annotation, scenes: readonly SceneSpan[]): TimeWindow[] | null {
+  let byAnnotation = windowIndex.get(scenes);
+  if (!byAnnotation) windowIndex.set(scenes, (byAnnotation = new WeakMap()));
+  if (byAnnotation.has(a)) return byAnnotation.get(a)!;
+  const windows = computeWindows(a, scenes);
+  byAnnotation.set(a, windows);
+  return windows;
+}
+
+function computeWindows(a: Annotation, scenes: readonly SceneSpan[]): TimeWindow[] | null {
   if (timingMode(a) === 'always') return null;
   const { startTimeSec, endTimeSec } = a;
   if (followsScenes(a, scenes)) {
@@ -140,11 +155,13 @@ export function annotationDisplay(a: Annotation, scenes: readonly SceneSpan[], s
   return { dimmed: false, anim: live ? animationAt(a, current, sec) : TEXT_ANIM_VISIBLE };
 }
 
-/** While editing, screen overlays off their time window are not drawn: fixed
- * to the frame, they would pile up over the board wherever the camera is. The
- * selected one still shows, so it can be worked on from the Timeline. */
-export function hiddenWhileEditing(a: Annotation, scenes: readonly SceneSpan[], sec: number, selected: boolean): boolean {
-  return a.anchorMode === 'screen' && !selected && !!annotationDisplay(a, scenes, sec, false)?.dimmed;
+/** While editing a paused board, anything timed that is off its window is
+ * not drawn, whether fixed to the frame or placed on the board: a long video
+ * of timed frames would otherwise pile up as ghosts. The selected one still
+ * shows, so it can be worked on from the Timeline, and `showGhosts` brings
+ * the rest back, dimmed. */
+export function hiddenWhileEditing(a: Annotation, scenes: readonly SceneSpan[], sec: number, selected: boolean, showGhosts = false): boolean {
+  return !selected && !showGhosts && !!annotationDisplay(a, scenes, sec, false)?.dimmed;
 }
 
 export interface TextClip extends TimeWindow {

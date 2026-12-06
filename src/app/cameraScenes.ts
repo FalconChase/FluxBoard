@@ -146,6 +146,18 @@ const within = (v: unknown, min: number, max: number, fallback: number): number 
 
 export const sceneMode = (scene: CameraScene): CameraSceneMode => scene.mode ?? 'static';
 
+/** What a glide starts on when someone picks it for a scene: a barely-there
+ * single-axis push-in (about 1%), so the frame never visibly wiggles. Saved
+ * scenes with no glide numbers keep the older 10% fallback below, so a board
+ * made before this default existed renders exactly as it did. */
+export const GLIDE_DEFAULTS: GlideSettings = { zoomPct: 1, panXPct: 0, panYPct: 0 };
+
+/** One-click subtle moves for the Glide mode. */
+export const GLIDE_PRESETS: readonly { id: string; label: string; glide: GlideSettings }[] = [
+  { id: 'push-in', label: 'Subtle Push-In +1%', glide: { zoomPct: 1, panXPct: 0, panYPct: 0 } },
+  { id: 'pull-back', label: 'Subtle Pull-Back -1%', glide: { zoomPct: -1, panXPct: 0, panYPct: 0 } },
+];
+
 export function glideSettings(scene: CameraScene): GlideSettings {
   const g = scene.glide ?? {};
   return {

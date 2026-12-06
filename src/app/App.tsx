@@ -56,7 +56,7 @@ import { SketchLayer, getSketchReshapePoints, applySketchReshapePoints, type Ske
 import { AnnotationLayer, type AnnotationIconKind } from './annotationLayer';
 import { OverlayClock } from './overlayClock';
 import { CueFields } from './CueFields';
-import { actionsFor, cueGroup } from '../core/cues';
+import { actionsFor, cueGroup, isOneShot } from '../core/cues';
 import { CueRunner, cueSeekPlan, cueTargets, cueTickAt, cuesEndSec, normalizeCues, roundCueSec, scheduleCues, sortCues, type TimelineCue } from './timelineCues';
 import { newTextTiming } from './textTiming';
 import { DEFAULT_CALLOUT, DEFAULT_CALLOUT_SEC, DEFAULT_MEDIA_FADE_SEC, loadMediaDefaults, mediaDurationFor, newOverlayTiming, saveMediaDefaults, type MediaDefaults } from './overlayEffects';
@@ -705,7 +705,7 @@ export function App() {
     if (!old) return;
     const moves = patch === null || (patch.target ?? old.target) !== old.target || (patch.action ?? old.action) !== old.action;
     const group = cueGroup(old.action);
-    if (moves && group !== 'do') fluxCanvasRef.current?.applyCueOps([{ type: 'release', key: old.target, group }]);
+    if (moves && !isOneShot(group)) fluxCanvasRef.current?.applyCueOps([{ type: 'release', key: old.target, group }]);
     setCues((prev) => sortCues(patch === null ? prev.filter((c) => c.id !== id) : prev.map((c) => (c.id === id ? { ...c, ...patch, atSec: roundCueSec(patch.atSec ?? c.atSec) } : c))));
     cueRunner.forget(overlayClock.getSeek().version);
     if (patch === null) setSelectedCueId(null);
@@ -1579,6 +1579,7 @@ export function App() {
   const [videoFormat, setVideoFormat] = useState<VideoFormat>(DEFAULT_VIDEO_FORMAT);
   const [exportSettings, setExportSettings] = useState<ExportSettings>(DEFAULT_EXPORT_SETTINGS);
   const [showVideoGuide, setShowVideoGuide] = useState(true);
+  const [showGhosts, setShowGhosts] = useState(false);
   const [isRecordingVideo, setIsRecordingVideo] = useState(false);
   const frameHandlerRef = useRef<() => void>(() => {});
   frameHandlerRef.current = () => handleCanvasFrame();
@@ -3891,6 +3892,8 @@ export function App() {
         onVideoFormatChange={setVideoFormat}
         showVideoGuide={showVideoGuide}
         onShowVideoGuideChange={setShowVideoGuide}
+        showGhosts={showGhosts}
+        onShowGhostsChange={setShowGhosts}
         isRecordingVideo={isRecordingVideo}
         onToggleRecording={() => void handleToggleRecording()}
         includeAudio={includeAudio}
@@ -4045,6 +4048,7 @@ export function App() {
           )}
           <FluxCanvas
             ref={fluxCanvasRef}
+            showGhosts={showGhosts}
             graph={graph}
             floorLayout={floorLayout}
             skinConfig={skinConfig}

@@ -196,3 +196,12 @@ describe('choosing what to follow', () => {
     expect(driver.getArrival('none')).toBeUndefined();
   });
 });
+
+describe('glide defaults', () => {
+  it('start subtle for a new glide but keep the older fallback for saved scenes', async () => {
+    const { GLIDE_DEFAULTS, GLIDE_PRESETS } = await import('../cameraScenes');
+    expect(GLIDE_DEFAULTS).toEqual({ zoomPct: 1, panXPct: 0, panYPct: 0 });
+    expect(GLIDE_PRESETS.map((p) => p.glide.zoomPct)).toEqual([1, -1]);
+    expect(glideSettings(scene({ mode: 'glide' })).zoomPct).toBe(10);
+  });
+});

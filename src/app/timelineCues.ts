@@ -1,6 +1,6 @@
 /** Timeline cues on the app side: what they are saved as, what they can act
  * on, and which are due as the timeline plays. Pure, no DOM. */
-import { ANNOTATION_KEY, PATH_KEY, SIM_KEY, WIPE_ALL, cueGroup, isCueAction, speedOfAction, type CueAction, type CueGroup, type CueTargetKind, type ScheduledCue } from '../core/cues';
+import { ANNOTATION_KEY, PATH_KEY, SIM_KEY, WIPE_ALL, cueGroup, isCueAction, isOneShot, speedOfAction, type CueAction, type CueGroup, type CueTargetKind, type ScheduledCue } from '../core/cues';
 import type { GraphModel } from '../core/GraphModel';
 import type { NodeKind } from '../core/types';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
@@ -188,12 +188,12 @@ export class CueRunner {
     const released = new Set<string>();
     for (const c of cues) {
       const group = cueGroup(c.action);
-      if (group === 'do' || released.has(`${c.target}|${group}`)) continue;
+      if (isOneShot(group) || released.has(`${c.target}|${group}`)) continue;
       released.add(`${c.target}|${group}`);
       ops.push({ type: 'release', key: c.target, group });
     }
     for (const c of sortCues(cues)) {
-      if (c.atSec < sec - EPS && cueGroup(c.action) !== 'do') ops.push({ type: 'apply', key: c.target, action: c.action });
+      if (c.atSec < sec - EPS && !isOneShot(cueGroup(c.action))) ops.push({ type: 'apply', key: c.target, action: c.action });
     }
     this.done = sec - 2 * EPS;
     return ops;

@@ -4,6 +4,7 @@ import { BUILTIN_CHARACTERS, isBuiltinCharacter, isCartoon } from './characters'
 import { findMap } from './maps';
 import { isFigure } from './figures';
 import type { CustomIconDef, CustomIconLibrary } from './customIconLibrary';
+import type { CueGesture } from '../core/cues';
 import { moodMotion, STILL, type MoodMotion } from './moodMotion';
 import { INK_ON_PAPER, imageStates, moodImageUrl, type Tone } from './reactiveSvg';
 import { darkenHex } from './canvasUtil';
@@ -99,6 +100,8 @@ const hash = (s: string): number => {
 export class CharacterDirector {
   private tracker = new MoodTracker();
   private images = new Map<string, HTMLImageElement>();
+  /** The last gesture cue each character has seen, and when it began. */
+  private gestures = new Map<string, { seq: number; sinceMs: number }>();
 
   constructor(private library: CustomIconLibrary) {}
 
@@ -130,7 +133,7 @@ export class CharacterDirector {
 
   /** Call once a frame for every character, on screen or not, so none
    * misses what happened to the money it watches. */
-  frame(key: string, character: string, settings: ReactiveSettings, host: NodeId | undefined, src: CharacterSources, clock: MoodClock, tone: Tone = INK_ON_PAPER): CharacterFrame {
+  frame(key: string, character: string, settings: ReactiveSettings, host: NodeId | undefined, src: CharacterSources, clock: MoodClock, tone: Tone = INK_ON_PAPER, gesture?: CueGesture): CharacterFrame {
     const mood = this.mood(key, settings, host, src, clock);
     const since = this.tracker.since(key, mood, clock.tick, clock.nowMs, clock.running);
     // Load every mood up front, so a switch never flashes empty mid-recording.
@@ -139,7 +142,15 @@ export class CharacterDirector {
       if (url) this.image(url);
     }
     const url = moodPicture(this.library, character, settings.slots, mood, tone);
-    const motion = settings.motion === false ? STILL : moodMotion(mood, clock.nowMs, since, hash(key) % 1500, isCartoon(character));
+    const played = this.gestures.get(key);
+    // Only a gesture that arrives while we watch plays. One already in the
+    // state when first seen, or left behind by a seek back, is old news.
+    if (gesture && (!played || played.seq !== gesture.seq)) this.gestures.set(key, { seq: gesture.seq, sinceMs: played && gesture.seq > played.seq ? clock.nowMs : -Infinity });
+    else if (!gesture && played) this.gestures.delete(key);
+    const playing = gesture ? this.gestures.get(key) : undefined;
+    const active = gesture && playing && Number.isFinite(playing.sinceMs) ? { kind: gesture.kind, sinceMs: playing.sinceMs } : undefined;
+    const base = settings.motion === false ? STILL : moodMotion(mood, clock.nowMs, since, hash(key) % 1500, isCartoon(character), active);
+    const motion = settings.motion === false && active ? moodMotion('neutral', clock.nowMs, -Infinity, 0, false, active) : base;
     return { mood, image: url ? this.image(url) : undefined, motion, ground: isFigure(character) ? tone.ink : undefined };
   }
 }

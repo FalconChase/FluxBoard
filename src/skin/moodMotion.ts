@@ -1,4 +1,5 @@
 import type { Mood } from '../core/nodes/mood';
+import type { GestureKind } from '../core/cues';
 
 /**
  * The small procedural movement a character makes in each mood. A pure
@@ -23,11 +24,30 @@ const POP_MS = 320;
 /** How long a sad character takes to slump. */
 const SLUMP_MS = 700;
 
+/** How long a one-shot gesture (agree / disagree) lasts. */
+export const GESTURE_MS = 1200;
+
+/**
+ * A gesture's extra movement, `age` ms after it began. Zero outside its
+ * window. It is added on top of the mood's own motion, never replacing it.
+ * Agree dips the whole figure forward twice; disagree rocks it side to side.
+ */
+export function gestureMotion(kind: GestureKind, age: number): MoodMotion {
+  if (!(age >= 0 && age < GESTURE_MS)) return STILL;
+  const p = age / GESTURE_MS;
+  const env = Math.sin(p * Math.PI); // eases in and out, so it never snaps
+  if (kind === 'agree') {
+    const nod = Math.abs(Math.sin(p * Math.PI * 2));
+    return { dx: 0, dy: 0.012 * env * nod, rot: 0.075 * env * nod, sx: 1, sy: 1 - 0.01 * env * nod };
+  }
+  return { dx: 0.012 * env * Math.sin(p * Math.PI * 6), dy: 0, rot: 0.06 * env * Math.sin(p * Math.PI * 6), sx: 1, sy: 1 };
+}
+
 const wave = (t: number, periodMs: number): number => Math.sin((t / periodMs) * Math.PI * 2);
 
 /** `sinceMs` is when this mood began (-Infinity: it was always there);
  * `offsetMs` keeps neighbouring characters out of step. */
-export function moodMotion(mood: Mood, nowMs: number, sinceMs: number, offsetMs = 0, lively = false): MoodMotion {
+export function moodMotion(mood: Mood, nowMs: number, sinceMs: number, offsetMs = 0, lively = false, gesture?: { kind: GestureKind; sinceMs: number }): MoodMotion {
   const t = nowMs + offsetMs;
   const age = Math.max(0, nowMs - sinceMs);
   let m: MoodMotion;
@@ -56,6 +76,10 @@ export function moodMotion(mood: Mood, nowMs: number, sinceMs: number, offsetMs 
   if (age < POP_MS) {
     const pop = Math.sin((age / POP_MS) * Math.PI) * (lively ? 0.14 : 0.05);
     m = { ...m, sx: m.sx * (1 + pop), sy: m.sy * (1 + pop) };
+  }
+  if (gesture) {
+    const g = gestureMotion(gesture.kind, nowMs - gesture.sinceMs);
+    m = { dx: m.dx + g.dx, dy: m.dy + g.dy, rot: m.rot + g.rot, sx: m.sx * g.sx, sy: m.sy * g.sy };
   }
   return m;
 }

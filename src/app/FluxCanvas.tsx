@@ -18,7 +18,7 @@ import {
 } from './screenCaption';
 import { GraphModel } from '../core/GraphModel';
 import type { MarketVerb, PaceVerb } from '../core/market';
-import { ANNOTATION_KEY, type ScheduledCue } from '../core/cues';
+import { ANNOTATION_KEY, cueGesture, type ScheduledCue } from '../core/cues';
 import type { CueOp } from './timelineCues';
 import type { MoodSetting } from '../core/nodes/mood';
 import { SimEngine, type SimSnapshot } from '../core/SimEngine';
@@ -322,6 +322,9 @@ interface FluxCanvasProps {
   canvasBackground?: CanvasBackground;
   /** Draw the background grid (View tab); default true. */
   showGrid?: boolean;
+  /** While paused, also draw timed items that are off their window, dimmed.
+   * Off by default: they are hidden unless selected. */
+  showGhosts?: boolean;
   /** Live world-space cursor position for StatusBar's coordinate
    * readout -- reported on every hover move, null when the pointer
    * leaves the canvas. Purely a display feed; doesn't affect any
@@ -470,6 +473,13 @@ const ANNOTATION_HIT_RADIUS_PX = 16;
 /** World-space size an annotation's icon glyph renders at, before
  * camera.zoom scaling -- roughly matches a node's own icon size. */
 const ANNOTATION_ICON_SIZE = 18;
+
+/** True when an icon at `at`, with its label, cannot reach into `bounds`. The
+ * reach is generous: a label under the icon and any badge or selection ring. */
+function offCamera(at: Point, iconSize: number, bounds: { minX: number; maxX: number; minY: number; maxY: number }): boolean {
+  const reach = Math.max(iconSize * 4, 240);
+  return at.x < bounds.minX - reach || at.x > bounds.maxX + reach || at.y < bounds.minY - reach || at.y > bounds.maxY + reach;
+}
 /** Node kinds drawn with a resizable chart card beside them. */
 const hasChartCard = (kind: NodeKind): boolean => kind === 'orderbook' || kind === 'progress';
 /** Calendar asset (display-only month grid): default WORLD width, and
@@ -611,6 +621,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     measureArmed,
     canvasBackground = 'white',
     showGrid = true,
+    showGhosts = false,
     onCursorWorldPositionChange,
     showPathDirection = true,
     frameRatio,
@@ -698,6 +709,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
   canvasBackgroundRef.current = canvasBackground;
   const showGridRef = useRef(showGrid);
   showGridRef.current = showGrid;
+  const showGhostsRef = useRef(showGhosts);
+  showGhostsRef.current = showGhosts;
   const onCursorWorldPositionChangeRef = useRef(onCursorWorldPositionChange);
   onCursorWorldPositionChangeRef.current = onCursorWorldPositionChange;
   const showPathDirectionRef = useRef(showPathDirection);
@@ -1142,7 +1155,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       const live = overlayClock.isPlaying() || previewRef.current || captureRef.current !== null;
       const sec = overlayClock.getElapsedSec();
       const picked = selectionRef.current?.type === 'annotation' && selectionRef.current.id === a.id;
-      if (!live && hiddenWhileEditing(a, sceneSpansRef.current, sec, picked)) return null;
+      if (!live && hiddenWhileEditing(a, sceneSpansRef.current, sec, picked, showGhostsRef.current)) return null;
       return annotationDisplay(a, sceneSpansRef.current, sec, live);
     }
 
@@ -2056,15 +2069,17 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // On a badge the figure is always pencil on the badge's own colour.
         if (!c) continue;
         const onBadge = c.badge !== false;
-        const cued = engine.getNodeState(node.id)?.cueMood as MoodSetting | undefined;
-        const frame = characters.frame(`n:${node.id}`, c.character, cued ? { ...c, mood: cued } : c, node.id, characterSources, moodClock, onBadge ? undefined : tone);
+        const cueState = engine.getNodeState(node.id);
+        const cued = cueState?.cueMood as MoodSetting | undefined;
+        const frame = characters.frame(`n:${node.id}`, c.character, cued ? { ...c, mood: cued } : c, node.id, characterSources, moodClock, onBadge ? undefined : tone, cueGesture(cueState));
         nodeFrames.set(node.id, frame);
       }
       const annotationFrames = new Map<string, CharacterFrame>();
       for (const a of annotationLayer.getAll()) {
         if (a.kind !== 'custom' || a.backdrop || !a.customIconId || !(a.reactive || isMultiState(customIconLibrary, a.customIconId))) continue;
-        const cued = engine.getNodeState(`${ANNOTATION_KEY}${a.id}`)?.cueMood as MoodSetting | undefined;
-        annotationFrames.set(a.id, characters.frame(`a:${a.id}`, a.customIconId, cued ? { ...a.reactive, mood: cued } : (a.reactive ?? {}), undefined, characterSources, moodClock, a.badge ? undefined : tone));
+        const cueState = engine.getNodeState(`${ANNOTATION_KEY}${a.id}`);
+        const cued = cueState?.cueMood as MoodSetting | undefined;
+        annotationFrames.set(a.id, characters.frame(`a:${a.id}`, a.customIconId, cued ? { ...a.reactive, mood: cued } : (a.reactive ?? {}), undefined, characterSources, moodClock, a.badge ? undefined : tone, cueGesture(cueState)));
       }
 
       for (const { node, pos } of visibleNodes) {
@@ -2281,6 +2296,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           continue;
         }
         const onScreen = annotation.anchorMode === 'screen';
+        // A picture or icon well outside the camera costs nothing: it is not
+        // even timed. (Text and media can be large, so they always go on.)
+        if (!onScreen && annotation.kind === 'custom' && offCamera(annotation.position, annotation.iconSize ?? ANNOTATION_ICON_SIZE, bounds)) continue;
         const screen = onScreen ? screenPoint(exportRect, annotation.position) : camera.worldToScreen(annotation.position, viewport);
         /** Screen pixels per annotation size unit. */
         const zoom = onScreen ? screenScale(exportRect) : camera.zoom;

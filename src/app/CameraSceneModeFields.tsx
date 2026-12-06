@@ -1,5 +1,5 @@
 import { useState, type CSSProperties } from 'react';
-import { CAMERA_SCENE_MODES, FOCUS_LIMITS, GLIDE_LIMITS, focusSettings, followSettings, glideSettings, sceneMode, type CameraScene, type CameraSceneMode, type FollowSmoothing } from './cameraScenes';
+import { CAMERA_SCENE_MODES, FOCUS_LIMITS, GLIDE_DEFAULTS, GLIDE_LIMITS, GLIDE_PRESETS, focusSettings, followSettings, glideSettings, sceneMode, type CameraScene, type CameraSceneMode, type FollowSmoothing } from './cameraScenes';
 import { Check, Num, hintStyle, inputStyle } from './MarketFields';
 import { filterObjects, listObjects, type ObjectSources } from './objectList';
 import { theme } from './theme';
@@ -22,7 +22,8 @@ export function CameraSceneModeFields({
   const nodes = objects.filter((o) => o.group === 'nodes');
 
   function setMode(next: CameraSceneMode): void {
-    onUpdate(scene.id, { mode: next });
+    // Choosing Glide for a scene with no glide of its own starts it subtle.
+    onUpdate(scene.id, next === 'glide' && !scene.glide ? { mode: next, glide: { ...GLIDE_DEFAULTS } } : { mode: next });
   }
 
   const slider = (label: string, value: number, min: number, max: number, show: string, onChange: (v: number) => void) => (
@@ -56,6 +57,13 @@ export function CameraSceneModeFields({
       {mode === 'glide' && (
         <>
           <p style={hintStyle}>Starts on the saved position and drifts for the whole scene, so its length sets the pace.</p>
+          <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+            {GLIDE_PRESETS.map((preset) => (
+              <button key={preset.id} type="button" style={buttonStyle} onClick={() => onUpdate(scene.id, { glide: { ...preset.glide } })}>
+                {preset.label}
+              </button>
+            ))}
+          </div>
           <Num label="Zoom change (%)" value={glide.zoomPct} min={GLIDE_LIMITS.minZoomPct} max={GLIDE_LIMITS.maxZoomPct} onCommit={(zoomPct) => patchGlide({ zoomPct })} />
           <div style={{ display: 'flex', gap: 6 }}>
             <Num label="Drift right (%)" value={glide.panXPct} min={-GLIDE_LIMITS.maxPanPct} max={GLIDE_LIMITS.maxPanPct} onCommit={(panXPct) => patchGlide({ panXPct })} />

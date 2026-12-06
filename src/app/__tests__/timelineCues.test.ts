@@ -33,7 +33,7 @@ const CHAIN = [cue(2, 'book', 'view:ladder'), cue(6, 'book', 'pace:slow'), cue(1
 
 describe('cue overrides', () => {
   it('offers each kind of target its own actions', () => {
-    expect(actionsFor(['character']).map((a) => a.id)).toEqual(['mood:auto', 'mood:neutral', 'mood:happy', 'mood:worried', 'mood:sad']);
+    expect(actionsFor(['character']).map((a) => a.id)).toEqual(['mood:auto', 'mood:neutral', 'mood:happy', 'mood:worried', 'mood:sad', 'gesture:agree', 'gesture:disagree']);
     expect(actionsFor(['power']).map((a) => a.id)).toEqual(['power:on', 'power:off']);
     expect(actionsFor(['orderbook']).some((a) => a.id === 'do:buy')).toBe(false);
   });
@@ -229,6 +229,24 @@ describe('simulation speed cues', () => {
     apply(engine, runner.advance(SPEEDS, 5, { version: 1, sec: 5 }));
     expect(engine.getSpeed()).toBe(4);
     apply(engine, runner.advance(SPEEDS, 0, { version: 2, sec: 0 }));
+    expect(engine.getSpeed()).toBe(1);
+  });
+});
+
+describe('slow-motion speed cues', () => {
+  it('pack fewer ticks into the Timeline', () => {
+    const slow = [cue(0, SIM_KEY, 'speed:0.2')];
+    expect(cueTickAt(slow, 10, 500)).toBeCloseTo(4);
+    expect(scheduleCues([cue(0, SIM_KEY, 'speed:0.25'), cue(8, 'book', 'view:ladder')], 500)[1]!.tick).toBe(4);
+  });
+
+  it('set and release the sim speed', () => {
+    const engine = new SimEngine(market());
+    for (const [action, speed] of [['speed:0.1', 0.1], ['speed:0.2', 0.2], ['speed:0.25', 0.25], ['speed:0.5', 0.5]] as const) {
+      engine.applyCue(SIM_KEY, action);
+      expect(engine.getSpeed()).toBe(speed);
+    }
+    engine.releaseCue(SIM_KEY, 'speed');
     expect(engine.getSpeed()).toBe(1);
   });
 });
