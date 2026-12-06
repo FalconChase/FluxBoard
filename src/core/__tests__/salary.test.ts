@@ -21,9 +21,10 @@ describe('money', () => {
     expect(centavosToPeso(100050)).toBe(1000.5);
   });
   it('formats', () => {
-    expect(formatPeso(100000)).toBe('₱1,000');
-    expect(formatPeso(100050)).toBe('₱1,000.50');
-    expect(formatPeso(-5)).toBe('-₱0.05');
+    expect(formatPeso(100000)).toBe('$1,000');
+    expect(formatPeso(100050)).toBe('$1,000.50');
+    expect(formatPeso(-5)).toBe('-$0.05');
+    expect(formatPeso(100000, '₱')).toBe('₱1,000');
   });
   it('splits with no centavo lost', () => {
     const s = splitCentavos(100001, [1, 4, 3, 2]);

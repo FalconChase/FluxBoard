@@ -2141,8 +2141,8 @@ function BufferFields({ node, onChange, graph }: { node: NodeDef; onChange: (fie
           onChange={(e) => onChange({ currencyLabel: e.target.value })}
         >
           <option value="none">None (numbers only)</option>
-          <option value="peso">₱ Peso</option>
           <option value="dollar">$ Dollar</option>
+          <option value="peso">₱ Peso</option>
         </select>
       </div>
     </>
@@ -2851,7 +2851,7 @@ function AccountScheduleRow({
       )}
       {kind !== 'none' && (
         <div style={rowStyle}>
-          <label style={labelStyle}>Amount(s) (₱)</label>
+          <label style={labelStyle}>Amount(s) ($)</label>
           <input
             type="text"
             value={amountText}
@@ -2903,7 +2903,7 @@ function PriceFields({
         <ItemTypeSelect value={inputType} objectRegistry={objectRegistry} onChange={(v) => onChange({ inputType: v })} />
       </div>
       <div style={rowStyle}>
-        <label style={labelStyle}>Price ₱ (each)</label>
+        <label style={labelStyle}>Price $ (each)</label>
         <input
           type="number"
           min={0}
@@ -2928,8 +2928,8 @@ function PriceFields({
           onChange={(e) => onChange({ currencyLabel: e.target.value })}
         >
           <option value="none">None (numbers only)</option>
-          <option value="peso">₱ Peso</option>
           <option value="dollar">$ Dollar</option>
+          <option value="peso">₱ Peso</option>
         </select>
       </div>
       <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginBottom: 8 }}>
@@ -2986,7 +2986,7 @@ function DeductiveFields({
       {outputPorts.map((port) => (
         <div key={port} style={rowStyle}>
           <label style={labelStyle}>
-            {compassLabel(port)} amount ₱{typeof amounts[String(port)] !== 'number' ? ' — OVERFLOW' : ''}
+            {compassLabel(port)} amount ${typeof amounts[String(port)] !== 'number' ? ' — OVERFLOW' : ''}
           </label>
           <input
             type="number"
@@ -3079,14 +3079,14 @@ function YieldFields({
           style={inputStyle}
           onChange={(e) => onChange({ withdrawMode: e.target.value })}
         >
-          <option value="amount">Amount (₱)</option>
+          <option value="amount">Amount ($)</option>
           <option value="percent">Percentage of capital</option>
           <option value="all">All</option>
         </select>
       </div>
       {withdrawMode === 'amount' && (
         <div style={rowStyle}>
-          <label style={labelStyle}>Amount ₱</label>
+          <label style={labelStyle}>Amount $</label>
           <input
             type="number"
             min={0}
@@ -3139,8 +3139,8 @@ function YieldFields({
           onChange={(e) => onChange({ currencyLabel: e.target.value })}
         >
           <option value="none">None (numbers only)</option>
-          <option value="peso">₱ Peso</option>
           <option value="dollar">$ Dollar</option>
+          <option value="peso">₱ Peso</option>
         </select>
       </div>
       <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginBottom: 8 }}>
@@ -3203,7 +3203,7 @@ function DebtFields({
       )}
       <div style={sectionTitleStyle}>Loan</div>
       <div style={rowStyle}>
-        <label style={labelStyle}>Amount ₱</label>
+        <label style={labelStyle}>Amount $</label>
         <input
           type="number"
           min={0}
@@ -3291,8 +3291,8 @@ function DebtFields({
           onChange={(e) => onChange({ currencyLabel: e.target.value })}
         >
           <option value="none">None (numbers only)</option>
-          <option value="peso">₱ Peso</option>
           <option value="dollar">$ Dollar</option>
+          <option value="peso">₱ Peso</option>
         </select>
       </div>
       <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginBottom: 8 }}>
@@ -3360,7 +3360,7 @@ function AccountFields({
       {inflows === 0 ? (
         <p style={{ fontSize: 11, color: theme.danger }}>⚠ Needs at least one inflow — wire a Salary or Allocator into it.</p>
       ) : (
-        <p style={{ fontSize: 11, color: theme.success }}>✓ {inflows} inflow{inflows > 1 ? 's' : ''} connected (starts at ₱0).</p>
+        <p style={{ fontSize: 11, color: theme.success }}>✓ {inflows} inflow{inflows > 1 ? 's' : ''} connected (starts at $0).</p>
       )}
       <div style={rowStyle}>
         <label style={labelStyle}>Item type</label>
@@ -3394,7 +3394,7 @@ function AccountFields({
       </label>
       {allowOverdraft && (
         <div style={rowStyle}>
-          <label style={labelStyle}>Overdraft limit (₱)</label>
+          <label style={labelStyle}>Overdraft limit ($)</label>
           <input
             type="text"
             inputMode="decimal"
@@ -3425,8 +3425,8 @@ function AccountFields({
           onChange={(e) => onChange({ currencyLabel: e.target.value })}
         >
           <option value="none">None (numbers only)</option>
-          <option value="peso">₱ Peso</option>
           <option value="dollar">$ Dollar</option>
+          <option value="peso">₱ Peso</option>
         </select>
       </div>
       <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginBottom: 8 }}>
@@ -3514,7 +3514,7 @@ function AllocatorFields({
   return (
     <>
       <p style={{ fontSize: 10, color: theme.text3, marginTop: -6, marginBottom: 8 }}>
-        Splits each arriving item's value across the outputs by weight — e.g. 1 / 1 / 1 turns ₱1.00 into 33 / 33 / 33
+        Splits each arriving item's value across the outputs by weight — e.g. 1 / 1 / 1 turns $1.00 into 33 / 33 / 33
         centavos. Leftover centavos are kept here and added to the next value, so nothing is lost. Unset = 1; 0 skips
         that output.
       </p>
@@ -3602,7 +3602,7 @@ function SalaryFields({
         />
       </div>
       <div style={rowStyle}>
-        <label style={labelStyle}>Amount per payday (₱)</label>
+        <label style={labelStyle}>Amount per payday ($)</label>
         <input
           type="text"
           inputMode="decimal"
@@ -3630,8 +3630,8 @@ function SalaryFields({
           onChange={(e) => onChange({ currencyLabel: e.target.value })}
         >
           <option value="none">None (numbers only)</option>
-          <option value="peso">₱ Peso</option>
           <option value="dollar">$ Dollar</option>
+          <option value="peso">₱ Peso</option>
         </select>
       </div>
       <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginBottom: 8 }}>
@@ -3700,7 +3700,7 @@ function SalaryFields({
         })()}
       </p>
       <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4 }}>
-        Paydays follow the shared calendar (View tab → Simulation → Seconds per day). The label rides on the item, so Allocator shares keep it. Releases one item worth ₱{amount.toFixed(2)} each payday (kept as whole centavos, max 2 decimals). The badge
+        Paydays follow the shared calendar (View tab → Simulation → Seconds per day). The label rides on the item, so Allocator shares keep it. Releases one item worth ${amount.toFixed(2)} each payday (kept as whole centavos, max 2 decimals). The badge
         counts days to the next payday. If the path is full, the payday waits instead of being lost.
       </p>
     </div>
@@ -3785,7 +3785,7 @@ function OperationFields({
   const operation = node.config.operation === 'add' ? 'add' : 'subtract';
   const format = node.config.format === 'currency' ? 'currency' : 'number';
   const currencySymbol =
-    typeof node.config.currencySymbol === 'string' && node.config.currencySymbol.length > 0 ? node.config.currencySymbol : '₱';
+    typeof node.config.currencySymbol === 'string' && node.config.currencySymbol.length > 0 ? node.config.currencySymbol : '$';
   // hideBadge (Falcon, 2026-09-18) -- see BufferFields' own comment on
   // this same flag; unset/false keeps showing the live result badge.
   const [hideBadge, setHideBadge] = useState(node.config.hideBadge === true);

@@ -272,39 +272,39 @@ function defaultConfigFor(kind: NodeKind): Record<string, unknown> {
     // Operation (build prompt "Operation Node," 2026-09-17):
     // subtract is the default per the build prompt's own worked
     // example (inflow - outflow = net); General Number display until
-    // explicitly switched to Currency, and a Philippine-peso symbol
-    // pre-filled since that's this project's own locale (build
+    // explicitly switched to Currency, and a US-dollar symbol
+    // pre-filled as the project-wide default currency (build
     // prompt: "project's default currency symbol/locale" -- there's
     // no project-wide currency setting yet, so this is the per-node
     // starting point, editable in the panel).
     case 'operation':
-      return { operation: 'subtract', format: 'number', currencySymbol: '₱' };
+      return { operation: 'subtract', format: 'number', currencySymbol: '$' };
     // Salary (Economics, 2026-10-24): monthly, P1,000 per payday,
     // first payday right away; 1 in-app day = 1 tick (30 ticks/month).
     case 'salary':
-      return { periodPreset: 'monthly', amount: 1000, itemType: 'money', firstPaydayNow: true };
+      return { periodPreset: 'monthly', amount: 1000, itemType: 'money', firstPaydayNow: true, currencyLabel: 'dollar' };
     // Allocator (Economics, 2026-10-24): every output weighs 1 until set.
     case 'allocator':
       return { weights: {} };
     // Account (Economics, 2026-10-24): no starting balance, no
     // schedules until set per output port.
     case 'account':
-      return { schedules: {}, itemType: 'money', payoutOrder: 'inOrder' };
+      return { schedules: {}, itemType: 'money', payoutOrder: 'inOrder', currencyLabel: 'dollar' };
     // Deductive (Economics, 2026-10-24): no amounts yet -- every
     // output is overflow until amounts are set.
     case 'deductive':
       return { amounts: {} };
     // Price (Economics, 2026-10-24): no prices until set per item type.
     case 'price':
-      return { inputType: 'goods', price: 0 };
+      return { inputType: 'goods', price: 0, currencyLabel: 'dollar' };
     // Yield (Economics, 2026-10-24): 6% per annum effective, interest
     // compounds unless an output wire takes it.
     case 'yield':
-      return { rateInput: 'annual', rate: 6, itemType: 'money', withdrawMode: 'amount', withdrawAmount: 1000, withdrawPercent: 50 };
+      return { rateInput: 'annual', rate: 6, itemType: 'money', withdrawMode: 'amount', withdrawAmount: 1000, withdrawPercent: 50, currencyLabel: 'dollar' };
     // Debt (Economics, 2026-10-28): P10,000 at 12% per annum over 12
     // months until set; nothing is lent until Send loan is pressed.
     case 'debt':
-      return { rateInput: 'annual', rate: 12, termMonths: 12, loanAmount: 10000, itemType: 'money' };
+      return { rateInput: 'annual', rate: 12, termMonths: 12, loanAmount: 10000, itemType: 'money', currencyLabel: 'dollar' };
     // Amounts and trade style come from the role until edited.
     case 'agent':
       return { role: 'retail', mode: 'manual' };

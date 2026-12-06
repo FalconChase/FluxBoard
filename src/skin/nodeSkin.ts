@@ -214,7 +214,7 @@ export function getBadgeCount(node: NodeDef, state: RuntimeState): number | stri
  * "12.00". Currency (build prompt: "2 decimal places, project's
  * default currency symbol/locale — extend later with abbreviated
  * formatting ... not required for v1") always keeps both decimals and
- * prefixes `config.currencySymbol` (defaults to ₱, matching this
+ * prefixes `config.currencySymbol` (defaults to $, matching this
  * project's own locale) with the minus sign placed before the symbol
  * for a negative value (build prompt's own overdraft/debt case,
  * Acceptance Criteria 5 — "displays a negative value correctly, no
@@ -222,7 +222,7 @@ export function getBadgeCount(node: NodeDef, state: RuntimeState): number | stri
  * — explicitly deferred by the build prompt itself. */
 export function formatOperationValue(value: number, config: Record<string, unknown>): string {
   const format = config.format === 'currency' ? 'currency' : 'number';
-  const symbol = typeof config.currencySymbol === 'string' && config.currencySymbol.length > 0 ? config.currencySymbol : '₱';
+  const symbol = typeof config.currencySymbol === 'string' && config.currencySymbol.length > 0 ? config.currencySymbol : '$';
   const negative = value < 0;
   const magnitude = Math.abs(value);
   if (format === 'currency') {

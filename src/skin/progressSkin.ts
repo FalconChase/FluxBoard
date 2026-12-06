@@ -87,7 +87,7 @@ export function progressSymbol(config: Record<string, unknown>, tracked: NodeDef
   if (MARKET_UNITS.some((u) => u.value === config.currencyLabel)) return marketSymbol(config);
   for (const node of tracked) {
     if (node.kind === 'operation') {
-      if (node.config.format === 'currency') return typeof node.config.currencySymbol === 'string' && node.config.currencySymbol ? node.config.currencySymbol : '₱';
+      if (node.config.format === 'currency') return typeof node.config.currencySymbol === 'string' && node.config.currencySymbol ? node.config.currencySymbol : '$';
     } else {
       const symbol = marketSymbol(node.config);
       if (symbol) return symbol;

@@ -23,8 +23,8 @@ export function centavosToPeso(centavos: number): number {
   return centavos / 100;
 }
 
-/** "₱1,000" for whole pesos, "₱1,000.50" otherwise. */
-export function formatPeso(centavos: number, symbol = '₱'): string {
+/** "$1,000" for whole units, "$1,000.50" otherwise (US dollar by default; pass another symbol to override). */
+export function formatPeso(centavos: number, symbol = '$'): string {
   const negative = centavos < 0;
   const abs = Math.abs(Math.round(centavos));
   const whole = Math.floor(abs / 100);
