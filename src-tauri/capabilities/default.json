@@ -15,7 +15,6 @@
     "fs:allow-open",
     "fs:allow-write",
     "fs:allow-seek",
-    "fs:allow-close",
     "dialog:default",
     {
       "identifier": "fs:allow-read-file",
