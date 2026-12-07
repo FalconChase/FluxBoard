@@ -21,7 +21,8 @@ export function layoutCues(cues: readonly TimelineCue[], targets: readonly CueTa
   const laneEnds: number[] = [];
   const markers = cues.map((cue) => {
     const target = targets.find((t) => t.key === cue.target);
-    const label = cueActionInfo(cue.action, target?.kinds).short;
+    const short = cueActionInfo(cue.action, target?.kinds).short;
+    const label = cue.value === undefined ? short : `${short} ${cue.value}`;
     const left = cue.atSec * pxPerSec - DIAMOND / 2;
     let lane = laneEnds.findIndex((end) => end <= left);
     if (lane < 0) lane = laneEnds.length;

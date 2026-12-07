@@ -10,8 +10,8 @@ const settings = backdropSettings({ width: 800 });
 const country = '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"><style>.a{fill:#000}</style><path class="a" style="fill:#123456" d="M0 0H300V200Z"/></svg>';
 
 describe('the map pack', () => {
-  it('has World, Philippines and United States, inked with currentColor', () => {
-    expect(MAPS.map((m) => m.name)).toEqual(['World', 'Philippines', 'United States']);
+  it('has the five built-in maps, inked with currentColor', () => {
+    expect(MAPS.map((m) => m.name)).toEqual(['World', 'Philippines', 'United States', 'Japan', 'Thailand']);
     for (const map of MAPS) {
       const svg = svgFromDataUrl(map.dataUrl)!;
       expect(svg).toContain('stroke="currentColor"');

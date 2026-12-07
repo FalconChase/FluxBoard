@@ -1,6 +1,6 @@
 import type { EdgeDef, Item } from '../types';
 import type { NodeBehavior, OnItemArrival, PerTickHook, Action } from './contract';
-import { pesoToCentavos } from '../money';
+import { pesoToCentavos, isCurrency } from '../money';
 import { monthlyFromAnnualPct } from './yield';
 
 /**
@@ -169,7 +169,7 @@ const onTick: PerTickHook = (node, state, outputEdges, _dt, makeItemId, ctx) => 
     if (!ctx.edgeHasRoom || ctx.edgeHasRoom(lane.id, itemType)) {
       const item: Item = { id: makeItemId(), type: itemType, value: loanPending, loanFrom: node.id };
       const label = node.config.currencyLabel;
-      if (label === 'peso' || label === 'dollar') item.currency = label;
+      if (isCurrency(label)) item.currency = label;
       if (node.config.showTokenValue === false) item.hideValue = true;
       actions.push(back ? { type: 'sendBack', edgeId: lane.id, item } : { type: 'send', edgeId: lane.id, item });
       loanPending = 0;

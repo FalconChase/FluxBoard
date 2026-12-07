@@ -1,7 +1,7 @@
 import type { RuntimeState } from '../NodeRuntimeState';
 import type { Item, NodeDef, OrderLeg } from '../types';
 import { bookPace, commandSignals, hashText, marketSettings, type CommandSignals, type Market, type RestingOrder, type Side } from '../market';
-import { pesoToCentavos } from '../money';
+import { pesoToCentavos, isCurrency } from '../money';
 import type { Action, NodeBehavior, OnItemArrival, PerTickHook } from './contract';
 import { debtOwed } from './debt';
 import { marketRoute } from './desk';
@@ -422,7 +422,7 @@ const onTick: PerTickHook = (node, state, outputEdges, _dt, makeItemId, ctx) => 
           if (forward && ctx.edgeHasRoom && !ctx.edgeHasRoom(forward.id, 'money')) continue;
           const label = lender.config.currencyLabel;
           const item: Item = { id: makeItemId(), type: typeof lender.config.itemType === 'string' ? lender.config.itemType : 'money', value: amount, repayFrom: node.id };
-          if (label === 'peso' || label === 'dollar') item.currency = label;
+          if (isCurrency(label)) item.currency = label;
           actions.push({ type: forward ? 'send' : 'sendBack', edgeId: lane.id, item });
           account.cash -= amount;
           liq.repaid += amount;

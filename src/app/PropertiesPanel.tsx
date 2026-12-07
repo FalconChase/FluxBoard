@@ -1,3 +1,7 @@
+import { MAX_BURST, burstMax, burstSize, variation } from '../core/nodes/burst';
+import { defaultNodeGlyph } from '../skin/nodeGlyphs';
+import { CURRENCIES } from '../core/money';
+import { FxFields } from './FxFields';
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { isAnimatedIcon } from '../skin/animatedIcons';
 import { GraphModel } from '../core/GraphModel';
@@ -16,7 +20,7 @@ import { findPicture, isMultiState, moodPicture } from '../skin/reactiveCharacte
 import { compassLabel } from '../skin/octagon';
 import { returnHandling } from '../core/returnHandling';
 import type { FloorLayout } from '../floor/floorLayout';
-import { NODE_ICON_DEFAULT_SIZE, type SkinConfig } from '../skin/SkinConfig';
+import { type SkinConfig } from '../skin/SkinConfig';
 import type { EdgeStyle, ItemOrientationMode } from '../skin/pathSkin';
 import type { ObjectRegistry } from '../skin/ObjectRegistry';
 import type { Selection } from './selection';
@@ -337,6 +341,7 @@ export function PropertiesPanel({
             skinConfig={skinConfig}
             floorLayout={floorLayout}
             onDelete={onDelete}
+            objectRegistry={objectRegistry}
           />
         )}
         {selection?.type === 'sketch' && (
@@ -649,6 +654,7 @@ function NodeProperties({
       {node.kind === 'debt' && <DebtFields node={node} onChange={patch} graph={graph} objectRegistry={objectRegistry} />}
       {node.kind === 'account' && <AccountFields node={node} onChange={patch} graph={graph} objectRegistry={objectRegistry} />}
       {node.kind === 'desk' && <DeskFields node={node} graph={graph} />}
+      {node.kind === 'fx' && <FxFields node={node} graph={graph} onChange={patch} />}
       {node.kind === 'agent' && <AgentFields node={node} onChange={patch} graph={graph} getNodeState={getNodeState} onCommand={(verb) => onMarketCommand(nodeId, verb)} />}
       {node.kind === 'orderbook' && <OrderBookFields node={node} onChange={patch} graph={graph} onCommand={(verb) => onMarketCommand(nodeId, verb)} />}
 
@@ -660,7 +666,7 @@ function NodeProperties({
       <NodeCharacterFields nodeId={nodeId} graph={graph} skinConfig={skinConfig} library={customIconLibrary} onImport={onImportCustomIcon} />
 
       <div style={sectionTitleStyle}>Icon</div>
-      <NodeIconFields nodeId={nodeId} skinConfig={skinConfig} />
+      <NodeIconFields key={nodeId} node={node} skinConfig={skinConfig} />
 
       <div style={sectionTitleStyle}>Z-order</div>
       <ZOrderButtons nodeId={nodeId} graph={graph} skinConfig={skinConfig} />
@@ -694,10 +700,11 @@ function NodeProperties({
  * (skin-owned, purely cosmetic) and drawn on top of the node's own
  * octagon body by nodeSkin.ts's drawNode. "None" clears the override
  * back to the node kind's plain default icon. */
-function NodeIconFields({ nodeId, skinConfig }: { nodeId: string; skinConfig: SkinConfig }) {
+function NodeIconFields({ node, skinConfig }: { node: NodeDef; skinConfig: SkinConfig }) {
+  const nodeId = node.id;
   const current = skinConfig.getNodeIcon(nodeId);
   const [icon, setIcon] = useState<AnnotationIconKind | ''>(current?.icon ?? '');
-  const [iconSize, setIconSize] = useState(current?.iconSize ?? NODE_ICON_DEFAULT_SIZE);
+  const [iconSize, setIconSize] = useState(current?.iconSize ?? defaultNodeGlyph(node).size);
   // Falcon, 2026-11-15: a newly added glyph starts with its badge ON.
   // An icon that already exists keeps whatever it was saved with.
   const [badge, setBadge] = useState(current ? (current.badge ?? false) : true);
@@ -723,7 +730,7 @@ function NodeIconFields({ nodeId, skinConfig }: { nodeId: string; skinConfig: Sk
           else skinConfig.setNodeIcon(nodeId, { icon: next, iconSize, badge, badgeColor });
         }}
       >
-        <option value="">None (kind default)</option>
+        <option value="">Automatic (covers the node)</option>
         {ANNOTATION_ICON_CATEGORIES.map((cat) => (
           <optgroup key={cat.id} label={cat.label}>
             {cat.kinds.map((kind) => (
@@ -956,7 +963,7 @@ function MultiProperties({
   const pathStyles = new Set(bulkEdgeIds.map((id) => skinConfig.getEdgeSkin(id).style));
   const sharedRoute = routeKinds.size === 1 ? [...routeKinds][0]! : '';
   const sharedStyle = pathStyles.size === 1 ? [...pathStyles][0]! : '';
-  function applyRouteStyle(next: 'bezier' | 'pcb'): void {
+  function applyRouteStyle(next: 'bezier' | 'pcb' | 'arc'): void {
     for (const id of bulkEdgeIds) floorLayout.setEdgeRouteKind(id, next);
     forceRender((n) => n + 1);
   }
@@ -1015,11 +1022,12 @@ function MultiProperties({
             <select
               value={sharedRoute}
               style={inputStyle}
-              onChange={(e) => applyRouteStyle(e.target.value as 'bezier' | 'pcb')}
+              onChange={(e) => applyRouteStyle(e.target.value as 'bezier' | 'pcb' | 'arc')}
             >
               {sharedRoute === '' && <option value="" disabled>— mixed —</option>}
               <option value="bezier">Bezier curve</option>
               <option value="pcb">PCB (chamfered)</option>
+              <option value="arc">Map arc (any direction)</option>
             </select>
           </div>
           <div style={rowStyle}>
@@ -1034,6 +1042,7 @@ function MultiProperties({
               <option value="conveyor">Conveyor</option>
               <option value="glassTube">Glass tube</option>
               <option value="trace">Trace</option>
+              <option value="glow">Glow stream</option>
               {sharedStyle === 'copper' && <option value="copper">Copper (auto — Sensor signal path)</option>}
             </select>
           </div>
@@ -1053,6 +1062,7 @@ function MultiProperties({
               <option value="conveyor">Conveyor</option>
               <option value="glassTube">Glass tube</option>
               <option value="trace">Trace</option>
+              <option value="glow">Glow stream</option>
             </select>
           </div>
           <button
@@ -1367,10 +1377,19 @@ function ItemTypeSelect({
     <select value={value} style={inputStyle} onChange={(e) => onChange(e.target.value)}>
       {allowEmpty && <option value="">— none —</option>}
       {!valueIsRegistered && <option value={value}>{value} (unregistered)</option>}
-      {types.map((t) => (
+      {types.filter((t) => !t.group).map((t) => (
         <option key={t.id} value={t.id}>
           {t.name}
         </option>
+      ))}
+      {[...new Set(types.flatMap((t) => (t.group ? [t.group] : [])))].map((group) => (
+        <optgroup key={group} label={group}>
+          {types.filter((t) => t.group === group).map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.name}
+            </option>
+          ))}
+        </optgroup>
       ))}
     </select>
   );
@@ -1413,6 +1432,57 @@ function PortSelect({
         </option>
       ))}
     </select>
+  );
+}
+
+/** How many packets one spawn or payday releases. */
+function BurstField({ node, label, amount, onChange }: { node: NodeDef; label: string; amount?: boolean; onChange: (patch: Record<string, unknown>) => void }) {
+  const [burst, setBurst] = useState(burstSize(node.config));
+  const [max, setMax] = useState(burstMax(node.config));
+  const [timing, setTiming] = useState(Math.round(variation(node.config, 'timingVariation') * 100));
+  const [spread, setSpread] = useState(Math.round(variation(node.config, 'amountVariation') * 100));
+  const [seed, setSeed] = useState(typeof node.config.randomSeed === 'number' ? node.config.randomSeed : 1);
+  const field = (text: string, value: number, lo: number, hi: number, set: (v: number) => void) => (
+    <div style={rowStyle}>
+      <label style={labelStyle}>{text}</label>
+      <input
+        type="number"
+        min={lo}
+        max={hi}
+        value={value}
+        style={inputStyle}
+        onChange={(e) => set(Math.min(hi, Math.max(lo, Math.round(Number(e.target.value)) || lo)))}
+      />
+    </div>
+  );
+  return (
+    <>
+      {field(label, burst, 1, MAX_BURST, (v) => {
+        // The upper end follows while the two are equal (not random).
+        const top = max === burst ? v : Math.max(v, max);
+        setBurst(v);
+        setMax(top);
+        onChange({ burst: v, burstMax: top });
+      })}
+      {field('Random burst, up to', max, 1, MAX_BURST, (v) => {
+        setMax(v);
+        onChange({ burstMax: v });
+      })}
+      {field(amount ? 'Packet gaps vary by (%)' : 'Timing varies by (%)', timing, 0, 100, (v) => {
+        setTiming(v);
+        onChange({ timingVariation: v });
+      })}
+      {amount &&
+        field('Amount varies by (%)', spread, 0, 100, (v) => {
+          setSpread(v);
+          onChange({ amountVariation: v });
+        })}
+      {(max > burst || timing > 0 || (amount && spread > 0)) &&
+        field('Random seed (same seed, same run)', seed, 1, 9999, (v) => {
+          setSeed(v);
+          onChange({ randomSeed: v });
+        })}
+    </>
   );
 }
 
@@ -1549,6 +1619,7 @@ function SourceFields({
           }}
         />
       </div>
+      <BurstField key={node.id} node={node} label="Burst (packets per spawn)" onChange={onChange} />
       <div style={rowStyle}>
         <label style={labelStyle}>Item type</label>
         <ItemTypeSelect
@@ -2145,8 +2216,11 @@ function BufferFields({ node, onChange, graph }: { node: NodeDef; onChange: (fie
           onChange={(e) => onChange({ currencyLabel: e.target.value })}
         >
           <option value="none">None (numbers only)</option>
-          <option value="dollar">$ Dollar</option>
-          <option value="peso">₱ Peso</option>
+          {CURRENCIES.map((c) => (
+            <option key={c.value} value={c.value}>
+              {c.label}
+            </option>
+          ))}
         </select>
       </div>
     </>
@@ -2933,8 +3007,11 @@ function PriceFields({
           onChange={(e) => onChange({ currencyLabel: e.target.value })}
         >
           <option value="none">None (numbers only)</option>
-          <option value="dollar">$ Dollar</option>
-          <option value="peso">₱ Peso</option>
+          {CURRENCIES.map((c) => (
+            <option key={c.value} value={c.value}>
+              {c.label}
+            </option>
+          ))}
         </select>
       </div>
       <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginBottom: 8 }}>
@@ -3144,8 +3221,11 @@ function YieldFields({
           onChange={(e) => onChange({ currencyLabel: e.target.value })}
         >
           <option value="none">None (numbers only)</option>
-          <option value="dollar">$ Dollar</option>
-          <option value="peso">₱ Peso</option>
+          {CURRENCIES.map((c) => (
+            <option key={c.value} value={c.value}>
+              {c.label}
+            </option>
+          ))}
         </select>
       </div>
       <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginBottom: 8 }}>
@@ -3296,8 +3376,11 @@ function DebtFields({
           onChange={(e) => onChange({ currencyLabel: e.target.value })}
         >
           <option value="none">None (numbers only)</option>
-          <option value="dollar">$ Dollar</option>
-          <option value="peso">₱ Peso</option>
+          {CURRENCIES.map((c) => (
+            <option key={c.value} value={c.value}>
+              {c.label}
+            </option>
+          ))}
         </select>
       </div>
       <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginBottom: 8 }}>
@@ -3430,8 +3513,11 @@ function AccountFields({
           onChange={(e) => onChange({ currencyLabel: e.target.value })}
         >
           <option value="none">None (numbers only)</option>
-          <option value="dollar">$ Dollar</option>
-          <option value="peso">₱ Peso</option>
+          {CURRENCIES.map((c) => (
+            <option key={c.value} value={c.value}>
+              {c.label}
+            </option>
+          ))}
         </select>
       </div>
       <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginBottom: 8 }}>
@@ -3623,6 +3709,7 @@ function SalaryFields({
           onBlur={() => setAmountText(String(amount))}
         />
       </div>
+      <BurstField key={node.id} node={node} label="Burst (split into packets)" amount onChange={onChange} />
       <div style={rowStyle}>
         <label style={labelStyle}>Item type</label>
         <ItemTypeSelect value={itemType} objectRegistry={objectRegistry} onChange={(v) => onChange({ itemType: v })} />
@@ -3635,8 +3722,11 @@ function SalaryFields({
           onChange={(e) => onChange({ currencyLabel: e.target.value })}
         >
           <option value="none">None (numbers only)</option>
-          <option value="dollar">$ Dollar</option>
-          <option value="peso">₱ Peso</option>
+          {CURRENCIES.map((c) => (
+            <option key={c.value} value={c.value}>
+              {c.label}
+            </option>
+          ))}
         </select>
       </div>
       <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginBottom: 8 }}>
@@ -3985,6 +4075,7 @@ function SketchProperties({
               <option value="conveyor">Conveyor</option>
               <option value="glassTube">Glass tube</option>
               <option value="trace">Trace</option>
+              <option value="glow">Glow stream</option>
             </select>
           </div>
           <button
@@ -4978,12 +5069,14 @@ function EdgeProperties({
   skinConfig,
   floorLayout,
   onDelete,
+  objectRegistry,
 }: {
   edgeId: string;
   graph: GraphModel;
   skinConfig: SkinConfig;
   floorLayout: FloorLayout;
   onDelete: () => void;
+  objectRegistry: ObjectRegistry;
 }) {
   const edge = graph.getEdge(edgeId);
   if (!edge) return <p style={{ fontSize: 12, color: theme.danger }}>Edge no longer exists.</p>;
@@ -5013,7 +5106,7 @@ function EdgeProperties({
       ) : (
         <>
       <div style={sectionTitleStyle}>Logic (design doc §5.4)</div>
-      <EdgeLogicFields edge={edge} graph={graph} floorLayout={floorLayout} />
+      <EdgeLogicFields key={edge.id} edge={edge} graph={graph} floorLayout={floorLayout} objectRegistry={objectRegistry} />
 
       <div style={sectionTitleStyle}>Path shape (design doc §5.1)</div>
       {isMultiSegmentPath ? (
@@ -5090,7 +5183,7 @@ function PathShapeField({ edgeId, floorLayout }: { edgeId: string; floorLayout: 
   // pattern as bow -- floorLayout.setEdgeRouteKind rebuilds the curve
   // right away, FluxCanvas picks it up on its next paint same as any
   // other FloorLayout mutation.
-  const [routeStyle, setRouteStyle] = useState<'bezier' | 'pcb'>(floorLayout.getEdgeRouteKind(edgeId));
+  const [routeStyle, setRouteStyle] = useState<'bezier' | 'pcb' | 'arc'>(floorLayout.getEdgeRouteKind(edgeId));
 
   function commitBow(nextBow: number): void {
     setBow(nextBow);
@@ -5123,7 +5216,7 @@ function PathShapeField({ edgeId, floorLayout }: { edgeId: string; floorLayout: 
     }
   }
 
-  function handleRouteStyleChange(next: 'bezier' | 'pcb'): void {
+  function handleRouteStyleChange(next: 'bezier' | 'pcb' | 'arc'): void {
     setRouteStyle(next);
     floorLayout.setEdgeRouteKind(edgeId, next);
   }
@@ -5135,13 +5228,19 @@ function PathShapeField({ edgeId, floorLayout }: { edgeId: string; floorLayout: 
         <select
           value={routeStyle}
           style={inputStyle}
-          onChange={(e) => handleRouteStyleChange(e.target.value as 'bezier' | 'pcb')}
+          onChange={(e) => handleRouteStyleChange(e.target.value as 'bezier' | 'pcb' | 'arc')}
         >
           <option value="bezier">Bezier curve</option>
           <option value="pcb">PCB (chamfered)</option>
+          <option value="arc">Map arc (any direction)</option>
         </select>
       </div>
-      {routeStyle === 'pcb' ? (
+      {routeStyle === 'arc' ? (
+        <div style={rowStyle}>
+          <label style={labelStyle}>Arc height (0 = automatic, negative = downward)</label>
+          <input type="number" step={0.05} value={bowText} style={inputStyle} onChange={(e) => handleBowTextChange(e.target.value)} />
+        </div>
+      ) : routeStyle === 'pcb' ? (
         <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5 }}>
           PCB routing uses its own straight, chamfered geometry with breakout stubs and lane separation -- path
           type and curvature below don't apply while this is selected.
@@ -5252,11 +5351,18 @@ function EdgeLogicFields({
   edge,
   graph,
   floorLayout,
+  objectRegistry,
 }: {
   edge: EdgeDef;
   graph: GraphModel;
   floorLayout: FloorLayout;
+  objectRegistry: ObjectRegistry;
 }) {
+  const [exchange, setExchange] = useState(edge.exchange);
+  const trade = (next: EdgeDef['exchange']) => {
+    setExchange(next);
+    graph.setEdgeExchange(edge.id, next);
+  };
   const [sourcePort, setSourcePort] = useState(edge.sourcePort);
   const [targetPort, setTargetPort] = useState(edge.targetPort);
   const [flowRate, setFlowRate] = useState(edge.flowRate);
@@ -5414,27 +5520,54 @@ function EdgeLogicFields({
                   ? 'If the node at the end refuses an item, it travels back along this path to the parent node, which absorbs it (a Source always does; other nodes can hold it instead, set on the parent node).'
                   : 'Off: a refused item just waits at the end of the path and is retried.'}
               </div>
-              <label
-                style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginTop: -4 }}
-              >
-                <input
-                  type="checkbox"
-                  checked={respectItemSize}
-                  disabled={pathLength <= 0}
-                  onChange={(e) => {
-                    const enabled = e.target.checked;
-                    setRespectItemSize(enabled);
-                    graph.setEdgeItemSpacing(edge.id, enabled);
-                    if (enabled && pathLength > 0) graph.setEdgePathLength(edge.id, pathLength);
-                  }}
+              <div style={rowStyle}>
+                <label style={labelStyle}>In exchange, send back</label>
+                <ItemTypeSelect
+                  value={exchange?.itemType ?? ''}
+                  objectRegistry={objectRegistry}
+                  allowEmpty
+                  onChange={(v) => trade(v ? { itemType: v, count: exchange?.count ?? 1 } : undefined)}
                 />
-                Respect item size (no overlap)
-              </label>
-              <div style={{ fontSize: 10, color: theme.text3, marginTop: -6, marginBottom: 10 }}>
-                {respectItemSize
-                  ? "Items on this path keep at least their own size of clearance from whichever item is ahead of them \u2014 they queue like physical objects instead of stacking (on by default)."
-                  : 'Turned off for this path \u2014 items can catch up to and visually stack on top of one another. Check this back on to keep them spaced out by size again.'}
               </div>
+              {exchange && (
+                <div style={rowStyle}>
+                  <label style={labelStyle}>How many back per delivery</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={exchange.count}
+                    style={inputStyle}
+                    onChange={(e) => trade({ ...exchange, count: Math.min(10, Math.max(1, Math.round(Number(e.target.value)) || 1)) })}
+                  />
+                </div>
+              )}
+              {/* A Glow stream fans its packets out instead of queueing them. */}
+              {!edge.freeFlow && (
+                <>
+                <label
+                  style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginTop: -4 }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={respectItemSize}
+                    disabled={pathLength <= 0}
+                    onChange={(e) => {
+                      const enabled = e.target.checked;
+                      setRespectItemSize(enabled);
+                      graph.setEdgeItemSpacing(edge.id, enabled);
+                      if (enabled && pathLength > 0) graph.setEdgePathLength(edge.id, pathLength);
+                    }}
+                  />
+                  Respect item size (no overlap)
+                </label>
+                <div style={{ fontSize: 10, color: theme.text3, marginTop: -6, marginBottom: 10 }}>
+                  {respectItemSize
+                    ? "Items on this path keep at least their own size of clearance from whichever item is ahead of them \u2014 they queue like physical objects instead of stacking (on by default)."
+                    : 'Turned off for this path \u2014 items can catch up to and visually stack on top of one another. Check this back on to keep them spaced out by size again.'}
+                </div>
+                </>
+              )}
             </>
           )}
         </>
@@ -5461,6 +5594,8 @@ function EdgeSkinFields({ edgeId, skinConfig }: { edgeId: string; skinConfig: Sk
   const [strokeWidth, setStrokeWidth] = useState(current.strokeWidth);
   const [itemOrientation, setItemOrientation] = useState<ItemOrientationMode>(current.itemOrientation);
   const [spinSpeed, setSpinSpeed] = useState(current.spinSpeed);
+  const [glowLook, setGlowLook] = useState(current.glowLook ?? 'bright');
+  const [glowGuide, setGlowGuide] = useState(current.glowGuide ?? 100);
 
   return (
     <>
@@ -5479,6 +5614,7 @@ function EdgeSkinFields({ edgeId, skinConfig }: { edgeId: string; skinConfig: Sk
           <option value="conveyor">Conveyor</option>
           <option value="glassTube">Glass tube</option>
           <option value="trace">Trace</option>
+          <option value="glow">Glow stream</option>
           {/* Copper (design doc §5.5) isn't offered as a free pick --
               App.tsx applies it automatically to a Sensor's signal
               connections. Listed only so a copper edge's OWN dropdown
@@ -5487,6 +5623,44 @@ function EdgeSkinFields({ edgeId, skinConfig }: { edgeId: string; skinConfig: Sk
           {style === 'copper' && <option value="copper">Copper (auto — Sensor signal path)</option>}
         </select>
       </div>
+      {style === 'glow' && (
+        <div style={rowStyle}>
+          <label style={labelStyle}>Glow look</label>
+          <select
+            value={glowLook}
+            style={inputStyle}
+            onChange={(e) => {
+              const v = e.target.value as 'bright' | 'crisp';
+              setGlowLook(v);
+              skinConfig.setEdgeSkin(edgeId, { glowLook: v });
+            }}
+          >
+            <option value="bright">Bright (river of light)</option>
+            <option value="crisp">Crisp (count each glow)</option>
+          </select>
+        </div>
+      )}
+      {style === 'glow' && (
+        <div style={rowStyle}>
+          <label style={labelStyle}>Guide line: {glowGuide === 0 ? 'transparent' : `${glowGuide}%`}</label>
+          <input
+            type="range"
+            min={0}
+            max={100}
+            step={5}
+            value={glowGuide}
+            style={{ width: '100%' }}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              setGlowGuide(v);
+              skinConfig.setEdgeSkin(edgeId, { glowGuide: v });
+            }}
+          />
+          <button type="button" style={{ ...smallButtonStyle, width: '100%', marginTop: 4, color: theme.text1 }} onClick={() => skinConfig.setAllGlowGuides(glowGuide)}>
+            Use on all glow paths
+          </button>
+        </div>
+      )}
       <div style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
         <div style={{ flex: 1 }}>
           <label style={labelStyle}>Color</label>

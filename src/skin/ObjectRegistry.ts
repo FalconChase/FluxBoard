@@ -1,5 +1,8 @@
+import { CURRENCIES } from '../core/money';
 import type { ItemType } from '../core/types';
 import type { AnnotationIconKind } from './annotationIcons';
+import type { MiniShape } from './miniItems';
+import { MARKET_ITEMS, MARKET_SHAPES } from './marketItems';
 
 /**
  * OBJECTS registry (design doc's item-typing gap, backlog FBP011 —
@@ -23,7 +26,7 @@ import type { AnnotationIconKind } from './annotationIcons';
  * instead of a plain geometric body -- same icon SET the INSERT tab's
  * canvas annotations use, not the shared custom-icon import library
  * (Falcon scoped it to built-ins only). */
-export type ObjectShape = 'circle' | 'square' | 'triangle' | 'icon';
+export type ObjectShape = 'circle' | 'square' | 'triangle' | 'icon' | MiniShape;
 
 export interface ObjectTypeDef {
   /** Matches the `ItemType` string a source node's `itemType` config,
@@ -46,6 +49,8 @@ export interface ObjectTypeDef {
    * time (canvasUtil.darkenHex), matching the fill/stroke convention
    * nodeSkinDefaults already uses per node kind. */
   color: string;
+  /** Heading a built-in type is listed under in item pickers. */
+  group?: string;
 }
 
 /** The one type every project starts with — matches exactly what
@@ -69,6 +74,32 @@ export const ECONOMICS_OBJECT_TYPES: Record<string, ObjectTypeDef> = {
   money: { id: 'money', name: 'Money', shape: 'icon', icon: 'money', size: 9, color: '#16a34a' },
 };
 
+/** One coin packet per currency (`coin-yen`), so a Currency Exchange's two
+ * sides look different on the wire. Colored apart for the common ones. */
+const COIN_COLORS: Record<string, string> = { dollar: '#16a34a', yen: '#dc2626', euro: '#2563eb', pound: '#7c3aed', baht: '#d97706', peso: '#0d9488', yuan: '#be123c' };
+export const COIN_OBJECT_TYPES: Record<string, ObjectTypeDef> = Object.fromEntries(
+  CURRENCIES.map((c) => {
+    const id = `coin-${c.value}`;
+    const icon = `coin${c.value.charAt(0).toUpperCase()}${c.value.slice(1)}` as AnnotationIconKind;
+    return [id, { id, name: `Coin ${c.label}`, shape: 'icon' as const, icon, size: 11, color: COIN_COLORS[c.value] ?? '#0f766e' }];
+  }),
+);
+
+/** The drawn mini items (miniItems.ts, marketItems.ts). */
+const PAPERS = 'Money & papers';
+export const MINI_OBJECT_TYPES: Record<string, ObjectTypeDef> = {
+  coin: { id: 'coin', name: 'Mini coin', shape: 'coin', size: 9, color: '#e3b341', group: PAPERS },
+  bill: { id: 'bill', name: 'Mini bill', shape: 'bill', size: 9, color: '#3f9e63', group: PAPERS },
+  paper: { id: 'paper', name: 'Mini paper', shape: 'paper', size: 10, color: '#3b82f6', group: PAPERS },
+  contract: { id: 'contract', name: 'Mini contract', shape: 'contract', size: 10, color: '#c2410c', group: PAPERS },
+  ...Object.fromEntries(
+    MARKET_SHAPES.map((id) => {
+      const { name, color, group } = MARKET_ITEMS[id];
+      return [id, { id, name, shape: id, size: 10, color, group }];
+    }),
+  ),
+};
+
 let nextAutoId = 1;
 
 export class ObjectRegistry {
@@ -85,7 +116,7 @@ export class ObjectRegistry {
   /** Registered types plus the Economics built-ins (Goods, Services,
    * Money) that aren't overridden -- for item-type pickers. */
   listWithEconomics(): ObjectTypeDef[] {
-    return [...this.list(), ...Object.values(ECONOMICS_OBJECT_TYPES).filter((d) => !this.types.has(d.id))];
+    return [...this.list(), ...Object.values({ ...MINI_OBJECT_TYPES, ...ECONOMICS_OBJECT_TYPES, ...COIN_OBJECT_TYPES }).filter((d) => !this.types.has(d.id))];
   }
 
   get(id: ItemType): ObjectTypeDef | undefined {
@@ -100,6 +131,8 @@ export class ObjectRegistry {
     return (
       this.types.get(id) ??
       ECONOMICS_OBJECT_TYPES[id] ??
+      COIN_OBJECT_TYPES[id] ??
+      MINI_OBJECT_TYPES[id] ??
       this.types.get(DEFAULT_OBJECT_TYPE_ID) ??
       builtinRoundType()
     );

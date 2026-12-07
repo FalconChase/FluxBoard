@@ -143,10 +143,11 @@ export function reelPositions(value: number, decimals: number, digits: number): 
       out.push(q % 10);
       continue;
     }
-    const base = Math.floor(q);
-    const frac = q - base;
-    const carry = clamp01((frac - 0.8) / 0.2);
-    out.push((base % 10) + carry);
+    // Turns only while the digits below go from all nines to all zeros, so a
+    // number at rest (103.19) never leaves a digit stuck half way.
+    const unit = Math.pow(10, k);
+    const carry = clamp01((scaled % unit) - (unit - 1));
+    out.push((Math.floor(q) % 10) + carry);
   }
   return out;
 }

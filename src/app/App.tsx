@@ -164,6 +164,7 @@ function buildDemoFloorLayout(): FloorLayout {
   layout.setEdgeCurve('e-dist-buf', 'dist', 'buf', 0.2);
   layout.setEdgeCurve('e-dist-snk2', 'dist', 'snk2', 0.25);
   layout.setEdgeCurve('e-buf-snk1', 'buf', 'snk1', 0.2);
+  for (const id of ['e-src-dist', 'e-dist-buf', 'e-dist-snk2', 'e-buf-snk1']) layout.setEdgeRouteKind(id, 'pcb');
   return layout;
 }
 
@@ -313,6 +314,8 @@ function defaultConfigFor(kind: NodeKind): Record<string, unknown> {
     // The simulator starts off: the chart only moves with real orders.
     case 'orderbook':
       return { symbol: 'ACME', startPrice: 100, candleTicks: 4, simulator: false, chartStyle: 'candles', showDepth: true, cardView: 'both', ladderStyle: 'blocks', ladderLayout: 'vertical', cardSide: 'above', currencyLabel: 'dollar' };
+    case 'fx':
+      return { mode: 'set', base: 'dollar', quote: 'yen', rate: 150, stepPct: 1, reserves: 1000, breakJumpPct: 20, cardSide: 'above', cardWidth: 380, cardHeight: 260 };
     // 'auto' takes the symbol from whatever is tracked.
     case 'progress':
       return { title: 'Account Record', chartStyle: 'passbook', windowDays: 60, currencyLabel: 'auto', goalEnabled: false, goalAmount: 50000, cardSide: 'above', cardWidth: 400, cardHeight: 320 };
@@ -694,7 +697,7 @@ export function App() {
       return;
     }
     const id = `cue-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4).toString(36)}`;
-    const cue: TimelineCue = { id, atSec: roundCueSec(overlayClock.getElapsedSec()), target: target.key, action: actionsFor(target.kinds)[0]!.id };
+    const cue: TimelineCue = { id, atSec: roundCueSec(overlayClock.getElapsedSec()), target: target.key, action: actionsFor(target.kinds)[0]!.id, ...(target.rate === undefined ? {} : { value: target.rate }) };
     setCues((prev) => sortCues([...prev, cue]));
     cueRunner.forget(overlayClock.getSeek().version);
     selectCue(id);
@@ -1478,6 +1481,8 @@ export function App() {
    * duplicate the same reasoning. */
   function syncPathMetrics(): void {
     for (const edge of graph.getAllEdges()) {
+      const freeFlow = skinConfig.getEdgeSkin(edge.id).style === 'glow';
+      if (freeFlow !== (edge.freeFlow === true)) graph.setEdgeFreeFlow(edge.id, freeFlow);
       if (edge.speedLocked && edge.lockedSpeed !== undefined) {
         const length = floorLayout.getEdgeCurve(edge.id)?.totalLength ?? 0;
         if (length > 0) {
@@ -2485,6 +2490,7 @@ export function App() {
       // picked. Same "curve first, then read back the real anchor"
       // order as handleCreateEdge above.
       floorLayout.setEdgeCurve(newEdgeId, newSource, newTarget, floorLayout.getEdgeBow(edge.id));
+      floorLayout.setEdgeRouteKind(newEdgeId, floorLayout.getEdgeRouteKind(edge.id));
       const newAnchors = floorLayout.getEdgeAnchors(newEdgeId);
       graph.addEdge({
         id: newEdgeId,
@@ -2494,6 +2500,7 @@ export function App() {
         targetPort: newAnchors?.targetAnchor ?? edge.targetPort,
         flowRate: edge.flowRate,
         active: edge.active,
+        ...(edge.exchange ? { exchange: { ...edge.exchange } } : {}),
         // Bug fix (2026-09-18 — Falcon, after duplicating a docked
         // pair: "the wire path from counter node seems flowing item
         // ... the docking thing ... shape between docked nodes was
@@ -3700,7 +3707,7 @@ export function App() {
         sketch.points.slice(1, -1),
         sketch.segments.map((seg) => seg.bow),
       );
-    }
+    } else floorLayout.setEdgeRouteKind(id, 'pcb');
     if (willBeWireEdge) {
       // Copper-path wiring rule (design doc §5.5), extended 2026-09-10
       // to Sensor->Source too, and to any Command-touching edge —
@@ -3828,7 +3835,7 @@ export function App() {
           sketch.points.slice(1, -1),
           sketch.segments.map((seg) => seg.bow),
         );
-      }
+      } else floorLayout.setEdgeRouteKind(id, 'pcb');
       if (willBeWireEdge) {
         graph.setEdgeKind(id, 'signal');
         skinConfig.setEdgeSkin(id, { style: 'copper' });

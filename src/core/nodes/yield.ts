@@ -1,6 +1,6 @@
 import type { EdgeDef, Item } from '../types';
 import type { NodeBehavior, OnItemArrival, PerTickHook } from './contract';
-import { pesoToCentavos } from '../money';
+import { pesoToCentavos, isCurrency } from '../money';
 
 /**
  * Yield (Economics, Falcon 2026-10-24) — holds capital and earns
@@ -121,7 +121,7 @@ const onTick: PerTickHook = (node, state, outputEdges, _dt, makeItemId, ctx) => 
     if (!ctx.edgeHasRoom || ctx.edgeHasRoom(edge.id, itemType)) {
       const item: Item = { id: makeItemId(), type: itemType, value: amountOut };
       const label = node.config.currencyLabel;
-      if (label === 'peso' || label === 'dollar') item.currency = label;
+      if (isCurrency(label)) item.currency = label;
       if (node.config.showTokenValue === false) item.hideValue = true;
       actions.push({ type: 'send', edgeId: edge.id, item });
       if (withdrawPending > 0) withdrawPending = 0;

@@ -98,7 +98,7 @@ interface EdgeGeometry {
    * segmentBows above already use. Floor-layer state (FloorLayout's
    * own edgeRouteKind map), not an EdgeDef field -- same footing as
    * `bow` on this exact record, not GraphModel's edges array. */
-  routeKind?: 'pcb';
+  routeKind?: 'pcb' | 'arc';
 }
 
 interface NodeSkinEntry {
@@ -209,7 +209,7 @@ export function serializeState(
         targetAnchor: anchors.targetAnchor,
         bow: floorLayout.getEdgeBow(edge.id),
         ...(interiorPoints && interiorPoints.length > 0 ? { interiorPoints, segmentBows } : {}),
-        ...(floorLayout.getEdgeRouteKind(edge.id) === 'pcb' ? { routeKind: 'pcb' as const } : {}),
+        ...(floorLayout.getEdgeRouteKind(edge.id) !== 'bezier' ? { routeKind: floorLayout.getEdgeRouteKind(edge.id) as 'pcb' | 'arc' } : {}),
       };
     }
     edgeSkin[edge.id] = skinConfig.getEdgeSkin(edge.id);
@@ -471,8 +471,8 @@ export function populateState(
       // -- restoreEdgeCurve already built a bezier curve; this swaps
       // it for the chamfered one when the save says to, a no-op for
       // every edge (and every pre-existing save) that never set it.
-      if (geometry.routeKind === 'pcb') {
-        floorLayout.setEdgeRouteKind(edge.id, 'pcb');
+      if (geometry.routeKind) {
+        floorLayout.setEdgeRouteKind(edge.id, geometry.routeKind);
       }
     }
     const skin = saved.edgeSkin[edge.id];

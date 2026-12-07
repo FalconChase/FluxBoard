@@ -1,3 +1,4 @@
+import { MINI_SHAPES, drawMiniItem, isMiniShape, type MiniShape } from '../skin/miniItems';
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ObjectRegistry, type ObjectShape, type ObjectTypeDef, DEFAULT_OBJECT_TYPE_ID } from '../skin/ObjectRegistry';
 import { darkenHex } from '../skin/canvasUtil';
@@ -15,7 +16,7 @@ interface ObjectRegistryManagerProps {
   onClose: () => void;
 }
 
-const SHAPES: ObjectShape[] = ['circle', 'square', 'triangle', 'icon'];
+const SHAPES: ObjectShape[] = ['circle', 'square', 'triangle', 'icon', ...MINI_SHAPES];
 const SWATCH_COLORS = ['#2ecc71', '#3d7fff', '#f2a93c', '#ff5d5d', '#8a5cf6', '#17b3a3', '#c026d3', '#6b7280'];
 
 /**
@@ -194,7 +195,7 @@ function ObjectTypeRow({
 
           <label style={fieldLabelStyle}>
             Shape
-            <div style={{ display: 'flex', gap: 6 }}>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               {SHAPES.map((s) => (
                 <button
                   key={s}
@@ -203,7 +204,7 @@ function ObjectTypeRow({
                   title={s}
                   style={{
                     ...smallButtonStyle,
-                    flex: 1,
+                    flex: '1 0 22%',
                     borderColor: def.shape === s ? theme.accent : theme.borderStrong,
                     background: def.shape === s ? theme.accentSoft : theme.bgPanel2,
                     textTransform: 'capitalize',
@@ -324,7 +325,28 @@ function ObjectIconPreview({ icon, color, tiny }: { icon: AnnotationIconKind; co
   return <canvas ref={canvasRef} style={{ flexShrink: 0 }} />;
 }
 
+function MiniPreview({ shape, color }: { shape: MiniShape; color: string }) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const box = 28;
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = box * dpr;
+    canvas.height = box * dpr;
+    canvas.style.width = `${box}px`;
+    canvas.style.height = `${box}px`;
+    ctx.setTransform(dpr, 0, 0, dpr, (box / 2) * dpr, (box / 2) * dpr);
+    drawMiniItem(ctx, shape, 9, color);
+  }, [shape, color]);
+
+  return <canvas ref={canvasRef} style={{ flexShrink: 0 }} />;
+}
+
 function ShapePreview({ shape, color, size }: { shape: ObjectShape; color: string; size: number }) {
+  if (isMiniShape(shape)) return <MiniPreview shape={shape} color={color} />;
   const box = 28;
   const scale = Math.min(1, (box * 0.4) / Math.max(4, size));
   const r = size * scale;

@@ -38,6 +38,7 @@ function board() {
   const path = (source: string, target: string, color: string): void => {
     const id = `${source}-${target}`;
     layout.setEdgeCurve(id, source, target, 0.12);
+    layout.setEdgeRouteKind(id, 'pcb');
     const anchors = layout.getEdgeAnchors(id)!;
     graph.addEdge({ id, source, target, sourcePort: anchors.sourceAnchor, targetPort: anchors.targetAnchor, flowRate: 0.3, active: true });
     skin.setEdgeSkin(id, { style: 'conveyor', color, strokeWidth: 12, itemOrientation: 'static' });
@@ -83,7 +84,7 @@ function board() {
   return { node, path, trace, split, text, caption, finish };
 }
 
-const money = { itemType: 'money', currencyLabel: '$' };
+const money = { itemType: 'money', currencyLabel: 'dollar' };
 const salary = (amount: number) => ({ periodPreset: 'monthly', amount, firstPaydayNow: true, ...money });
 const account = () => ({ schedules: {}, payoutOrder: 'inOrder', ...money });
 

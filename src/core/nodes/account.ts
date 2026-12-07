@@ -1,6 +1,6 @@
 import type { EdgeDef, Item } from '../types';
 import type { NodeBehavior, OnItemArrival, PerTickHook } from './contract';
-import { pesoToCentavos } from '../money';
+import { pesoToCentavos, isCurrency } from '../money';
 
 /**
  * Account (Economics, Falcon 2026-10-24) — stores money and pays it
@@ -176,7 +176,7 @@ const onTick: PerTickHook = (node, state, outputEdges, _dt, makeItemId, ctx) => 
       continue;
     }
     const item: Item = { id: makeItemId(), type: itemType, value: amount };
-    if (label === 'peso' || label === 'dollar') item.currency = label;
+    if (isCurrency(label)) item.currency = label;
     if (node.config.showTokenValue === false) item.hideValue = true;
     balance -= amount;
     paidCount += 1;

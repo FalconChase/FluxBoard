@@ -10,7 +10,7 @@
 import { commandSignals, withMarketCommand } from './market';
 import type { RuntimeState } from './NodeRuntimeState';
 
-export type CueTargetKind = 'orderbook' | 'agent' | 'power' | 'character' | 'sim' | 'emit' | 'node' | 'path' | 'board' | 'number';
+export type CueTargetKind = 'orderbook' | 'agent' | 'power' | 'character' | 'sim' | 'emit' | 'node' | 'path' | 'board' | 'number' | 'fx';
 
 /** What a cue overrides. 'do' is a one-off action and overrides nothing. */
 export type CueGroup = 'view' | 'style' | 'layout' | 'pace' | 'auto' | 'power' | 'mood' | 'gesture' | 'speed' | 'do';
@@ -61,6 +61,8 @@ export const CUE_ACTIONS = [
   { id: 'do:reset', kind: 'node', heading: 'Clear', label: 'Clear Packets + Reset Node (balance 0)', short: 'Reset node' },
   { id: 'do:wipe', kind: 'path', heading: 'Clear', label: 'Clear Packets', short: 'Wipe' },
   { id: 'do:wipe', kind: 'board', heading: 'Clear', label: 'Clear Packets (all paths)', short: 'Wipe all' },
+  { id: 'do:rate', kind: 'fx', heading: 'Exchange Rate', label: 'Set Rate to…', short: 'Rate' },
+  { id: 'do:break', kind: 'fx', heading: 'Exchange Rate', label: 'Break the Peg', short: 'Break peg' },
 ] as const;
 
 export type CueAction = (typeof CUE_ACTIONS)[number]['id'];
@@ -86,7 +88,7 @@ export interface CueView {
 export const cueView = (state: RuntimeState | undefined): CueView => (state?.cueView as CueView | undefined) ?? {};
 
 /** The state of a cue's target once the cue has fired. */
-export function applyCueAction(state: RuntimeState, action: CueAction): RuntimeState {
+export function applyCueAction(state: RuntimeState, action: CueAction, value?: number): RuntimeState {
   const view = (patch: CueView): RuntimeState => ({ ...state, cueView: { ...cueView(state), ...patch } });
   switch (action) {
     case 'view:ladder':
@@ -141,6 +143,14 @@ export function applyCueAction(state: RuntimeState, action: CueAction): RuntimeS
     case 'do:emit':
     case 'do:burst':
       return { ...state, emitQueue: queuedEmits(state) + (action === 'do:burst' ? BURST_ITEMS : 1) };
+    case 'do:rate': {
+      if (!(typeof value === 'number' && value > 0)) return state;
+      // A rate given along with a break is where the broken peg lands.
+      if (state.breakQueued === true) return { ...without(state, 'breakQueued'), broken: true, rate: value };
+      return { ...state, rate: value };
+    }
+    case 'do:break':
+      return { ...state, breakQueued: true };
     // Clearing acts on the items in flight, which the sim holds itself.
     case 'do:wipe':
     case 'do:reset':
@@ -187,6 +197,8 @@ export interface ScheduledCue {
   tick: number;
   key: string;
   action: CueAction;
+  /** The figure an action like Set Rate carries. */
+  value?: number;
 }
 
 export const ANNOTATION_KEY = 'a:';

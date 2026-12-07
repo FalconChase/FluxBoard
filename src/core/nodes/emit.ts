@@ -1,5 +1,5 @@
 import { queuedEmits } from '../cues';
-import { pesoToCentavos } from '../money';
+import { pesoToCentavos, isCurrency } from '../money';
 import type { RuntimeState } from '../NodeRuntimeState';
 import type { EdgeDef, Item, NodeDef } from '../types';
 import { accountOverdraftLimit, scheduleAmounts, type AccountSchedule } from './account';
@@ -26,7 +26,7 @@ export function emitOne(
   const valued = (amount: number): Item => {
     const item: Item = { id: makeItemId(), type: itemType, value: amount };
     const label = node.config.currencyLabel;
-    if (label === 'peso' || label === 'dollar') item.currency = label;
+    if (isCurrency(label)) item.currency = label;
     if (node.config.showTokenValue === false) item.hideValue = true;
     return item;
   };

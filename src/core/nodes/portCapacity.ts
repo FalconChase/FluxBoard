@@ -231,6 +231,9 @@ export const NATURAL_PORT_CAPACITY: Record<NodeKind, PortCapacity> = {
   orderbook: { maxOutputs: 0 },
   // Up to three observer links in (progress.ts's MAX_TRACKED), nothing out.
   progress: { maxInputs: 3, maxOutputs: 0 },
+  /** Currency Exchange: money in from either side, one path out per side.
+   * Links to a Progress Graph are counted apart. */
+  fx: { maxOutputs: 2, maxWireOutputs: 2 },
   /** Operation (build prompt, 2026-09-17): exactly 2 signal-in ports
    * (Input A, Input B — build prompt's own explicit "no more than two
    * inputs per node" non-goal), no real item port at all. 3 outputs,

@@ -1,3 +1,4 @@
+import { BURST_LAG } from './nodes/burst';
 import { GraphModel } from './GraphModel';
 import { NodeRuntimeStateStore } from './NodeRuntimeState';
 import { withMarketCommand, type MarketVerb, type PaceVerb } from './market';
@@ -144,13 +145,13 @@ export class SimEngine {
   }
 
   /** Fires one Timeline cue now. Its override lives in runtime state. */
-  applyCue(key: string, action: CueAction): void {
+  applyCue(key: string, action: CueAction, value?: number): void {
     if (action === 'do:wipe' || action === 'do:reset') {
       this.wipe(key, action === 'do:reset');
       return;
     }
     if (key !== SIM_KEY && !key.startsWith(ANNOTATION_KEY) && !this.graph.getNode(key)) return;
-    this.runtime.set(key, applyCueAction(this.runtime.get(key) ?? {}, action));
+    this.runtime.set(key, applyCueAction(this.runtime.get(key) ?? {}, action, value));
   }
 
   releaseCue(key: string, group: CueGroup): void {
@@ -198,7 +199,7 @@ export class SimEngine {
 
   /** Fires every scheduled cue the sim has reached. */
   applyDueCues(): void {
-    for (let c = this.schedule[this.scheduleAt]; c && c.tick <= this.tickCount; c = this.schedule[++this.scheduleAt]) this.applyCue(c.key, c.action);
+    for (let c = this.schedule[this.scheduleAt]; c && c.tick <= this.tickCount; c = this.schedule[++this.scheduleAt]) this.applyCue(c.key, c.action, c.value);
   }
 
   /** How fast the sim's clock should run now, counting a speed cue that is
@@ -411,7 +412,7 @@ export class SimEngine {
    * enforceItemSpacing and sourceHasRoomToSpawn so the two features
    * agree on exactly which edges are "spacing edges." */
   private spacingEnabled(edge: EdgeDef): boolean {
-    return edge.edgeKind !== 'dock' && edge.respectItemSize !== false && !!edge.pathLength && edge.pathLength > 0;
+    return edge.edgeKind !== 'dock' && !edge.freeFlow && edge.respectItemSize !== false && !!edge.pathLength && edge.pathLength > 0;
   }
 
   /** Falcon, 2026-09-09 ("i want to implement an auto deactivate on
@@ -522,7 +523,8 @@ export class SimEngine {
         continue;
       }
       const st = this.runtime.get(parent.id) ?? {};
-      const handling = returnHandlingFor(parent, inFlight.item);
+      // What was traded for is simply taken in: it is not refused money.
+      const handling = inFlight.item.exchange ? 'absorb' : returnHandlingFor(parent, inFlight.item);
       if (handling === 'hold') {
         const held = Array.isArray(st.returned) ? (st.returned as Item[]) : [];
         this.runtime.set(parent.id, { ...st, returned: [...held, inFlight.item] });
@@ -582,6 +584,19 @@ export class SimEngine {
 
       const arrival = this.markDelivered(itemId, edge.id, targetNode.id, 1);
       this.applyActions(result.actions, targetNode.id, arrival);
+      this.trade(edge, targetNode.id);
+    }
+  }
+
+  /** Sends back what an accepted delivery was exchanged for. */
+  private trade(edge: EdgeDef, targetId: string): void {
+    if (!edge.exchange) return;
+    const count = Math.max(1, Math.min(10, Math.round(edge.exchange.count) || 1));
+    for (let i = 0; i < count; i++) {
+      const item: Item = { id: this.nextItemId(), type: edge.exchange.itemType, exchange: true };
+      // Past the end = still waiting inside the node, one behind another.
+      this.items.set(item.id, { item, edgeId: edge.id, progress: 1 + i * BURST_LAG, returning: true });
+      this.events.push({ kind: 'spawned', itemId: item.id, nodeId: targetId, edgeId: edge.id });
     }
   }
 
@@ -769,7 +784,7 @@ export class SimEngine {
         arrival?.producedIds.push(action.item.id);
       }
       if (action.type === 'send') {
-        this.items.set(action.item.id, { item: action.item, edgeId: action.edgeId, progress: this.carriedProgress(arrival, action.edgeId) });
+        this.items.set(action.item.id, { item: action.item, edgeId: action.edgeId, progress: this.carriedProgress(arrival, action.edgeId) - (action.lag ?? 0) });
         this.events.push({ kind: 'spawned', itemId: action.item.id, nodeId: originNodeId, edgeId: action.edgeId });
       } else if (action.type === 'forward') {
         this.items.set(action.item.id, { item: action.item, edgeId: action.edgeId, progress: this.carriedProgress(arrival, action.edgeId) });

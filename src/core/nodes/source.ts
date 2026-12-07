@@ -1,3 +1,4 @@
+import { burstLags, roll, rolledBurst, variation, vary } from './burst';
 import type { Item } from '../types';
 import type { RuntimeState } from '../NodeRuntimeState';
 import type { NodeBehavior, PerTickHook } from './contract';
@@ -50,18 +51,28 @@ const trySpawn: PerTickHook = (node, state, outputEdges, dt, makeItemId) => {
     return { newState: state, actions: [] };
   }
 
-  const item: Item = { id: makeItemId(), type: itemType };
   const spawnedCount = typeof state.spawnedCount === 'number' ? state.spawnedCount : 0;
+  const release = typeof state.releases === 'number' ? state.releases : 0;
+  let count = rolledBurst(node.id, node.config, release);
+  // A spawn limit counts packets, so the last burst is cut short.
+  if (node.config.spawnLimitEnabled === true && typeof node.config.spawnLimit === 'number') {
+    count = Math.max(1, Math.min(count, node.config.spawnLimit - spawnedCount));
+  }
   // "reset the cooldown from that point" — cooldownRemaining is set to
   // the full cooldown either way (a pulse-triggered spawn or an
   // ordinary one that just finished counting down), so the next
   // ordinary spawn is timed from THIS spawn, not from whenever the old
   // cooldown would otherwise have reached 0.
-  const newState: RuntimeState = { ...state, cooldownRemaining: cooldown, spawnedCount: spawnedCount + 1 };
+  const wait = vary(cooldown, variation(node.config, 'timingVariation'), roll(node.id, node.config, release, 'wait'));
+  const newState: RuntimeState = { ...state, cooldownRemaining: wait, spawnedCount: spawnedCount + count, releases: release + 1 };
   if (pulseTriggered) newState.lastConsumedPulseSeq = pulseSeq;
+  const lags = burstLags(node.id, node.config, release, count);
   return {
     newState,
-    actions: [{ type: 'send', edgeId: target.id, item }],
+    actions: Array.from({ length: count }, (_, i) => {
+      const item: Item = { id: makeItemId(), type: itemType };
+      return { type: 'send' as const, edgeId: target.id, item, lag: lags[i] };
+    }),
   };
 };
 

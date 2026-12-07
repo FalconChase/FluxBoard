@@ -90,7 +90,7 @@ export const COMPOUND_NODE_KINDS: NodeKind[] = ['transform', 'mixer'];
  * Salary first; Allocator/Expense/Savings are planned. */
 export const ECONOMICS_NODE_KINDS: NodeKind[] = ['salary', 'allocator', 'deductive', 'account', 'yield', 'price', 'debt'];
 /** Charts / Market: the Order Book and Progress charts, the traders and their desk. */
-export const MARKET_NODE_KINDS: NodeKind[] = ['orderbook', 'progress', 'agent', 'desk'];
+export const MARKET_NODE_KINDS: NodeKind[] = ['orderbook', 'progress', 'agent', 'desk', 'fx'];
 /** Full flat list, both categories concatenated -- kept for any future
  * caller that just needs "every node kind" without caring which
  * category it's in (nothing in this file needs that today; the two
@@ -123,6 +123,7 @@ export const EDGE_STYLES: { style: EdgeStyle; label: string; color: string }[] =
   { style: 'conveyor', label: 'Conveyor', color: '#3d7fff' },
   { style: 'glassTube', label: 'Glass tube', color: '#17b3a3' },
   { style: 'copper', label: 'Wire', color: COPPER_IDLE_COLOR },
+  { style: 'glow', label: 'Glow stream', color: '#ff7056' },
 ];
 
 const TABS: { tab: RibbonTab; label: string }[] = [
@@ -1976,6 +1977,22 @@ export function PathIconPreview({ edgeStyle, color, size = 28 }: { edgeStyle: Ed
       ctx.moveTo(4, midY + 5);
       ctx.lineTo(w - 4, midY + 5);
       ctx.stroke();
+    } else if (edgeStyle === 'glow') {
+      ctx.strokeStyle = hexWithAlpha(color, 0.45);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(4, midY);
+      ctx.lineTo(w - 4, midY);
+      ctx.stroke();
+      ctx.fillStyle = color;
+      for (const [x, dy, r] of [[8, -3, 1.6], [15, 2.5, 2], [w - 7, -1, 3]] as const) {
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 6;
+        ctx.beginPath();
+        ctx.arc(x, midY + dy, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.shadowBlur = 0;
     } else if (edgeStyle === 'trace') {
       // Matches the real drawPathUnder 'trace' render: a thin solid
       // line at full color opacity, plus a small arrowhead like

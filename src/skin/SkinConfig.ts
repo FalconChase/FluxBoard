@@ -76,6 +76,13 @@ export class SkinConfig {
     return this.nodeLocked.get(nodeId) ?? false;
   }
 
+  /** One guide strength for every Glow stream path on the board. */
+  setAllGlowGuides(glowGuide: number): void {
+    for (const [id, skin] of this.edgeSkins) {
+      if (skin.style === 'glow') this.edgeSkins.set(id, { ...skin, glowGuide });
+    }
+  }
+
   /** Partial update, same merge convention as setEdgeSkin -- only
    * the given fields change. Passing `undefined` (via removeNodeIcon)
    * is how the override is cleared entirely, since an empty/default

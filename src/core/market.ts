@@ -13,7 +13,7 @@
  * start.
  */
 
-import { formatPeso } from './money';
+import { formatPeso, CURRENCIES } from './money';
 import type { RuntimeState } from './NodeRuntimeState';
 
 export type Side = 'buy' | 'sell';
@@ -166,11 +166,7 @@ export function withMarketCommand(state: RuntimeState, verb: MarketVerb | PaceVe
  * the Agents wired to it. */
 export const MARKET_UNITS = [
   { value: 'none', label: 'Plain numbers', symbol: '' },
-  { value: 'dollar', label: '$ Dollar', symbol: '$' },
-  { value: 'peso', label: '₱ Peso', symbol: '₱' },
-  { value: 'euro', label: '€ Euro', symbol: '€' },
-  { value: 'pound', label: '£ Pound', symbol: '£' },
-  { value: 'yen', label: '¥ Yen', symbol: '¥' },
+  ...CURRENCIES,
   { value: 'custom', label: 'My own symbol…', symbol: '' },
 ] as const;
 

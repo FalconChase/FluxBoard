@@ -3,6 +3,7 @@ import type { EdgePath } from '../floor/bezier';
 import type { Point } from '../floor/bezier';
 import type { Camera, Viewport } from '../floor/camera';
 import { hexWithAlpha, roundRectPath } from './canvasUtil';
+import { drawMiniItem, isMiniShape } from './miniItems';
 import type { ObjectShape } from './ObjectRegistry';
 import { annotationIcons, type AnnotationIconKind } from './annotationIcons';
 
@@ -14,7 +15,7 @@ import { annotationIcons, type AnnotationIconKind } from './annotationIcons';
  * path's own color, no belt/tube band at all — the clean PCB-trace
  * look the mockup's paths used, now a real selectable style rather
  * than an artifact of how that mockup happened to render. */
-export type EdgeStyle = 'transparent' | 'conveyor' | 'glassTube' | 'trace' | 'copper';
+export type EdgeStyle = 'transparent' | 'conveyor' | 'glassTube' | 'trace' | 'copper' | 'glow';
 
 /** Copper (design doc §5.5, 2026-09-09 follow-up): the visual identity
  * for a Sensor's signal path — the render-side half of the glow that
@@ -41,6 +42,11 @@ export interface EdgeSkin {
   itemOrientation: ItemOrientationMode;
   /** Radians/sec — only used by 'circling' orientation. */
   spinSpeed: number;
+  /** Glow stream only; absent = bright. */
+  glowLook?: 'bright' | 'crisp';
+  /** Glow stream only: how strongly the guide line shows, percent. 0 = the
+   * lights alone, with no line under them; absent = 100. */
+  glowGuide?: number;
 }
 
 export const defaultEdgeSkin: EdgeSkin = {
@@ -207,6 +213,14 @@ export function drawPathUnder(
     // evaluated condition.
     const color = copperTriggered ? COPPER_TRIGGERED_COLOR : COPPER_IDLE_COLOR;
     strokeCurve(ctx, curve, camera, viewport, Math.max(2, 2.6 * zoom), color);
+  }
+  else if (skin.style === 'glow') {
+    // A guide only: the packets are the light (glowStream.ts).
+    const guide = Math.max(0, Math.min(100, skin.glowGuide ?? 100)) / 100;
+    if (guide === 0) return;
+    strokeCurve(ctx, curve, camera, viewport, skin.strokeWidth * 2.4 * zoom, hexWithAlpha(skin.color, 0.05 * guide));
+    strokeCurve(ctx, curve, camera, viewport, skin.strokeWidth * zoom, hexWithAlpha(skin.color, 0.07 * guide));
+    strokeCurve(ctx, curve, camera, viewport, Math.max(1, 1.4 * zoom), hexWithAlpha(skin.color, 0.5 * guide));
   }
   // 'transparent': nothing drawn — the base state (§5.2).
 }
@@ -384,10 +398,18 @@ export function drawItemToken(
   strokeColor: string,
   shape: ObjectShape = 'circle',
   icon?: AnnotationIconKind,
+  /** Currency sign for a mini coin or bill. */
+  sign?: string,
 ): void {
   ctx.save();
   ctx.translate(screen.x, screen.y);
   ctx.rotate(rotation);
+
+  if (isMiniShape(shape)) {
+    drawMiniItem(ctx, shape, radius, fillColor, sign);
+    ctx.restore();
+    return;
+  }
 
   // Falcon, 2026-09-09 ("icons along the path also"): an icon-shaped
   // object draws one of the built-in annotation glyphs instead of a

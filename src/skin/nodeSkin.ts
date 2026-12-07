@@ -7,6 +7,7 @@ import { nodeIcons } from './nodeIcons';
 import { roundRectPath, darkenHex } from './canvasUtil';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_DEFAULT_FONT_FAMILY } from './annotationIcons';
 import { NODE_ICON_DEFAULT_SIZE, type NodeIconSkin } from './SkinConfig';
+import { defaultNodeGlyph } from './nodeGlyphs';
 import { formatPeso, currencySymbol } from '../core/money';
 import { numberInText, numberStyleOf, type NumberDrawContext } from './numberAnimator';
 
@@ -73,9 +74,10 @@ export const nodeSkinDefaults: Record<NodeKind, NodeSkinDefaults> = {
   desk: { fill: '#334155', stroke: '#94a3b8', icon: nodeIcons.desk },
   orderbook: { fill: '#0f172a', stroke: '#64748b', icon: nodeIcons.orderbook },
   progress: { fill: '#115e59', stroke: '#5eead4', icon: nodeIcons.progress },
+  fx: { fill: '#9d174d', stroke: '#500724', icon: nodeIcons.fx },
 };
 
-const KIND_LABELS: Partial<Record<NodeKind, string>> = { orderbook: 'order book', progress: 'progress graph', desk: 'trading desk' };
+const KIND_LABELS: Partial<Record<NodeKind, string>> = { orderbook: 'order book', progress: 'progress graph', desk: 'trading desk', fx: 'currency exchange' };
 
 /** A kind's name as the editor shows it. */
 export const nodeKindLabel = (kind: NodeKind): string => KIND_LABELS[kind] ?? kind;
@@ -454,11 +456,34 @@ export function drawNode(
   // Size/Badge/Badge-color shape the annotation Icon panel uses, so
   // there's nothing new to learn. Falls through to the kind default
   // whenever no override is set.
+  // How far out the node reaches, for the counts that sit on its rim.
+  let outer = radius;
+  const auto = defaultNodeGlyph(node);
   if (art) {
     art();
-  } else if (iconOverride) {
+  } else if (!iconOverride) {
+    // No glyph chosen: a covering badge in the kind's color rim.
+    outer = Math.max(radius, auto.size * zoom * 0.5);
+    ctx.beginPath();
+    ctx.arc(center.x, center.y, outer, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.strokeStyle = skin.fill;
+    ctx.lineWidth = Math.max(2, 3.5 * zoom);
+    ctx.stroke();
+    if (auto.icon) {
+      ctx.fillStyle = ANNOTATION_ICON_COLOR[auto.icon];
+      ctx.strokeStyle = ANNOTATION_ICON_COLOR[auto.icon];
+      annotationIcons[auto.icon](ctx, center.x, center.y, outer * 1.4);
+    } else {
+      ctx.fillStyle = skin.stroke;
+      ctx.strokeStyle = skin.stroke;
+      skin.icon(ctx, center.x, center.y, outer * 0.95);
+    }
+  } else {
     const iconSize = iconOverride.iconSize ?? NODE_ICON_DEFAULT_SIZE;
     const r = iconSize * zoom * 0.5;
+    outer = Math.max(radius, r);
     if (iconOverride.badge) {
       const badgeColor = iconOverride.badgeColor ?? '#ffffff';
       ctx.beginPath();
@@ -492,15 +517,11 @@ export function drawNode(
       ctx.fillStyle = iconOverride.color ?? '#1f2430';
       ctx.fillText(iconOverride.label, center.x, labelY);
     }
-  } else {
-    ctx.fillStyle = '#ffffff';
-    ctx.strokeStyle = '#ffffff';
-    skin.icon(ctx, center.x, center.y, radius * 0.92);
   }
 
   const count = getBadgeCount(node, state);
   if (count !== undefined) {
-    drawBadge(ctx, center, radius, count, zoom, skin.stroke, numbers, node, state);
+    drawBadge(ctx, center, outer, count, zoom, skin.stroke, numbers, node, state);
   }
   // Two-way paths: items sent back by a refusing node and held here.
   const heldReturned = Array.isArray(state.returned) ? state.returned.length : 0;
@@ -510,8 +531,8 @@ export function drawNode(
     ctx.font = `700 ${fontSize}px system-ui, sans-serif`;
     const w = Math.max(fontSize + 4 * zoom, ctx.measureText(text).width + 10 * zoom);
     const h = fontSize + 5 * zoom;
-    const bx = center.x - radius * 0.68;
-    const by = center.y + radius * 0.68;
+    const bx = center.x - outer * 0.68;
+    const by = center.y + outer * 0.68;
     roundRectPath(ctx, bx - w / 2, by - h / 2, w, h, h / 2);
     ctx.fillStyle = '#dc2626';
     ctx.fill();
@@ -524,7 +545,7 @@ export function drawNode(
   // Safety net: tokens this node refused to take in are parked, never lost.
   const stuck = Array.isArray(state.stuckReturned) ? state.stuckReturned.length : 0;
   if (warn && stuck > 0) {
-    traceClosedPath(ctx, octagonVertices(center, radius + 2 * zoom));
+    traceClosedPath(ctx, octagonVertices(center, outer + 3 * zoom));
     ctx.strokeStyle = '#dc2626';
     ctx.lineWidth = Math.max(2, 3 * zoom);
     ctx.stroke();
@@ -533,8 +554,8 @@ export function drawNode(
     ctx.font = `700 ${fontSize}px system-ui, sans-serif`;
     const w = Math.max(fontSize + 4 * zoom, ctx.measureText(text).width + 10 * zoom);
     const h = fontSize + 5 * zoom;
-    const bx = center.x + radius * 0.68;
-    const by = center.y + radius * 0.68;
+    const bx = center.x + outer * 0.68;
+    const by = center.y + outer * 0.68;
     roundRectPath(ctx, bx - w / 2, by - h / 2, w, h, h / 2);
     ctx.fillStyle = '#dc2626';
     ctx.fill();

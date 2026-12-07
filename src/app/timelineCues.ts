@@ -2,6 +2,7 @@
  * on, and which are due as the timeline plays. Pure, no DOM. */
 import { ANNOTATION_KEY, PATH_KEY, SIM_KEY, WIPE_ALL, cueGroup, isCueAction, isOneShot, speedOfAction, type CueAction, type CueGroup, type CueTargetKind, type ScheduledCue } from '../core/cues';
 import type { GraphModel } from '../core/GraphModel';
+import { fxSettings } from '../core/nodes/fx';
 import type { NodeKind } from '../core/types';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
 import { nodeKindLabel } from '../skin/nodeSkin';
@@ -15,12 +16,16 @@ export interface TimelineCue {
   /** A node id, `a:<annotation id>`, `e:<edge id>`, '@all' or '@sim'. */
   target: string;
   action: CueAction;
+  /** The figure an action like Set Rate carries. */
+  value?: number;
 }
 
 /** The timeline holds this long after the last cue, so its effect is seen. */
 export const CUE_HOLD_SEC = 3;
 const EPS = 1e-6;
 export const roundCueSec = (sec: number): number => Math.max(0, Math.round(sec * 100) / 100);
+
+const valueOf = (c: { value?: unknown }): { value?: number } => (typeof c.value === 'number' && Number.isFinite(c.value) ? { value: c.value } : {});
 
 /** Cues in time order (equal times keep the order they were made in),
  * dropping anything unreadable. */
@@ -29,7 +34,7 @@ export function normalizeCues(raw: unknown): TimelineCue[] {
   return sortCues(
     (raw as Partial<TimelineCue>[])
       .filter((c) => typeof c?.id === 'string' && typeof c.target === 'string' && isCueAction(c.action) && Number.isFinite(c.atSec))
-      .map((c) => ({ id: c.id!, target: c.target!, action: c.action!, atSec: roundCueSec(c.atSec!) })),
+      .map((c) => ({ id: c.id!, target: c.target!, action: c.action!, atSec: roundCueSec(c.atSec!), ...valueOf(c) })),
   );
 }
 
@@ -54,6 +59,8 @@ export interface CueTarget {
   key: string;
   name: string;
   kinds: CueTargetKind[];
+  /** What a Set Rate cue starts at: the node's own rate. */
+  rate?: number;
 }
 
 export interface CueTargetSources {
@@ -66,7 +73,7 @@ export interface CueTargetSources {
 const SWITCHABLE: readonly NodeKind[] = ['source', 'salary', 'account', 'yield', 'debt'];
 const EMITTERS: readonly NodeKind[] = ['source', 'salary', 'account'];
 /** Nodes that show a number a cue can pop: a badge, a chart card or a readout. */
-const NUMBERED: readonly NodeKind[] = ['counter', 'buffer', 'time', 'operation', 'salary', 'account', 'yield', 'debt', 'progress', 'orderbook', 'agent'];
+const NUMBERED: readonly NodeKind[] = ['counter', 'buffer', 'time', 'operation', 'salary', 'account', 'yield', 'debt', 'progress', 'orderbook', 'agent', 'fx'];
 
 /** Everything on the board a cue can act on. */
 export function cueTargets(s: CueTargetSources): CueTarget[] {
@@ -77,6 +84,7 @@ export function cueTargets(s: CueTargetSources): CueTarget[] {
     const kinds: CueTargetKind[] = [];
     if (node.kind === 'orderbook') kinds.push('orderbook');
     if (node.kind === 'agent') kinds.push('agent');
+    if (node.kind === 'fx') kinds.push('fx');
     if (SWITCHABLE.includes(node.kind)) kinds.push('power');
     if (NUMBERED.includes(node.kind)) kinds.push('number');
     if (s.skinConfig.getNodeCharacter(node.id)) kinds.push('character');
@@ -87,7 +95,7 @@ export function cueTargets(s: CueTargetSources): CueTarget[] {
     const kind = nodeKindLabel(node.kind);
     const name = own?.trim() ?? kind.charAt(0).toUpperCase() + kind.slice(1);
     names.set(node.id, name);
-    list.push({ key: node.id, name: `${name} (${node.id})`, kinds });
+    list.push({ key: node.id, name: `${name} (${node.id})`, kinds, ...(node.kind === 'fx' ? { rate: fxSettings(node.config).rate } : {}) });
   }
   for (const a of s.annotationLayer.getAll()) {
     if (a.kind === 'text') {
@@ -130,7 +138,7 @@ export function scheduleCues(cues: readonly TimelineCue[], tickIntervalMs: numbe
   return sortCues(cues).map((c) => {
     const tick = clock.at(c.atSec);
     clock.pass(c);
-    return { tick, key: c.target, action: c.action };
+    return { tick, key: c.target, action: c.action, ...valueOf(c) };
   });
 }
 
@@ -157,7 +165,7 @@ export function cueSeekPlan(cues: readonly TimelineCue[], sec: number, tickInter
   return { tick, schedule, marks };
 }
 
-export type CueOp = { type: 'apply'; key: string; action: CueAction } | { type: 'release'; key: string; group: CueGroup };
+export type CueOp = { type: 'apply'; key: string; action: CueAction; value?: number } | { type: 'release'; key: string; group: CueGroup };
 
 /** Resuming this close to where cues stopped is not a jump. */
 const RESUME_SEC = 0.25;
@@ -184,7 +192,7 @@ export class CueRunner {
       }
     }
     for (const c of sortCues(cues)) {
-      if (c.atSec > this.done! + EPS && c.atSec <= sec + EPS) ops.push({ type: 'apply', key: c.target, action: c.action });
+      if (c.atSec > this.done! + EPS && c.atSec <= sec + EPS) ops.push({ type: 'apply', key: c.target, action: c.action, ...valueOf(c) });
     }
     this.done = Math.max(this.done!, sec);
     return ops;

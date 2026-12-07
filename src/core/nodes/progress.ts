@@ -1,6 +1,7 @@
 import type { RuntimeState } from '../NodeRuntimeState';
 import type { EdgeDef, NodeDef, NodeId, NodeKind } from '../types';
 import { debtOwed } from './debt';
+import { fxRate } from './fx';
 import type { NodeBehavior, PerTickHook } from './contract';
 
 /**
@@ -21,7 +22,7 @@ export const MAX_TRACKED = 3;
 export const MAX_DAYS = 720;
 export const MAX_ENTRIES = 120;
 
-export const TRACKABLE_KINDS: readonly NodeKind[] = ['account', 'yield', 'debt', 'buffer', 'allocator', 'counter', 'sink', 'operation'];
+export const TRACKABLE_KINDS: readonly NodeKind[] = ['account', 'yield', 'debt', 'buffer', 'allocator', 'counter', 'sink', 'operation', 'fx'];
 
 export const isTrackableKind = (kind: NodeKind): boolean => TRACKABLE_KINDS.includes(kind);
 
@@ -87,6 +88,9 @@ export function trackedValue(node: NodeDef, state: RuntimeState, wasMoney = fals
       return count(num(state.count));
     case 'operation':
       return { value: num(state.result), money: node.config.format === 'currency' };
+    // The rate itself, to the same two or four places the card shows.
+    case 'fx':
+      return count(Math.round(fxRate(node, state) * 10000) / 10000);
     default:
       return count(0);
   }
@@ -101,7 +105,7 @@ export function trackingEdges(inputEdges: EdgeDef[]): EdgeDef[] {
 export function progressWiringError(source: NodeDef, target: NodeDef, targetInputs: EdgeDef[]): string | undefined {
   if (source.kind === 'progress') return 'A Progress Graph only listens — draw the link from the node you want to track INTO the graph.';
   if (target.kind !== 'progress') return undefined;
-  if (!isTrackableKind(source.kind)) return 'A Progress Graph tracks Accounts, Yields, Debts, Silos, Allocators, Counters, Sinks or Operations.';
+  if (!isTrackableKind(source.kind)) return 'A Progress Graph tracks Accounts, Yields, Debts, Silos, Allocators, Counters, Sinks, Operations or Currency Exchanges.';
   if (targetInputs.some((e) => e.source === source.id)) return 'That node is already on this graph.';
   if (targetInputs.length >= MAX_TRACKED) return `A Progress Graph tracks up to ${MAX_TRACKED} nodes.`;
   return undefined;

@@ -102,6 +102,10 @@ describe('reelPositions', () => {
     expect(r[1]).toBeCloseTo(4, 5);
     expect(r[2]).toBeCloseTo(3, 5);
   });
+  it('rests every digit flat when the number below ends in nines', () => {
+    const r = reelPositions(103.19, 2, 5);
+    [9, 1, 3, 0, 1].forEach((d, i) => expect(r[i]).toBeCloseTo(d, 5));
+  });
   it('rolls the last digit continuously and a higher digit only near the wrap', () => {
     const mid = reelPositions(45.5, 0, 2);
     expect(mid[0]).toBeCloseTo(5.5, 5);

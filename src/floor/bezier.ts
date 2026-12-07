@@ -281,3 +281,23 @@ export class MultiSegmentPath implements EdgePath {
     return Math.atan2(b.y - a.y, b.x - a.x);
   }
 }
+
+/** A map arc, like a flight route: from one point to another in any direction,
+ * always bulging toward the top of the screen. `bow` is its height as a share
+ * of the distance (negative = bulge downward); 0 picks one, a little lower for
+ * westward trips so a pair of paths there and back stays apart. */
+export function arcBetween(from: Point, to: Point, bow = 0): CubicBezier {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const eastward = dx > 0 || (dx === 0 && dy > 0);
+  const height = bow !== 0 ? bow : eastward ? 0.25 : 0.14;
+  // The perpendicular to the straight line that points upward.
+  const up = dx >= 0 ? 1 : -1;
+  const lift = { x: dy * up * height * (4 / 3), y: -dx * up * height * (4 / 3) };
+  return {
+    p0: from,
+    p1: { x: from.x + dx / 3 + lift.x, y: from.y + dy / 3 + lift.y },
+    p2: { x: to.x - dx / 3 + lift.x, y: to.y - dy / 3 + lift.y },
+    p3: to,
+  };
+}

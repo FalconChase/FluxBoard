@@ -1,5 +1,5 @@
 import type { EdgeId, NodeId } from '../core/types';
-import { BezierPath, MultiSegmentPath, curveBetween, bendPoint, type EdgePath, type Point } from './bezier';
+import { BezierPath, MultiSegmentPath, arcBetween, curveBetween, bendPoint, type EdgePath, type Point } from './bezier';
 import {
   octagonPortAnchor,
   octagonPortDirection,
@@ -118,7 +118,7 @@ export class FloorLayout {
    * choice, not logic-layer topology, and EdgeDef already has no
    * `bow` field for exactly that reason). Persisted the same way bow
    * is, via persistence.ts's EdgeGeometry record, not via GraphModel. */
-  private edgeRouteKind = new Map<EdgeId, 'pcb'>();
+  private edgeRouteKind = new Map<EdgeId, 'pcb' | 'arc'>();
   /** Falcon, 2026-09-05 ("one continuous path... treating it as
    * simple paths connected as one"): an edge converted from a
    * MULTI-segment sketch carries interior shape points here, same
@@ -369,6 +369,14 @@ export class FloorLayout {
     // conversation, gotten for free by checking interior points first.
     const waypoints = this.computePcbWaypoints(edgeId, fromPoint, toPoint);
     if (waypoints) return new ChamferedRoutePath(waypoints);
+    // A map arc ignores the port sides and runs center to center (the ends
+    // sit under the nodes), so it looks the same in every direction.
+    const anchors = this.edgeAnchors.get(edgeId);
+    if (anchors && this.edgeRouteKind.get(edgeId) === 'arc') {
+      const from = this.nodePositions.get(anchors.sourceNodeId) ?? fromPoint;
+      const to = this.nodePositions.get(anchors.targetNodeId) ?? toPoint;
+      return new BezierPath(arcBetween(from, to, bow));
+    }
     return new BezierPath(curveBetween(fromPoint, toPoint, bow));
   }
 
@@ -482,7 +490,7 @@ export class FloorLayout {
   /** Which geometry `edgeId`'s curve is built from -- 'bezier' when
    * nothing was ever set, same "absent means the default" convention
    * getEdgeBow already uses. */
-  getEdgeRouteKind(edgeId: EdgeId): 'bezier' | 'pcb' {
+  getEdgeRouteKind(edgeId: EdgeId): 'bezier' | 'pcb' | 'arc' {
     return this.edgeRouteKind.get(edgeId) ?? 'bezier';
   }
 
@@ -491,9 +499,9 @@ export class FloorLayout {
    * same rebuild-in-place pattern setEdgeBow/setEdgeSegments already
    * use, a no-op on the curve itself (but still remembered) if the
    * edge has no recorded anchors yet. */
-  setEdgeRouteKind(edgeId: EdgeId, routeKind: 'bezier' | 'pcb'): void {
-    if (routeKind === 'pcb') this.edgeRouteKind.set(edgeId, 'pcb');
-    else this.edgeRouteKind.delete(edgeId);
+  setEdgeRouteKind(edgeId: EdgeId, routeKind: 'bezier' | 'pcb' | 'arc'): void {
+    if (routeKind === 'bezier') this.edgeRouteKind.delete(edgeId);
+    else this.edgeRouteKind.set(edgeId, routeKind);
 
     const anchors = this.edgeAnchors.get(edgeId);
     if (!anchors) return;

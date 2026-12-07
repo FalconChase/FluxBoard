@@ -44,6 +44,7 @@ import {
 import { CORNERS, backdropBox, backdropPicture, cornerAt, cornerPoint, inBox, pictureAspect, resizeFromCorner, type Box, type Corner } from '../skin/backdrop';
 import { LadderAnimator } from '../skin/orderBlocks';
 import { drawProgressCard, progressSeries, progressSymbol } from '../skin/progressSkin';
+import { drawFxCard } from '../skin/fxSkin';
 import { progressHistory } from '../core/nodes/progress';
 import { marginView, type Liquidation } from '../core/nodes/margin';
 import { marketRoute } from '../core/nodes/desk';
@@ -60,6 +61,8 @@ import {
   drawArrivalPulse,
   type EdgeStyle,
 } from '../skin/pathSkin';
+import { drawGlow } from '../skin/glowStream';
+import { isMiniShape } from '../skin/miniItems';
 import { octagonVertices, isPointInOctagon, octagonPortAnchor, octagonPortDirection } from '../skin/octagon';
 import { isDockCompatible } from '../core/nodes/portCapacity';
 import { scheduleMonthDays, scheduleAmounts, accountOverdraftLimit } from '../core/nodes/account';
@@ -496,7 +499,7 @@ function textReach(label: string, fontSize: number): number {
   return (Math.max(longest * 0.75, lines.length * 1.5) * fontSize) / 4;
 }
 /** Node kinds drawn with a resizable chart card beside them. */
-const hasChartCard = (kind: NodeKind): boolean => kind === 'orderbook' || kind === 'progress';
+const hasChartCard = (kind: NodeKind): boolean => kind === 'orderbook' || kind === 'progress' || kind === 'fx';
 /** Calendar asset (display-only month grid): default WORLD width, and
  * its height derived from the width (header + 5 rows of 7 columns). */
 const CALENDAR_DEFAULT_WIDTH = 160;
@@ -850,7 +853,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
   }
   function applyCueOps(ops: readonly CueOp[]): void {
     for (const op of ops) {
-      if (op.type === 'apply') engineRef.current?.applyCue(op.key, op.action);
+      if (op.type === 'apply') engineRef.current?.applyCue(op.key, op.action, op.value);
       else engineRef.current?.releaseCue(op.key, op.group);
     }
     driverRef.current?.dropRemoved();
@@ -1993,6 +1996,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const state = engine.getNodeState(node.id) ?? {};
         if (node.kind === 'orderbook') {
           drawMarketCard(ctx!, node, state, topLeft, camera.zoom, card.w, card.h, { animator: ladders, nowMs: elapsedMs, running: driver.isRunning(), numbers: numberAnimator });
+        } else if (node.kind === 'fx') {
+          drawFxCard(ctx!, node, state, topLeft, camera.zoom, card.w, card.h, { animator: numberAnimator, elapsedMs });
         } else {
           const series = progressSeries(node, graph, skinConfig, (id) => engine.getNodeState(id));
           const tracked = series.map((s) => graph.getNode(s.id)!);
@@ -2003,7 +2008,12 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         }
       }
 
-      for (const renderItem of driver.getRenderItems()) {
+      const renderItems = driver.getRenderItems();
+      // How many packets each path is carrying: a crowded glow path drops the
+      // amount labels, which would only pile on top of each other.
+      const load = new Map<string, number>();
+      for (const r of renderItems) if (r.progress >= 0) load.set(r.edgeId, (load.get(r.edgeId) ?? 0) + 1);
+      for (const renderItem of renderItems) {
         const curve = floorLayout.getEdgeCurve(renderItem.edgeId);
         if (!curve) continue;
         // A dock edge's in-flight item (there for at most one tick,
@@ -2035,19 +2045,43 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           continue;
         }
         const objectType = objectRegistry.resolve(renderItem.type);
-        drawItemToken(
-          ctx!,
-          screen,
-          objectType.size * camera.zoom,
-          rotation,
-          objectType.color,
-          darkenHex(objectType.color, 0.32),
-          objectType.shape,
-          objectType.icon,
-        );
+        const glows = skin.style === 'glow';
+        const mini = isMiniShape(objectType.shape);
+        const sign = renderItem.currency ? currencySymbol(renderItem.currency) : '';
+        if (glows) {
+          const placed = drawGlow(ctx!, curve, camera, viewport, {
+            bare: mini,
+            light: boardTone(canvasTheme.background).ink !== '#ece7da',
+            itemId: renderItem.id,
+            progress: renderItem.progress,
+            returning: renderItem.returning,
+            split: !!graph.getEdge(renderItem.edgeId)?.exchange,
+            color: objectType.color,
+            size: objectType.size,
+            spread: skin.strokeWidth,
+            look: skin.glowLook,
+            crowd: load.get(renderItem.edgeId),
+          });
+          // A mini item rides its own light, tilted a little by its lane.
+          if (mini && placed) {
+            drawItemToken(ctx!, placed.head, objectType.size * camera.zoom, rotation + placed.lane * 0.18, objectType.color, objectType.color, objectType.shape, undefined, sign);
+          }
+        } else {
+          drawItemToken(
+            ctx!,
+            screen,
+            objectType.size * camera.zoom,
+            rotation,
+            objectType.color,
+            darkenHex(objectType.color, 0.32),
+            objectType.shape,
+            objectType.icon,
+            sign,
+          );
+        }
         // Valued items show their amount beside the token (Economics,
         // 2026-10-24); label per item.currency, none = numbers only.
-        if (typeof renderItem.value === 'number' && !renderItem.hideValue && camera.zoom >= 0.4) {
+        if (typeof renderItem.value === 'number' && !renderItem.hideValue && camera.zoom >= 0.4 && !(glows && (load.get(renderItem.edgeId) ?? 0) > 3)) {
           const text = formatPeso(renderItem.value, currencySymbol(renderItem.currency));
           const fontPx = Math.max(9, Math.min(16, 11 * camera.zoom));
           ctx!.save();
@@ -2076,7 +2110,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         if (!curve) continue;
         const skin = skinConfig.getEdgeSkin(edge.id);
         if (graph.getNode(edge.target)?.kind !== 'progress') drawPathOver(ctx!, curve, camera, viewport, skin);
-        if (edge.twoWay) drawPathDirectionArrow(ctx!, curve, camera, viewport, true);
+        if (edge.twoWay || edge.exchange) drawPathDirectionArrow(ctx!, curve, camera, viewport, true);
         else if (showPathDirectionRef.current) drawPathDirectionArrow(ctx!, curve, camera, viewport);
         if (
           (sel?.type === 'edge' && sel.id === edge.id) ||

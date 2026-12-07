@@ -1,3 +1,5 @@
+import type { CurrencyCode } from './money';
+
 /**
  * Logic-layer types (see design doc §2, §4.4).
  *
@@ -21,9 +23,11 @@ export interface Item {
   /** Money label this item's value is shown with on its token
    * (Economics, 2026-10-24); absent = numbers only. Set by Salary,
    * inherited by Allocator's shares. */
-  currency?: 'peso' | 'dollar';
+  currency?: CurrencyCode;
   /** true = don't draw this item's value on its token. */
   hideValue?: boolean;
+  /** Sent back in exchange for a delivery (EdgeDef.exchange). */
+  exchange?: boolean;
   /** An order travelling from a Market Agent to an Order Book. */
   order?: OrderTicket;
   /** Money lent by this Debt: an Agent taking it in trades on margin. */
@@ -177,6 +181,8 @@ export type NodeKind =
   /** Order Book & Chart: matches orders and keeps the price history it
    * draws as a chart card. See orderbook.ts. */
   | 'orderbook'
+  /** Currency Exchange: converts money between two currencies (nodes/fx.ts). */
+  | 'fx'
   /** Progress / Balance Graph: charts what other nodes hold over time,
    * through observer links that never take from them. See progress.ts. */
   | 'progress';
@@ -280,6 +286,10 @@ export interface EdgeDef {
    * Undefined/false = the old behavior (a refused item waits at the
    * end of the path and is retried). */
   twoWay?: boolean;
+  /** A trade: every item the target accepts from this path sends `count`
+   * items of `itemType` back to the source. What comes back carries no money
+   * value, so a trade never creates money; the source just takes it in. */
+  exchange?: { itemType: ItemType; count: number };
   /** Falcon, 2026-09-09 ("is it possible to never overlap the items
    * like they wont continue piling up ... respects the size of the
    * object along a path"; then, same day, "i want it to be by default
@@ -316,4 +326,7 @@ export interface EdgeDef {
    * explicitly false, same convention as lockedSpeed while
    * speedLocked is false. */
   pathLength?: number;
+  /** Packets may ride close together (the Glow stream style fans them out
+   * instead). Kept in step with the path's style by App.tsx's poll. */
+  freeFlow?: boolean;
 }

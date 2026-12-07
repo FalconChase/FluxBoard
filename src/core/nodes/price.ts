@@ -1,7 +1,7 @@
 import type { Item } from '../types';
 import type { NodeBehavior, OnItemArrival } from './contract';
 import { targetCannotAcceptForward } from './backpressure';
-import { pesoToCentavos } from '../money';
+import { pesoToCentavos, isCurrency } from '../money';
 
 /**
  * Price (Economics, Falcon 2026-10-24: "only the price node converts
@@ -38,7 +38,7 @@ const onItemArrival: OnItemArrival = (item, node, state, outputEdges, _arrivalEd
   // EVERYTHING passing through becomes money (a 0 price makes P0).
   const outgoing: Item = { id: item.id, type: MONEY_ITEM_TYPE, value: cents };
   const label = node.config.currencyLabel;
-  if (label === 'peso' || label === 'dollar') outgoing.currency = label;
+  if (isCurrency(label)) outgoing.currency = label;
   if (node.config.showTokenValue === false) outgoing.hideValue = true;
   if (targetCannotAcceptForward(target, outgoing, ctx)) return { newState: state, actions: [], accepted: false };
 

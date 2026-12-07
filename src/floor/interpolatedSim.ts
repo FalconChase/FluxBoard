@@ -2,6 +2,7 @@ import type { SimEngine, TickArrival } from '../core/SimEngine';
 import type { EdgeId, ItemType, Item } from '../core/types';
 
 export interface RenderItem {
+  returning?: boolean;
   id: string;
   type: ItemType;
   edgeId: EdgeId;
@@ -237,6 +238,7 @@ export class InterpolatedSimDriver {
         value: snap.value,
         currency: snap.currency,
         hideValue: snap.hideValue,
+        returning: snap.returning,
       });
     };
     const lerp = (from: number, to: number, t: number): number => from + (to - from) * t;

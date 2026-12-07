@@ -501,6 +501,26 @@ const progressIcon: IconDrawFn = (ctx, cx, cy, size) => {
   ctx.setLineDash([]);
 };
 
+/** Currency Exchange: two arrows swapping places. */
+const fxIcon: IconDrawFn = (ctx, cx, cy, size) => {
+  const s = size * 0.5;
+  ctx.lineWidth = Math.max(1.5, size * 0.13);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx - s * 0.85, cy - s * 0.4);
+  ctx.lineTo(cx + s * 0.8, cy - s * 0.4);
+  ctx.moveTo(cx + s * 0.4, cy - s * 0.8);
+  ctx.lineTo(cx + s * 0.8, cy - s * 0.4);
+  ctx.lineTo(cx + s * 0.4, cy);
+  ctx.moveTo(cx + s * 0.85, cy + s * 0.4);
+  ctx.lineTo(cx - s * 0.8, cy + s * 0.4);
+  ctx.moveTo(cx - s * 0.4, cy);
+  ctx.lineTo(cx - s * 0.8, cy + s * 0.4);
+  ctx.lineTo(cx - s * 0.4, cy + s * 0.8);
+  ctx.stroke();
+};
+
 export const nodeIcons = {
   source,
   sink,
@@ -527,4 +547,5 @@ export const nodeIcons = {
   desk: deskIcon,
   orderbook: orderBookIcon,
   progress: progressIcon,
+  fx: fxIcon,
 } as const;
