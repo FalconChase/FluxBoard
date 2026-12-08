@@ -3,10 +3,11 @@
  * in screen pixels, the same measure a round packet uses for its radius. */
 import { darkenHex, roundRectPath } from './canvasUtil';
 import { MARKET_SHAPES, drawMarketItem, type MarketShape } from './marketItems';
+import { PERSON_SHAPES, drawPerson, isPersonShape, type PersonShape } from './people';
 
 type PaperShape = 'coin' | 'bill' | 'paper' | 'contract';
-export type MiniShape = PaperShape | MarketShape;
-export const MINI_SHAPES: readonly MiniShape[] = ['coin', 'bill', 'paper', 'contract', ...MARKET_SHAPES];
+export type MiniShape = PaperShape | MarketShape | PersonShape;
+export const MINI_SHAPES: readonly MiniShape[] = ['coin', 'bill', 'paper', 'contract', ...MARKET_SHAPES, ...PERSON_SHAPES];
 
 export const isMiniShape = (shape: string): shape is MiniShape => (MINI_SHAPES as readonly string[]).includes(shape);
 
@@ -113,8 +114,9 @@ function page(ctx: CanvasRenderingContext2D, r: number, color: string, seal: boo
   ctx.fill();
 }
 
-export function drawMiniItem(ctx: CanvasRenderingContext2D, shape: MiniShape, r: number, color: string, sign = ''): void {
-  if (shape === 'coin') coin(ctx, r, color, sign);
+export function drawMiniItem(ctx: CanvasRenderingContext2D, shape: MiniShape, r: number, color: string, sign = '', step?: number): void {
+  if (isPersonShape(shape)) drawPerson(ctx, shape, r, color, step);
+  else if (shape === 'coin') coin(ctx, r, color, sign);
   else if (shape === 'bill') bill(ctx, r, color, sign);
   else if (shape === 'paper' || shape === 'contract') page(ctx, r, color, shape === 'contract');
   else drawMarketItem(ctx, shape, r, color);

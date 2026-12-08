@@ -1,5 +1,6 @@
 import type { CustomIconDef } from './customIconLibrary';
 import { FIGURE_CHARACTERS } from './figures';
+import { LINE_CHARACTERS, PICTOGRAM_CHARACTERS } from './people';
 import { svgToDataUrl } from './reactiveSvg';
 
 /**
@@ -146,7 +147,7 @@ export const CARTOON_CHARACTERS: readonly CustomIconDef[] = [
 /** What INSERT > Characters / Figures offers. */
 export const FEATURED_CHARACTERS: readonly CustomIconDef[] = [...FIGURE_CHARACTERS, sentimentGauge];
 
-export const BUILTIN_CHARACTERS: readonly CustomIconDef[] = [...FEATURED_CHARACTERS, ...CARTOON_CHARACTERS];
+export const BUILTIN_CHARACTERS: readonly CustomIconDef[] = [...FEATURED_CHARACTERS, ...PICTOGRAM_CHARACTERS, ...LINE_CHARACTERS, ...CARTOON_CHARACTERS];
 
 export const isCartoon = (id: string): boolean => CARTOON_CHARACTERS.some((c) => c.id === id);
 

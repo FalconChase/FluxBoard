@@ -21,6 +21,7 @@ import { hexWithAlpha } from '../skin/canvasUtil';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_ICON_LABEL, ANNOTATION_ICON_ORDER } from '../skin/annotationIcons';
 import type { AnnotationIconKind } from './annotationLayer';
 import { FEATURED_CHARACTERS } from '../skin/characters';
+import { LINE_CHARACTERS, PICTOGRAM_CHARACTERS } from '../skin/people';
 import { MAPS, findMap } from '../skin/maps';
 import { backdropPicture } from '../skin/backdrop';
 import { INK_ON_PAPER, imageStates, moodImageUrl } from '../skin/reactiveSvg';
@@ -783,6 +784,16 @@ export function Ribbon({
                 ))}
               </div>
             </RibbonGroup>
+            {([['Pictograms', PICTOGRAM_CHARACTERS], ['Line figures', LINE_CHARACTERS]] as const).map(([title, pack]) => (
+              <RibbonGroup key={title} title={title} info="Standing, walking, sitting and thinking. Drag onto a node or empty canvas. To move people along a path, pick them as a source's item type.">
+                <div style={{ display: 'flex', gap: 4, alignItems: 'flex-start' }}>
+                  {/* The group names the style, so a tile only names the pose. */}
+                  {pack.map((icon) => (
+                    <CustomIconSwatchButton key={icon.id} icon={icon} label={icon.name.split(' ').pop()} />
+                  ))}
+                </div>
+              </RibbonGroup>
+            ))}
             <RibbonGroup
               title="Maps / Backdrops"
               info="Drag a map onto the canvas. Place and size it, then Lock as Background in Properties and build on top of it. Double-click a locked map, or press Unlock, to unlock it again. For another country, import its .svg under Custom, drag it on, and choose Lock as Background."
@@ -1885,7 +1896,7 @@ function TextBoxSwatchButton() {
 /** A map's outline is too fine for a tile, so tiles show its silhouette. */
 const THUMB_BACKDROP = { width: 100, tint: '#475569', fillOpacity: 1, lineOpacity: 1 };
 
-function CustomIconSwatchButton({ icon, onDelete }: { icon: CustomIconDef; onDelete?: () => void }) {
+function CustomIconSwatchButton({ icon, onDelete, label }: { icon: CustomIconDef; onDelete?: () => void; label?: string }) {
   const [hovered, setHovered] = useState(false);
   return (
     <div
@@ -1908,8 +1919,8 @@ function CustomIconSwatchButton({ icon, onDelete }: { icon: CustomIconDef; onDel
           alt={icon.name}
           style={{ width: 28, height: 28, objectFit: 'contain', background: imageStates(icon.dataUrl).length > 0 || findMap(icon.id) ? '#ffffff' : undefined, borderRadius: 4 }}
         />
-        <span style={{ ...swatchLabelStyle, maxWidth: 44, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {icon.name}
+        <span style={{ ...swatchLabelStyle, maxWidth: label ? 56 : 44, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textTransform: label ? 'capitalize' : undefined }}>
+          {label ?? icon.name}
         </span>
       </button>
       {hovered && onDelete && (

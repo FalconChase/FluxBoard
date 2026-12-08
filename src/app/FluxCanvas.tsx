@@ -63,6 +63,7 @@ import {
 } from '../skin/pathSkin';
 import { drawGlow } from '../skin/glowStream';
 import { isMiniShape } from '../skin/miniItems';
+import { isPersonShape, personInk } from '../skin/people';
 import { octagonVertices, isPointInOctagon, octagonPortAnchor, octagonPortDirection } from '../skin/octagon';
 import { isDockCompatible } from '../core/nodes/portCapacity';
 import { scheduleMonthDays, scheduleAmounts, accountOverdraftLimit } from '../core/nodes/account';
@@ -2078,7 +2079,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           continue;
         }
         const skin = skinConfig.getEdgeSkin(renderItem.edgeId);
-        const rotation = getItemRotation(skin.itemOrientation, curve, renderItem.progress, elapsedMs, skin.spinSpeed);
+        let rotation = getItemRotation(skin.itemOrientation, curve, renderItem.progress, elapsedMs, skin.spinSpeed);
         const screen = camera.worldToScreen(worldPoint, viewport);
         if (isOrderType(renderItem.type)) {
           drawOrderToken(ctx!, screen, camera.zoom, renderItem.type, elapsedMs);
@@ -2088,6 +2089,15 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const glows = skin.style === 'glow';
         const mini = isMiniShape(objectType.shape);
         const sign = renderItem.currency ? currencySymbol(renderItem.currency) : '';
+        let color = objectType.color;
+        let step: number | undefined;
+        if (isPersonShape(objectType.shape)) {
+          // Faces the way it travels, whatever the path's item orientation;
+          // its stride follows the ground covered, so it stops when it stops.
+          rotation = curve.getTangentAngleAtProgress(renderItem.progress) + (renderItem.returning ? Math.PI : 0);
+          step = (renderItem.progress * curve.totalLength) / (objectType.size * 4);
+          color = personInk(objectType.shape, color, boardTone(canvasTheme.background));
+        }
         if (glows) {
           const placed = drawGlow(ctx!, curve, camera, viewport, {
             bare: mini,
@@ -2104,7 +2114,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           });
           // A mini item rides its own light, tilted a little by its lane.
           if (mini && placed) {
-            drawItemToken(ctx!, placed.head, objectType.size * camera.zoom, rotation + placed.lane * 0.18, objectType.color, objectType.color, objectType.shape, undefined, sign);
+            drawItemToken(ctx!, placed.head, objectType.size * camera.zoom, rotation + placed.lane * 0.18, color, color, objectType.shape, undefined, sign, step);
           }
         } else {
           drawItemToken(
@@ -2112,11 +2122,12 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
             screen,
             objectType.size * camera.zoom,
             rotation,
-            objectType.color,
-            darkenHex(objectType.color, 0.32),
+            color,
+            darkenHex(color, 0.32),
             objectType.shape,
             objectType.icon,
             sign,
+            step,
           );
         }
         // Valued items show their amount beside the token (Economics,

@@ -3,6 +3,7 @@ import type { ItemType } from '../core/types';
 import type { AnnotationIconKind } from './annotationIcons';
 import type { MiniShape } from './miniItems';
 import { MARKET_ITEMS, MARKET_SHAPES } from './marketItems';
+import { PERSON_SHAPES, personName } from './people';
 
 /**
  * OBJECTS registry (design doc's item-typing gap, backlog FBP011 —
@@ -96,6 +97,12 @@ export const MINI_OBJECT_TYPES: Record<string, ObjectTypeDef> = {
     MARKET_SHAPES.map((id) => {
       const { name, color, group } = MARKET_ITEMS[id];
       return [id, { id, name, shape: id, size: 10, color, group }];
+    }),
+  ),
+  ...Object.fromEntries(
+    PERSON_SHAPES.map((id) => {
+      const group = id.startsWith('picto') ? 'People (pictogram)' : 'People (line art)';
+      return [id, { id, name: personName(id), shape: id, size: 11, color: '#111827', group }];
     }),
   ),
 };

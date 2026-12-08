@@ -3,6 +3,7 @@ import type { EdgeId, NodeId } from '../core/types';
 import { BUILTIN_CHARACTERS, isBuiltinCharacter, isCartoon } from './characters';
 import { findMap } from './maps';
 import { isFigure } from './figures';
+import { isPersonCharacter } from './people';
 import type { CustomIconDef, CustomIconLibrary } from './customIconLibrary';
 import type { CueGesture } from '../core/cues';
 import { moodMotion, STILL, type MoodMotion } from './moodMotion';
@@ -40,7 +41,8 @@ export const NODE_CHARACTER_DEFAULT_SIZE = 64;
 /** The size a character dropped on empty canvas starts at. */
 export const FREE_CHARACTER_SIZE = 90;
 /** People stand taller than an icon. */
-export const freeCharacterSize = (id: string): number => (isFigure(id) ? 160 : FREE_CHARACTER_SIZE);
+const standsTall = (id: string): boolean => isFigure(id) || isPersonCharacter(id);
+export const freeCharacterSize = (id: string): number => (standsTall(id) ? 160 : FREE_CHARACTER_SIZE);
 
 /** Pencil on a light board, chalk on a dark one. */
 export function boardTone(background: string): Tone {
@@ -76,7 +78,9 @@ export interface CharacterFrame {
   mood: Mood;
   image: HTMLImageElement | undefined;
   motion: MoodMotion;
-  /** Set for a standing figure: the ink for the ground under its feet. */
+  /** A whole person or building: a node's badge frames it from the knees up. */
+  tall?: boolean;
+  /** Set for a sketched figure: the ink for the ground under its feet. */
   ground?: string;
 }
 
@@ -151,7 +155,7 @@ export class CharacterDirector {
     const active = gesture && playing && Number.isFinite(playing.sinceMs) ? { kind: gesture.kind, sinceMs: playing.sinceMs } : undefined;
     const base = settings.motion === false ? STILL : moodMotion(mood, clock.nowMs, since, hash(key) % 1500, isCartoon(character), active);
     const motion = settings.motion === false && active ? moodMotion('neutral', clock.nowMs, -Infinity, 0, false, active) : base;
-    return { mood, image: url ? this.image(url) : undefined, motion, ground: isFigure(character) ? tone.ink : undefined };
+    return { mood, image: url ? this.image(url) : undefined, motion, tall: standsTall(character), ground: isFigure(character) ? tone.ink : undefined };
   }
 }
 
@@ -207,7 +211,7 @@ export function drawCharacter(ctx: CanvasRenderingContext2D, frame: CharacterFra
   }
   const img = frame.image;
   const ready = !!img && img.complete && img.naturalWidth > 0;
-  if (ready && badge && frame.ground) {
+  if (ready && badge && frame.tall) {
     drawPortrait(ctx, img, frame.motion, x, y, size);
   } else if (ready) {
     const box = badge ? size * 0.82 : size;
