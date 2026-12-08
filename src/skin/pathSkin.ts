@@ -5,6 +5,7 @@ import type { Camera, Viewport } from '../floor/camera';
 import { hexWithAlpha, roundRectPath } from './canvasUtil';
 import { drawMiniItem, isMiniShape } from './miniItems';
 import { isPersonShape } from './people';
+import type { Gait } from './peopleRig';
 import type { ObjectShape } from './ObjectRegistry';
 import { annotationIcons, type AnnotationIconKind } from './annotationIcons';
 
@@ -401,8 +402,8 @@ export function drawItemToken(
   icon?: AnnotationIconKind,
   /** Currency sign for a mini coin or bill. */
   sign?: string,
-  /** How far through its stride a walking person is, in walk cycles. */
-  step?: number,
+  /** How a person on a path is moving. */
+  gait?: Gait,
 ): void {
   ctx.save();
   ctx.translate(screen.x, screen.y);
@@ -411,7 +412,7 @@ export function drawItemToken(
   else if (Math.cos(rotation) < -0.2) ctx.scale(-1, 1);
 
   if (isMiniShape(shape)) {
-    drawMiniItem(ctx, shape, radius, fillColor, sign, step);
+    drawMiniItem(ctx, shape, radius, fillColor, sign, gait);
     ctx.restore();
     return;
   }

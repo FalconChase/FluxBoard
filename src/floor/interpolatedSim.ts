@@ -21,6 +21,8 @@ export interface RenderItem {
 export const MAX_FRAME_DELTA_MS = 250;
 
 export const ARRIVAL_PULSE_MS = 350;
+/** Ticks an item takes to settle when it stops, or to get going again. */
+const SETTLE_TICKS = 0.8;
 
 export interface ArrivalPulse {
   nodeId: string;
@@ -82,6 +84,9 @@ export class InterpolatedSimDriver {
    * landing. Only playing forward reports: a seek or reset stays quiet. */
   onReceive: ((nodeId: string) => void) | null = null;
 
+  /** Whether each item is moving, and since which tick. */
+  private motion = new Map<string, { moving: boolean; since: number }>();
+
   private prevSnapshot = new Map<string, ItemSnapshot>();
   private currSnapshot = new Map<string, ItemSnapshot>();
 
@@ -100,6 +105,13 @@ export class InterpolatedSimDriver {
     }
   }
 
+  /** Forgets the part of a tick already counted, so a take stepped on its
+   * own clock starts at the same instant every time. */
+  restartClock(): void {
+    this.accumulatorMs = 0;
+    this.lastNow = null;
+  }
+
   /** Re-reads the engine after its state was replaced (load/reset). */
   resync(): void {
     // What was run to get here is not to be heard now.
@@ -110,6 +122,7 @@ export class InterpolatedSimDriver {
     this.pendingPulses = [];
     this.pendingReceipts = [];
     this.pulses = [];
+    this.motion.clear();
     this.captureInto(this.currSnapshot);
     this.captureInto(this.prevSnapshot);
   }
@@ -165,6 +178,7 @@ export class InterpolatedSimDriver {
       this.captureInto(this.currSnapshot);
       this.accumulatorMs -= this.tickIntervalMs;
       this.ticksRun += 1;
+      this.recordMotion();
       this.recordArrivals();
       for (const id of new Set(sent.map((e) => e.nodeId))) if (id) this.onSend?.(id);
       // What is left of this frame runs at the new speed.
@@ -185,6 +199,32 @@ export class InterpolatedSimDriver {
   /** Animation time in ticks: the one clock items, belts and pulses share. */
   getSimTicks(): number {
     return this.ticksRun + this.alpha();
+  }
+
+  private recordMotion(): void {
+    for (const [id, curr] of this.currSnapshot) {
+      const prev = this.prevSnapshot.get(id);
+      const moving = !prev || prev.edgeId !== curr.edgeId || Math.abs(curr.progress - prev.progress) > 1e-6;
+      const was = this.motion.get(id);
+      if (was?.moving === moving) continue;
+      // First sight of an item is not a change of pace.
+      this.motion.set(id, { moving, since: was ? this.ticksRun : -Infinity });
+    }
+    for (const id of this.motion.keys()) if (!this.currSnapshot.has(id) && !this.prevSnapshot.has(id)) this.motion.delete(id);
+  }
+
+  /** 1 while an item travels, 0 while it waits, easing between the two. */
+  getWalk(itemId: string): number {
+    const state = this.motion.get(itemId);
+    if (!state) return 1;
+    const t = Math.max(0, Math.min(1, (this.getSimTicks() - state.since) / SETTLE_TICKS));
+    return state.moving ? t : 1 - t;
+  }
+
+  /** Time as the simulation counts it. Unlike the frame clock it is the same
+   * on every run of the same board, and goes back with a reset or seek. */
+  getClockMs(): number {
+    return (this.engine.getTick() + this.alpha()) * this.tickIntervalMs;
   }
 
   private recordArrivals(): void {

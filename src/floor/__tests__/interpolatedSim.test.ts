@@ -241,3 +241,33 @@ describe('InterpolatedSimDriver node sends', () => {
     expect(new Set(sent)).toEqual(new Set(['src']));
   });
 });
+
+describe('InterpolatedSimDriver item motion', () => {
+  it('eases an item to a stop when its path holds it, and off again', () => {
+    const graph = buildGraph();
+    const engine = new SimEngine(graph);
+    const driver = new InterpolatedSimDriver(engine, 100);
+    let ms = 0;
+    const run = (frames: number): void => {
+      for (let i = 0; i < frames; i++) driver.update((ms += 10));
+    };
+    driver.update(0);
+    run(30);
+    const item = driver.getRenderItems()[0]!;
+    expect(driver.getWalk(item.id)).toBe(1);
+
+    graph.getEdge(item.edgeId)!.active = false;
+    const seen: number[] = [];
+    for (let i = 0; i < 30; i++) {
+      run(1);
+      seen.push(driver.getWalk(item.id));
+    }
+    expect(seen.some((w) => w > 0.1 && w < 0.9)).toBe(true);
+    expect(seen).toEqual([...seen].sort((x, y) => y - x));
+    expect(seen.at(-1)).toBe(0);
+
+    graph.getEdge(item.edgeId)!.active = true;
+    run(30);
+    expect(driver.getWalk(item.id)).toBe(1);
+  });
+});

@@ -3,10 +3,11 @@ import type { EdgeId, NodeId } from '../core/types';
 import { BUILTIN_CHARACTERS, isBuiltinCharacter, isCartoon } from './characters';
 import { findMap } from './maps';
 import { isFigure } from './figures';
-import { isPersonCharacter } from './people';
+import { characterShape, drawPersonFrame, isPersonCharacter, type PersonFrame, type PersonStyle } from './people';
+import { blend, characterRig, ease, type PersonPose } from './peopleRig';
 import type { CustomIconDef, CustomIconLibrary } from './customIconLibrary';
 import type { CueGesture } from '../core/cues';
-import { moodMotion, STILL, type MoodMotion } from './moodMotion';
+import { gestureMotion, moodMotion, STILL, type MoodMotion } from './moodMotion';
 import { INK_ON_PAPER, imageStates, moodImageUrl, type Tone } from './reactiveSvg';
 import { darkenHex } from './canvasUtil';
 
@@ -80,6 +81,8 @@ export interface CharacterFrame {
   motion: MoodMotion;
   /** A whole person or building: a node's badge frames it from the knees up. */
   tall?: boolean;
+  /** A jointed person, drawn live instead of from `image`. */
+  person?: PersonFrame;
   /** Set for a sketched figure: the ink for the ground under its feet. */
   ground?: string;
 }
@@ -87,12 +90,17 @@ export interface CharacterFrame {
 export interface MoodClock {
   tick: number;
   nowMs: number;
+  /** Simulation time, which people move by. Unset: `nowMs`. */
+  simMs?: number;
   running: boolean;
 }
 
 export interface CharacterSources extends MoodDeps {
   getEdge: (id: EdgeId) => { active: boolean } | undefined;
 }
+
+/** How long a person takes to change posture with its mood. */
+const POSTURE_MS = 600;
 
 const hash = (s: string): number => {
   let h = 0;
@@ -107,7 +115,26 @@ export class CharacterDirector {
   /** The last gesture cue each character has seen, and when it began. */
   private gestures = new Map<string, { seq: number; sinceMs: number }>();
 
+  /** Each person's mood, the one before it, and when it changed. */
+  private postures = new Map<string, { mood: Mood; from: Mood; at: number }>();
+
   constructor(private library: CustomIconLibrary) {}
+
+  private person(key: string, character: string, mood: Mood, still: boolean, clock: MoodClock, ink: string): PersonFrame | undefined {
+    const shape = characterShape(character);
+    if (!shape) return undefined;
+    const [style, pose] = shape.split('-') as [PersonStyle, PersonPose];
+    const now = clock.simMs ?? clock.nowMs;
+    let held = this.postures.get(key);
+    // Set by hand while paused, or the clock wound back: no easing into it.
+    if (!held || !clock.running || now < held.at) held = { mood, from: mood, at: -Infinity };
+    else if (held.mood !== mood) held = { mood, from: held.mood, at: now };
+    this.postures.set(key, held);
+    const ms = still ? undefined : now + (hash(key) % 4000);
+    const t = still ? 1 : ease((now - held.at) / POSTURE_MS);
+    const rig = t >= 1 ? characterRig(pose, mood, ms) : blend(characterRig(pose, held.from, ms), characterRig(pose, mood, ms), t);
+    return { rig, style, pose, mood, ink };
+  }
 
   private image(url: string): HTMLImageElement {
     let img = this.images.get(url);
@@ -155,6 +182,13 @@ export class CharacterDirector {
     const active = gesture && playing && Number.isFinite(playing.sinceMs) ? { kind: gesture.kind, sinceMs: playing.sinceMs } : undefined;
     const base = settings.motion === false ? STILL : moodMotion(mood, clock.nowMs, since, hash(key) % 1500, isCartoon(character), active);
     const motion = settings.motion === false && active ? moodMotion('neutral', clock.nowMs, -Infinity, 0, false, active) : base;
+    // A picture chosen for this mood replaces the jointed figure.
+    const person = settings.slots?.[mood] ? undefined : this.person(key, character, mood, settings.motion === false, clock, tone.ink);
+    if (person) {
+      // Its joints do the moving; only a cued gesture moves the whole figure.
+      const gestured = active ? gestureMotion(active.kind, clock.nowMs - active.sinceMs) : STILL;
+      return { mood, image: undefined, person, motion: gestured, tall: true };
+    }
     return { mood, image: url ? this.image(url) : undefined, motion, tall: standsTall(character), ground: isFigure(character) ? tone.ink : undefined };
   }
 }
@@ -196,6 +230,30 @@ function drawPortrait(ctx: CanvasRenderingContext2D, img: HTMLImageElement, moti
   ctx.drawImage(img, PORTRAIT.x * unit, PORTRAIT.y * unit, PORTRAIT.side * unit, PORTRAIT.side * unit, -size / 2, -size, size, size);
 }
 
+/** The same framing as a pictured figure: whole, or from the knees up on a badge. */
+function drawLivePerson(ctx: CanvasRenderingContext2D, person: PersonFrame, motion: MoodMotion, x: number, y: number, size: number, onBadge: boolean): void {
+  const { dx, dy, rot, sx, sy } = motion;
+  if (onBadge) {
+    ctx.beginPath();
+    ctx.arc(x, y, size / 2 - 1, 0, Math.PI * 2);
+    ctx.clip();
+  }
+  ctx.translate(x + dx * size, y + size / 2 + dy * size);
+  ctx.rotate(rot);
+  ctx.scale(sx, sy);
+  if (onBadge) {
+    const unit = size / PORTRAIT.side;
+    ctx.scale(unit, unit);
+    ctx.translate(-PORTRAIT.side / 2 - PORTRAIT.x, -PORTRAIT.side - PORTRAIT.y);
+  } else {
+    const unit = size / 262;
+    ctx.scale(unit, unit);
+    ctx.translate(-100, -262);
+  }
+  // The badge is light, so there the figure is always in dark ink.
+  drawPersonFrame(ctx, onBadge ? { ...person, ink: INK_ON_PAPER.ink } : person);
+}
+
 /** Draws the character into a `size` box centred on (x, y), moving about
  * the middle of its bottom edge. `badge` is the circle's colour. */
 export function drawCharacter(ctx: CanvasRenderingContext2D, frame: CharacterFrame, x: number, y: number, size: number, badge?: string): void {
@@ -211,7 +269,9 @@ export function drawCharacter(ctx: CanvasRenderingContext2D, frame: CharacterFra
   }
   const img = frame.image;
   const ready = !!img && img.complete && img.naturalWidth > 0;
-  if (ready && badge && frame.tall) {
+  if (frame.person) {
+    drawLivePerson(ctx, frame.person, frame.motion, x, y, size, !!badge);
+  } else if (ready && badge && frame.tall) {
     drawPortrait(ctx, img, frame.motion, x, y, size);
   } else if (ready) {
     const box = badge ? size * 0.82 : size;

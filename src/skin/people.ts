@@ -1,18 +1,18 @@
-import type { Mood } from '../core/nodes/mood';
+import { MOODS, type Mood } from '../core/nodes/mood';
 import type { CustomIconDef } from './customIconLibrary';
 import { svgToDataUrl, type Tone } from './reactiveSvg';
+import { PERSON_POSES, REST, characterRig, joints, travellerRig, type Gait, type P, type PersonPose, type Rig, type Segment } from './peopleRig';
 
 /**
  * Two simple people packs from one pose skeleton: solid pictograms, and
  * white line-art figures with a thin dark outline.
  *
- * A pose is a few joints. `parts` turns it into limbs, a torso and a head,
- * which are written out as SVG (the placeable characters) or drawn straight
- * to the canvas (people moving along a path). Both face right.
+ * The skeleton and its animations are in peopleRig.ts. This draws it: as
+ * layered SVG (thumbnails, and a file to copy) and straight onto the canvas
+ * (everything that moves).
  */
 
-export const PERSON_POSES = ['stand', 'walk', 'sit', 'think'] as const;
-export type PersonPose = (typeof PERSON_POSES)[number];
+export { PERSON_POSES, type PersonPose };
 export type PersonStyle = 'picto' | 'line';
 export type PersonShape = `${PersonStyle}-${PersonPose}`;
 
@@ -28,99 +28,44 @@ export const personName = (shape: PersonShape): string => {
   return `${STYLE_NAMES[style]} ${POSE_NAMES[pose]}`;
 };
 
-/* ---------------------------------------------------------------- skeleton */
-
-type P = readonly [number, number];
-/** Elbow and hand, or knee and foot. */
-type Limb = readonly [P, P];
-
-interface Skeleton {
-  head: P;
-  neck: P;
-  hip: P;
-  /** Half the shoulder and hip spread: wide seen from the front, narrow side-on. */
-  spread: readonly [number, number];
-  armBack: Limb;
-  armFront: Limb;
-  legBack: Limb;
-  legFront: Limb;
-  seat?: boolean;
-}
-
-const SKELETONS: Record<PersonPose, Skeleton> = {
-  stand: {
-    head: [100, 40], neck: [100, 76], hip: [100, 148], spread: [27, 11],
-    armBack: [[69, 124], [67, 162]], armFront: [[131, 124], [133, 162]],
-    legBack: [[88, 198], [85, 246]], legFront: [[112, 198], [115, 246]],
-  },
-  walk: {
-    head: [108, 40], neck: [104, 76], hip: [96, 146], spread: [6, 3],
-    armBack: [[76, 108], [62, 140]], armFront: [[126, 112], [150, 134]],
-    legBack: [[80, 196], [56, 240]], legFront: [[120, 192], [132, 246]],
-  },
-  sit: {
-    head: [84, 66], neck: [82, 100], hip: [82, 172], spread: [5, 3],
-    armBack: [[92, 142], [120, 160]], armFront: [[98, 144], [130, 158]],
-    legBack: [[130, 174], [130, 244]], legFront: [[140, 180], [144, 246]],
-    seat: true,
-  },
-  think: {
-    head: [102, 41], neck: [99, 77], hip: [99, 148], spread: [22, 11],
-    armBack: [[70, 126], [128, 126]], armFront: [[148, 114], [118, 68]],
-    legBack: [[88, 198], [86, 246]], legFront: [[110, 198], [114, 246]],
-  },
-};
-
-/** A stride at `step` turns of the walk cycle (one turn is two steps). */
-function striding(step: number): Skeleton {
-  const base = SKELETONS.walk;
-  const turn = step * Math.PI * 2;
-  const swing = Math.cos(turn);
-  const [hx, hy] = base.hip;
-  const [nx, ny] = base.neck;
-  // The foot travelling forward comes off the ground.
-  const leg = (reach: number, lift: number): Limb => {
-    const foot: P = [hx + 38 * reach, 246 - lift];
-    return [[(hx + foot[0]) / 2 + 9, (hy + foot[1]) / 2 - lift * 0.3], foot];
-  };
-  const arm = (reach: number): Limb => [[nx + 24 * reach, ny + 34], [nx + 44 * reach + 4, ny + 62]];
-  return {
-    ...base,
-    legFront: leg(swing, Math.max(0, -Math.sin(turn)) * 18),
-    legBack: leg(-swing, Math.max(0, Math.sin(turn)) * 18),
-    armFront: arm(-swing * 0.9),
-    armBack: arm(swing * 0.9),
-  };
-}
+const split = (shape: PersonShape): [PersonStyle, PersonPose] => shape.split('-') as [PersonStyle, PersonPose];
 
 /* ------------------------------------------------------------------- parts */
-
-type Part =
-  | { kind: 'limb'; points: readonly P[]; width: number }
-  | { kind: 'body'; points: readonly P[] }
-  | { kind: 'head'; at: P; r: number };
 
 const ARM = 15;
 const LEG = 19;
 const HEAD = 23;
-
-/** The figure from back to front. */
-function parts(s: Skeleton): Part[] {
-  const [wide, narrow] = s.spread;
-  const [nx, ny] = s.neck;
-  const [hx, hy] = s.hip;
-  const arm = (side: 1 | -1, [elbow, hand]: Limb): Part => ({ kind: 'limb', points: [[nx + side * wide, ny + 6], elbow, hand], width: ARM });
-  const leg = (side: 1 | -1, [knee, foot]: Limb): Part => ({ kind: 'limb', points: [[hx + side * narrow, hy], knee, foot], width: LEG });
-  const torso: Part = { kind: 'body', points: [[nx - 17, ny], [nx + 17, ny], [hx + 14, hy], [hx - 14, hy]] };
-  return [arm(-1, s.armBack), leg(-1, s.legBack), leg(1, s.legFront), torso, { kind: 'head', at: s.head, r: HEAD }, arm(1, s.armFront)];
-}
-
+const SEAT_BAR = 9;
 /** The stool under a seated figure. */
 const SEAT: readonly (readonly P[])[] = [
   [[52, 118], [52, 246]],
   [[52, 191], [108, 191]],
   [[104, 191], [104, 246]],
 ];
+
+const torso = (rig: Rig, neck: P): readonly P[] => [
+  [neck[0] - 17, neck[1]],
+  [neck[0] + 17, neck[1]],
+  [rig.hip[0] + 14, rig.hip[1]],
+  [rig.hip[0] - 14, rig.hip[1]],
+];
+
+const MOOD_COLOR: Record<Exclude<Mood, 'neutral'>, string> = { happy: '#16a34a', worried: '#d97706', sad: '#dc2626' };
+const MARK_WIDTH = 7;
+
+/** A small coloured mark by the head, so a figure can still react. */
+function moodMark(mood: Exclude<Mood, 'neutral'>, [x, y]: P): string {
+  const marks = {
+    happy: `M${n(x + 30)} ${n(y - 6)}l14 -10M${n(x + 20)} ${n(y - 24)}l8 -13M${n(x + 34)} ${n(y + 10)}l17 -1`,
+    worried: `M${n(x + 38)} ${n(y - 26)}v20M${n(x + 38)} ${n(y + 5)}v0.1`,
+    sad: `M${n(x + 34)} ${n(y - 16)}v13M${n(x + 47)} ${n(y - 6)}v13M${n(x + 34)} ${n(y + 8)}v8`,
+  };
+  return marks[mood];
+}
+
+/** Offsets and radius of the dots of a thought. */
+const THOUGHT: readonly (readonly [number, number, number])[] = [[32, -8, 4], [42, -22, 6], [58, -32, 8]];
+const THOUGHT_COLOR = '#94a3b8';
 
 /* --------------------------------------------------------------------- svg */
 
@@ -130,50 +75,69 @@ const LINE_FILL = '#ffffff';
 const OUTLINE = 3.2;
 
 const n = (v: number): string => String(Math.round(v * 10) / 10);
-const path = (points: readonly P[], close = false): string => `M${points.map(([x, y]) => `${n(x)} ${n(y)}`).join('L')}${close ? 'Z' : ''}`;
-const strokeSvg = (d: string, width: number, color: string, fill = 'none'): string =>
-  `<path d="${d}" fill="${fill}" stroke="${color}" stroke-width="${n(width)}" stroke-linecap="round" stroke-linejoin="round"/>`;
+const deg = (radians: number): string => n((radians * 180) / Math.PI);
 
-function partSvg(part: Part, style: PersonStyle): string {
+/**
+ * One limb as nested groups, each turning about its own origin: the joint.
+ * It carries no paint of its own, so it can be painted twice.
+ */
+function limbRig(id: string, name: 'arm' | 'leg', side: 'back' | 'front', root: P, [first, second]: readonly [Segment, Segment]): string {
+  // Segments hang down from the joint, and SVG turns the other way round.
+  return (
+    `<g id="${id}-upper-${name}-${side}" transform="translate(${n(root[0])} ${n(root[1])}) rotate(${deg(-first.a)})">` +
+    `<path d="M0 0V${n(first.l)}"/>` +
+    `<g id="${id}-lower-${name}-${side}" transform="translate(0 ${n(first.l)}) rotate(${deg(first.a - second.a)})">` +
+    `<path d="M0 0V${n(second.l)}"/></g></g>`
+  );
+}
+
+/** The whole figure as layers, back to front. */
+function figureSvg(rig: Rig, style: PersonStyle, prefix: string): string {
+  const solid = style === 'picto';
   // Pictograms take the board's ink, so they turn light on a dark board.
-  if (style === 'picto') {
-    if (part.kind === 'limb') return strokeSvg(path(part.points), part.width, 'currentColor');
-    if (part.kind === 'body') return strokeSvg(path(part.points, true), 10, 'currentColor', 'currentColor');
-    return `<circle cx="${n(part.at[0])}" cy="${n(part.at[1])}" r="${part.r}" fill="currentColor"/>`;
-  }
-  if (part.kind === 'limb') return strokeSvg(path(part.points), part.width + OUTLINE * 2, LINE_INK) + strokeSvg(path(part.points), part.width, LINE_FILL);
-  if (part.kind === 'body') return strokeSvg(path(part.points, true), 10 + OUTLINE * 2, LINE_INK, LINE_INK) + strokeSvg(path(part.points, true), 10, LINE_FILL, LINE_FILL);
-  return `<circle cx="${n(part.at[0])}" cy="${n(part.at[1])}" r="${part.r}" fill="${LINE_FILL}" stroke="${LINE_INK}" stroke-width="${OUTLINE}"/>`;
-}
-
-const seatSvg = (style: PersonStyle): string =>
-  SEAT.map((leg) => (style === 'picto' ? strokeSvg(path(leg), 9, 'currentColor') : strokeSvg(path(leg), 9 + OUTLINE * 2, LINE_INK) + strokeSvg(path(leg), 9, LINE_FILL))).join('');
-
-const MOOD_COLOR: Record<Exclude<Mood, 'neutral'>, string> = { happy: '#16a34a', worried: '#d97706', sad: '#dc2626' };
-
-/** A small coloured mark by the head, so a figure can still react. */
-function moodMark(mood: Mood, [x, y]: P): string {
-  if (mood === 'neutral') return '';
-  const marks = {
-    happy: `M${n(x + 30)} ${n(y - 6)}l14 -10M${n(x + 20)} ${n(y - 24)}l8 -13M${n(x + 34)} ${n(y + 10)}l17 -1`,
-    worried: `M${n(x + 38)} ${n(y - 26)}v20M${n(x + 38)} ${n(y + 5)}v0.1`,
-    sad: `M${n(x + 34)} ${n(y - 16)}v13M${n(x + 47)} ${n(y - 6)}v13M${n(x + 34)} ${n(y + 8)}v8`,
+  const ink = solid ? 'currentColor' : LINE_INK;
+  const paint = solid ? 'currentColor' : LINE_FILL;
+  const at = joints(rig);
+  const stroked = (href: string, width: number, color: string): string =>
+    `<use href="#${href}" fill="none" stroke="${color}" stroke-width="${n(width)}" stroke-linecap="round" stroke-linejoin="round"/>`;
+  const limb = (name: 'arm' | 'leg', side: 'back' | 'front', root: P, segments: readonly [Segment, Segment]): string => {
+    const id = `${prefix}-${name}-${side}`;
+    const width = name === 'arm' ? ARM : LEG;
+    const outline = solid ? '' : stroked(id, width + OUTLINE * 2, ink);
+    return `<defs><g id="${id}">${limbRig(prefix, name, side, root, segments)}</g></defs>${outline}${stroked(id, width, paint)}`;
   };
-  return strokeSvg(marks[mood], 7, MOOD_COLOR[mood]);
+  const body = `M${torso(rig, at.neck).map(([x, y]) => `${n(x)} ${n(y)}`).join('L')}Z`;
+  const shape = (d: string, width: number, color: string): string => `<path d="${d}" fill="${color}" stroke="${color}" stroke-width="${n(width)}" stroke-linejoin="round"/>`;
+  const seat = rig.seat > 0
+    ? SEAT.map(([a, b]) => {
+        const d = `M${a![0]} ${a![1]}L${b![0]} ${b![1]}`;
+        const bar = (width: number, color: string): string => `<path d="${d}" stroke="${color}" stroke-width="${n(width)}" stroke-linecap="round"/>`;
+        return (solid ? '' : bar(SEAT_BAR + OUTLINE * 2, ink)) + bar(SEAT_BAR, paint);
+      }).join('')
+    : '';
+  const head = `<circle cx="${n(at.head[0])}" cy="${n(at.head[1])}" r="${HEAD}" fill="${paint}"${solid ? '' : ` stroke="${ink}" stroke-width="${OUTLINE}"`}/>`;
+  return (
+    (seat && `<g id="${prefix}-seat">${seat}</g>`) +
+    limb('arm', 'back', at.armBack[0], rig.armBack) +
+    limb('leg', 'back', at.legBack[0], rig.legBack) +
+    limb('leg', 'front', at.legFront[0], rig.legFront) +
+    `<g id="${prefix}-torso">${solid ? '' : shape(body, 10 + OUTLINE * 2, ink)}${shape(body, 10, paint)}</g>` +
+    `<g id="${prefix}-head">${head}</g>` +
+    limb('arm', 'front', at.armFront[0], rig.armFront)
+  );
 }
-
-/** The dots of a thought, over a thinking figure with nothing else to show. */
-const thought = ([x, y]: P): string =>
-  [[32, -8, 4], [42, -22, 6], [58, -32, 8]].map(([dx, dy, r]) => `<circle cx="${x + dx!}" cy="${y + dy!}" r="${r}" fill="#94a3b8"/>`).join('');
 
 function personSvg(style: PersonStyle, pose: PersonPose): string {
-  const layers = (['neutral', 'happy', 'worried', 'sad'] as const).map((mood) => {
-    const base = SKELETONS[pose];
-    // Downcast when sad: the head sinks and leans forward.
-    const s: Skeleton = mood === 'sad' && pose !== 'think' ? { ...base, head: [base.head[0] + 8, base.head[1] + 9] } : base;
-    const figure = parts(s).map((p) => partSvg(p, style)).join('');
-    const extra = mood === 'neutral' ? (pose === 'think' ? thought(s.head) : '') : moodMark(mood, s.head);
-    return `<g id="state-${mood}">${s.seat ? seatSvg(style) : ''}${figure}${extra}</g>`;
+  const layers = MOODS.map((mood) => {
+    const rig = characterRig(pose, mood);
+    const head = joints(rig).head;
+    const extra =
+      mood !== 'neutral'
+        ? `<path d="${moodMark(mood, head)}" fill="none" stroke="${MOOD_COLOR[mood]}" stroke-width="${MARK_WIDTH}" stroke-linecap="round"/>`
+        : pose === 'think'
+          ? THOUGHT.map(([x, y, r]) => `<circle cx="${n(head[0] + x)}" cy="${n(head[1] + y)}" r="${r}" fill="${THOUGHT_COLOR}"/>`).join('')
+          : '';
+    return `<g id="state-${mood}">${figureSvg(rig, style, mood)}${extra}</g>`;
   });
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 262">${layers.join('')}</svg>`;
 }
@@ -185,6 +149,9 @@ export const PICTOGRAM_CHARACTERS: readonly CustomIconDef[] = pack('picto');
 export const LINE_CHARACTERS: readonly CustomIconDef[] = pack('line');
 
 export const isPersonCharacter = (id: string): boolean => id.startsWith('builtin-') && isPersonShape(id.slice('builtin-'.length));
+
+/** The shape a placed character draws, if it is one of these. */
+export const characterShape = (id: string): PersonShape | undefined => (isPersonCharacter(id) ? (id.slice('builtin-'.length) as PersonShape) : undefined);
 
 /* ------------------------------------------------------------------ canvas */
 
@@ -210,55 +177,94 @@ function line(ctx: CanvasRenderingContext2D, points: readonly P[], width: number
   ctx.stroke();
 }
 
-/**
- * A person on a path, centred on the origin and facing right. `r` is the
- * packet's size in screen pixels; the figure stands about four of them tall.
- * `color` fills a pictogram and outlines a line figure. A walking figure
- * strides when given `step`, in turns of the walk cycle.
- */
-export function drawPerson(ctx: CanvasRenderingContext2D, shape: PersonShape, r: number, color: string, step?: number): void {
-  const [style, pose] = shape.split('-') as [PersonStyle, PersonPose];
-  const s = pose === 'walk' && step !== undefined ? striding(step) : SKELETONS[pose];
-  // Drawn small, a hairline outline would vanish.
-  const scale = (r * 4) / 240;
-  const outline = Math.max(OUTLINE, 1 / scale);
+/** Draws a rig in drawing units. `outline` is the line figures' edge. */
+function paintRig(ctx: CanvasRenderingContext2D, rig: Rig, style: PersonStyle, color: string, outline: number): void {
   const solid = style === 'picto';
-
-  ctx.save();
-  ctx.scale(scale, scale);
-  ctx.translate(-100, -137);
+  const paint = solid ? color : LINE_FILL;
+  const at = joints(rig);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   const limb = (points: readonly P[], width: number): void => {
     if (!solid) line(ctx, points, width + outline * 2, color);
-    line(ctx, points, width, solid ? color : LINE_FILL);
+    line(ctx, points, width, paint);
   };
-  if (s.seat) for (const leg of SEAT) limb(leg, 9);
-  for (const part of parts(s)) {
-    if (part.kind === 'limb') limb(part.points, part.width);
-    else if (part.kind === 'body') {
-      if (!solid) {
-        trace(ctx, part.points, true);
-        ctx.lineWidth = 10 + outline * 2;
-        ctx.strokeStyle = ctx.fillStyle = color;
-        ctx.fill();
-        ctx.stroke();
-      }
-      trace(ctx, part.points, true);
-      ctx.lineWidth = 10;
-      ctx.strokeStyle = ctx.fillStyle = solid ? color : LINE_FILL;
-      ctx.fill();
-      ctx.stroke();
-    } else {
+  const body = (width: number, ink: string): void => {
+    trace(ctx, torso(rig, at.neck), true);
+    ctx.lineWidth = width;
+    ctx.strokeStyle = ctx.fillStyle = ink;
+    ctx.fill();
+    ctx.stroke();
+  };
+
+  if (rig.seat > 0.01) {
+    ctx.save();
+    ctx.globalAlpha *= rig.seat;
+    for (const bar of SEAT) limb(bar, SEAT_BAR);
+    ctx.restore();
+  }
+  limb(at.armBack, ARM);
+  limb(at.legBack, LEG);
+  limb(at.legFront, LEG);
+  if (!solid) body(10 + outline * 2, color);
+  body(10, paint);
+  ctx.beginPath();
+  ctx.arc(at.head[0], at.head[1], HEAD, 0, Math.PI * 2);
+  ctx.fillStyle = paint;
+  ctx.fill();
+  if (!solid) {
+    ctx.lineWidth = outline;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+  }
+  limb(at.armFront, ARM);
+}
+
+/**
+ * A person on a path, centred on the origin and facing right. `r` is the
+ * packet's size in screen pixels; the figure stands about four of them tall.
+ * `color` fills a pictogram and outlines a line figure. Without a `gait` it
+ * is the still pose.
+ */
+export function drawPerson(ctx: CanvasRenderingContext2D, shape: PersonShape, r: number, color: string, gait?: Gait): void {
+  const [style, pose] = split(shape);
+  const scale = (r * 4) / 240;
+  ctx.save();
+  ctx.scale(scale, scale);
+  ctx.translate(-100, -137);
+  // Drawn small, a hairline outline would vanish.
+  paintRig(ctx, gait ? travellerRig(pose, gait) : REST[pose], style, color, Math.max(OUTLINE, 1 / scale));
+  ctx.restore();
+}
+
+/** A packet of size `r` takes this much ground, per world unit of size, for
+ * one turn of the walk cycle: what the legs actually reach, so feet don't skate. */
+export const STRIDE_PER_SIZE = 2.9;
+
+/** A placed character, in the 200 x 262 units its SVG file uses. */
+export interface PersonFrame {
+  rig: Rig;
+  style: PersonStyle;
+  pose: PersonPose;
+  mood: Mood;
+  ink: string;
+}
+
+export function drawPersonFrame(ctx: CanvasRenderingContext2D, person: PersonFrame): void {
+  const { rig, style, pose, mood, ink } = person;
+  ctx.save();
+  paintRig(ctx, rig, style, style === 'picto' ? ink : LINE_INK, OUTLINE);
+  const [x, y] = joints(rig).head;
+  if (mood !== 'neutral') {
+    ctx.lineWidth = MARK_WIDTH;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = MOOD_COLOR[mood];
+    ctx.stroke(new Path2D(moodMark(mood, [x, y])));
+  } else if (pose === 'think') {
+    ctx.fillStyle = THOUGHT_COLOR;
+    for (const [dx, dy, r] of THOUGHT) {
       ctx.beginPath();
-      ctx.arc(part.at[0], part.at[1], part.r, 0, Math.PI * 2);
-      ctx.fillStyle = solid ? color : LINE_FILL;
+      ctx.arc(x + dx, y + dy, r, 0, Math.PI * 2);
       ctx.fill();
-      if (!solid) {
-        ctx.lineWidth = outline;
-        ctx.strokeStyle = color;
-        ctx.stroke();
-      }
     }
   }
   ctx.restore();

@@ -4,6 +4,7 @@
 import { darkenHex, roundRectPath } from './canvasUtil';
 import { MARKET_SHAPES, drawMarketItem, type MarketShape } from './marketItems';
 import { PERSON_SHAPES, drawPerson, isPersonShape, type PersonShape } from './people';
+import type { Gait } from './peopleRig';
 
 type PaperShape = 'coin' | 'bill' | 'paper' | 'contract';
 export type MiniShape = PaperShape | MarketShape | PersonShape;
@@ -114,8 +115,8 @@ function page(ctx: CanvasRenderingContext2D, r: number, color: string, seal: boo
   ctx.fill();
 }
 
-export function drawMiniItem(ctx: CanvasRenderingContext2D, shape: MiniShape, r: number, color: string, sign = '', step?: number): void {
-  if (isPersonShape(shape)) drawPerson(ctx, shape, r, color, step);
+export function drawMiniItem(ctx: CanvasRenderingContext2D, shape: MiniShape, r: number, color: string, sign = '', gait?: Gait): void {
+  if (isPersonShape(shape)) drawPerson(ctx, shape, r, color, gait);
   else if (shape === 'coin') coin(ctx, r, color, sign);
   else if (shape === 'bill') bill(ctx, r, color, sign);
   else if (shape === 'paper' || shape === 'contract') page(ctx, r, color, shape === 'contract');

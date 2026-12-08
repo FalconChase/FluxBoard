@@ -63,7 +63,8 @@ import {
 } from '../skin/pathSkin';
 import { drawGlow } from '../skin/glowStream';
 import { isMiniShape } from '../skin/miniItems';
-import { isPersonShape, personInk } from '../skin/people';
+import { STRIDE_PER_SIZE, isPersonShape, personInk } from '../skin/people';
+import type { Gait } from '../skin/peopleRig';
 import { octagonVertices, isPointInOctagon, octagonPortAnchor, octagonPortDirection } from '../skin/octagon';
 import { isDockCompatible } from '../core/nodes/portCapacity';
 import { scheduleMonthDays, scheduleAmounts, accountOverdraftLimit } from '../core/nodes/account';
@@ -99,6 +100,13 @@ import {
 import { CANVAS_THEMES, type CanvasBackground } from './theme';
 import { formatPeso, currencySymbol, pesoToCentavos } from '../core/money';
 import { CAMERA_SCENE_TRANSITION_DURATIONS_MS, zoomForViewport, type CameraScene, type CameraSceneTransitionKind, type CameraSceneTransitionSpeed } from './cameraScenes';
+
+/** A fixed 0..1 for an item, to keep people on a path out of step. */
+function itemSeed(id: string): number {
+  let h = 0;
+  for (let k = 0; k < id.length; k++) h = (h * 31 + id.charCodeAt(k)) | 0;
+  return (Math.abs(h) % 997) / 997;
+}
 
 /** Falcon, 2026-09-05 ("no way to end the continuous lines... so im
  * proposing a path style... 'single path','polypath'"): which gesture
@@ -2090,12 +2098,17 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const mini = isMiniShape(objectType.shape);
         const sign = renderItem.currency ? currencySymbol(renderItem.currency) : '';
         let color = objectType.color;
-        let step: number | undefined;
+        let gait: Gait | undefined;
         if (isPersonShape(objectType.shape)) {
           // Faces the way it travels, whatever the path's item orientation;
-          // its stride follows the ground covered, so it stops when it stops.
+          // its stride follows the ground covered, so its feet keep pace.
           rotation = curve.getTangentAngleAtProgress(renderItem.progress) + (renderItem.returning ? Math.PI : 0);
-          step = (renderItem.progress * curve.totalLength) / (objectType.size * 4);
+          const own = itemSeed(renderItem.id);
+          gait = {
+            walk: driver.getWalk(renderItem.id),
+            phase: (renderItem.progress * curve.totalLength) / (objectType.size * STRIDE_PER_SIZE) + own,
+            ms: driver.getClockMs() + own * 7000,
+          };
           color = personInk(objectType.shape, color, boardTone(canvasTheme.background));
         }
         if (glows) {
@@ -2114,7 +2127,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           });
           // A mini item rides its own light, tilted a little by its lane.
           if (mini && placed) {
-            drawItemToken(ctx!, placed.head, objectType.size * camera.zoom, rotation + placed.lane * 0.18, color, color, objectType.shape, undefined, sign, step);
+            drawItemToken(ctx!, placed.head, objectType.size * camera.zoom, rotation + placed.lane * 0.18, color, color, objectType.shape, undefined, sign, gait);
           }
         } else {
           drawItemToken(
@@ -2127,7 +2140,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
             objectType.shape,
             objectType.icon,
             sign,
-            step,
+            gait,
           );
         }
         // Valued items show their amount beside the token (Economics,
@@ -2256,7 +2269,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         getOutputEdges: (id) => graph.outputEdges(id),
         getEdge: (id) => graph.getEdge(id),
       };
-      const moodClock = { tick: engine.getTick(), nowMs: elapsedMs, running: driver.isRunning() };
+      const moodClock = { tick: engine.getTick(), nowMs: elapsedMs, simMs: driver.getClockMs(), running: driver.isRunning() };
       const tone = boardTone(CANVAS_THEMES[canvasBackgroundRef.current].background);
       const nodeFrames = new Map<string, CharacterFrame>();
       for (const node of graph.getAllNodes()) {
@@ -2899,6 +2912,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       pause: () => {
         offlineRef.current = true;
         cancelAnimationFrame(raf);
+        driver.restartClock();
       },
       step: (ms) => frame(ms),
       resume: () => {
