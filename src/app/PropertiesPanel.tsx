@@ -3708,7 +3708,7 @@ function StationFields({ node, graph, onChange }: { node: NodeDef; graph: GraphM
     if (n.kind !== 'station') return [];
     const { label, value } = sectorInfo(stationSettings(n.config).sector);
     count.set(label, (count.get(label) ?? 0) + 1);
-    return value === 'residential' ? [] : [{ id: n.id, label: `${label} ${count.get(label)}` }];
+    return value === 'residential' || value === 'elevator' ? [] : [{ id: n.id, label: `${label} ${count.get(label)}` }];
   });
   const tasks = Array.isArray(node.config.tasks) ? (node.config.tasks as string[]) : [];
   const amount = (label: string, flow: Flow, text: string, setText: (t: string) => void, key: 'takeQty' | 'giveQty') =>
@@ -3781,6 +3781,8 @@ function StationFields({ node, graph, onChange }: { node: NodeDef; graph: GraphM
           <p style={hintStyle}>{tasks.length > 0 ? 'Then home, and again.' : 'No workplace: the worker stays home.'} A path must connect each stop.</p>
         </div>
       )}
+      {rule.sector !== 'elevator' && (
+        <>
       {flow('Takes in (by route)', rule.takes, 'takes')}
       {amount('Input', rule.takes, takeText, setTakeText, 'takeQty')}
       {flow('Sends out (by route)', rule.gives, 'gives')}
@@ -3797,6 +3799,8 @@ function StationFields({ node, graph, onChange }: { node: NodeDef; graph: GraphM
           <span style={labelStyle}>Only when a worker finishes a shift</span>
         </label>
       )}
+        </>
+      )}
       <div style={rowStyle}>
         <label style={labelStyle}>Door style</label>
         <select value={node.config.doorStyle === 'swing' ? 'swing' : 'sliding'} style={inputStyle} onChange={(e) => onChange({ doorStyle: e.target.value })}>
@@ -3804,12 +3808,14 @@ function StationFields({ node, graph, onChange }: { node: NodeDef; graph: GraphM
           <option value="swing">Swing</option>
         </select>
       </div>
+      {rule.sector !== 'elevator' && (
       <div style={rowStyle}>
         <label style={labelStyle}>
           {home ? 'Time at home' : 'Shift length'}: {rule.workSec} s
         </label>
         <input type="range" min={1} max={30} step={1} value={rule.workSec} style={{ width: '100%' }} onChange={(e) => onChange({ workSec: Number(e.target.value) })} />
       </div>
+      )}
     </div>
   );
 }

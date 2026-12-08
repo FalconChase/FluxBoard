@@ -64,3 +64,30 @@ export function drawStation(
   }
   ctx.restore();
 }
+
+/** An elevator shaft from `top` to `bottom` of the floors it serves. */
+export function drawShaft(ctx: CanvasRenderingContext2D, at: { x: number; y: number }, width: number, height: number, zoom: number, tone: Tone, selected: boolean): void {
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(at.x, at.y, width, height, 4 * zoom);
+  ctx.fillStyle = tone.paper;
+  ctx.fill();
+  ctx.strokeStyle = selected ? '#2563eb' : '#0891b2';
+  ctx.lineWidth = selected ? 2.5 : Math.max(1, 1.5 * zoom);
+  ctx.stroke();
+  ctx.globalAlpha *= 0.35;
+  ctx.lineWidth = Math.max(1, zoom);
+  ctx.beginPath();
+  for (const x of [at.x + 7 * zoom, at.x + width - 7 * zoom]) {
+    ctx.moveTo(x, at.y + 18 * zoom);
+    ctx.lineTo(x, at.y + height);
+  }
+  ctx.stroke();
+  ctx.globalAlpha /= 0.35;
+  ctx.fillStyle = tone.ink;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `700 ${Math.max(7, 10 * zoom)}px system-ui, sans-serif`;
+  ctx.fillText('LIFT', at.x + width / 2, at.y + 10 * zoom);
+  ctx.restore();
+}

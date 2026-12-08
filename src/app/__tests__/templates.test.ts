@@ -71,7 +71,7 @@ describe('template files', () => {
 describe('built-in templates', () => {
   it('load into the stores, with a preview each', () => {
     const all = builtinTemplates();
-    expect(all.map((t) => aspectLabel(t.info.format))).toEqual(['9:16', '16:9', '9:16', '16:9']);
+    expect(all.map((t) => aspectLabel(t.info.format))).toEqual(['9:16', '16:9', '9:16', '16:9', '16:9']);
     for (const t of all) {
       const { graph, layout, annotations } = load(cloneFromTemplate(t.saved));
       expect(graph.getAllNodes().length).toBe(t.saved.nodes.length);

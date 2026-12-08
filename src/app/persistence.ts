@@ -78,6 +78,8 @@ export interface CanvasSettings {
   secondsPerDay?: number;
   /** Show the background grid (View tab); undefined = shown. */
   showGrid?: boolean;
+  /** SkyCity look and rules (View tab); undefined = off. */
+  skyCity?: boolean;
   /** Node sound effects (Manage/View tab); undefined = on. */
   nodeSounds?: boolean;
   /** Loudness of all node sounds, 0..1; undefined = 1. */

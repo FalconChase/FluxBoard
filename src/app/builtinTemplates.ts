@@ -15,6 +15,7 @@ import type { CameraScene } from './cameraScenes';
 import { serializeState, syncEdgePortsToAnchors, type SavedFile } from './persistence';
 import { SketchLayer } from './sketchLayer';
 import { schematicThumbnail } from './templateThumbnail';
+import { newWalkway } from '../skin/crowd';
 import type { Template, TemplateCamera } from './templates';
 import type { VideoFormat } from './videoExport';
 
@@ -69,7 +70,7 @@ function board() {
     text(label, x, y, fontSize, { anchorMode: 'screen', bold: true, ...extra });
   };
 
-  const finish = (cameraScenes: CameraScene[] = []): SavedFile => {
+  const finish = (cameraScenes: CameraScene[] = [], settings: { canvasBackground?: 'white' | 'dark'; skyCity?: boolean } = {}): SavedFile => {
     syncEdgePortsToAnchors(graph, layout);
     const saved = serializeState(graph, layout, skin, new SketchLayer(), annotations, new ObjectRegistry(), new GroupRegistry(), {
       gridSpacing: 8,
@@ -77,11 +78,29 @@ function board() {
       canvasBackground: 'white',
       secondsPerDay: 1,
       showGrid: false,
+      ...settings,
     });
     return { ...saved, cameraScenes };
   };
 
-  return { node, path, trace, split, text, caption, finish };
+  /** SkyCity: chambers, flying routes and level paths. */
+  const sky = (): void => {
+    layout.isChamber = (id) => graph.getNode(id)?.kind === 'station';
+    layout.isSky = () => true;
+  };
+  const chamber = (id: string, sector: string, x: number, y: number, extra: Record<string, unknown> = {}): void => node(id, 'station', x, y, { sector, ...money, ...extra });
+  const fly = (source: string, target: string, color: string): void => {
+    const id = `${source}-${target}`;
+    layout.setEdgeCurve(id, source, target, 0);
+    const anchors = layout.getEdgeAnchors(id)!;
+    graph.addEdge({ id, source, target, sourcePort: anchors.sourceAnchor, targetPort: anchors.targetAnchor, flowRate: 0.25, active: true });
+    skin.setEdgeSkin(id, { style: 'conveyor', color, strokeWidth: 9, itemOrientation: 'static' });
+  };
+  const walkway = (from: string, to: string): void => {
+    annotations.add({ id: `tpl-walk-${++seq}`, kind: 'walkway', position: { x: 0, y: 0 }, walkway: { ...newWalkway(), pace: 2, points: [layout.getNodePosition(from)!, layout.getNodePosition(to)!] } });
+  };
+
+  return { node, path, trace, split, text, caption, finish, sky, chamber, fly, walkway };
 }
 
 const money = { itemType: 'money', currencyLabel: 'dollar' };
@@ -205,11 +224,45 @@ function builtin(id: string, name: string, description: string, format: VideoFor
   return { id, name, builtin: true, saved, info: { description, format, camera, createdAt: 0, thumbnail: schematicThumbnail(saved, camera) } };
 }
 
+function skyCity(): SavedFile {
+  const b = board();
+  b.sky();
+  // Farm island: a home, the open fields and a factory.
+  b.chamber('farmhand', 'residential', -520, 170, { tasks: ['farm', 'factory'] });
+  b.chamber('farm', 'agricultural', -380, 170);
+  b.chamber('factory', 'industrial', -230, 170, { takeQty: 1 });
+  // Tower island: homes below, an office upstairs, one lift.
+  b.chamber('home1', 'residential', -60, 0, { tasks: ['office'] });
+  b.chamber('home2', 'residential', 50, 0);
+  b.chamber('home3', 'residential', -60, -90, { tasks: ['office'] });
+  b.chamber('office', 'office', 50, -90);
+  b.chamber('lift1', 'elevator', 135, 0);
+  // Market island: a shop with payroll above it.
+  b.chamber('clerk', 'residential', 230, 170, { tasks: ['shop', 'payroll'] });
+  b.chamber('shop', 'commercial', 380, 170);
+  b.chamber('payroll', 'payroll', 380, 80);
+  b.chamber('lift2', 'elevator', 465, 170);
+  b.node('fund', 'salary', 500, -110, { periodPreset: 'custom', customDays: 8, amount: 100, ...money });
+
+  b.fly('farm', 'factory', '#65a30d');
+  b.fly('factory', 'shop', '#d97706');
+  b.fly('shop', 'office', '#16a34a');
+  b.fly('office', 'home3', '#7c3aed');
+  b.fly('fund', 'payroll', '#a21caf');
+
+  b.walkway('farmhand', 'farm');
+  b.walkway('farm', 'factory');
+  b.walkway('clerk', 'shop');
+  b.caption('SkyCity: three islands, one economy', 0.5, 0.09, 24, { color: '#f8fafc' });
+  return b.finish([], { canvasBackground: 'dark', skyCity: true });
+}
+
 export function builtinTemplates(): Template[] {
   return [
     builtin('builtin-paycheck', 'Paycheck Breakdown', 'A monthly paycheck split into needs, wants and savings.', 'short', SHORT_VIEW, paycheckBreakdown()),
     builtin('builtin-compare', 'Side-by-Side Comparison', 'The same pay, split two different ways.', 'youtube', VIDEO_VIEW, sideBySide()),
     builtin('builtin-title', 'Hook Title Short', 'A timed hook and subtitle to open a Short.', 'short', SHORT_VIEW, titleCard()),
     builtin('builtin-margin', 'Trading Desk & Margin Call', 'Five traders on one desk, a leveraged buy, a share dump and a margin call. Four scenes with captions.', 'youtube', { ...VIDEO_VIEW, zoom: 0.82 }, tradingDesk()),
+    builtin('builtin-skycity', 'SkyCity', 'Three floating islands: farm and factory, a home tower with a lift, and a market.', 'youtube', { ...VIDEO_VIEW, x: -30, y: 20, zoom: 0.78 }, skyCity()),
   ];
 }

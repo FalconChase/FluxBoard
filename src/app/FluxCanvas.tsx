@@ -64,11 +64,13 @@ import {
 } from '../skin/pathSkin';
 import { drawGlow } from '../skin/glowStream';
 import { isMiniShape } from '../skin/miniItems';
-import { SURFACES, along, lineLength, officeLayout, walkwayPoints, type Office, type Surface, type Walkway } from '../skin/crowd';
+import { SURFACES, along, lineLength, officeLayout, inside, walkwayPoints, type Office, type Surface, type Walkway } from '../skin/crowd';
 import { drawCrowd } from '../skin/crowdDraw';
-import { stationRect, STATION_H, STATION_W, chamberWall, commuteActors, commuteLines, peopleMap, snapHome, type Board } from '../skin/commute';
-import { drawStation } from '../skin/stationDraw';
-import { sharedDoors, track } from '../skin/track';
+import { stationRect, STATION_H, STATION_W, commuteActors, commuteLines, peopleMap, piecesOf, wallsOf, type Board } from '../skin/commute';
+import { drawShaft, drawStation } from '../skin/stationDraw';
+import { drawIsland, drawPlot, islands } from '../skin/skyDraw';
+import { building, shaftOf, snapPiece, type Piece } from '../skin/building';
+import { DOOR_REACH, FLOOR_INSET, sharedDoors, track } from '../skin/track';
 import { sectorInfo, stationGoods, stationSettings } from '../core/nodes/station';
 import { STRIDE_PER_SIZE, isPersonShape, personInk } from '../skin/people';
 import type { Gait } from '../skin/peopleRig';
@@ -347,6 +349,7 @@ interface FluxCanvasProps {
   canvasBackground?: CanvasBackground;
   /** Draw the background grid (View tab); default true. */
   showGrid?: boolean;
+  skyCity?: boolean;
   /** While paused, also draw timed items that are off their window, dimmed.
    * Off by default: they are hidden unless selected. */
   showGhosts?: boolean;
@@ -665,6 +668,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     measureArmed,
     canvasBackground = 'white',
     showGrid = true,
+    skyCity = false,
     showGhosts = false,
     onCursorWorldPositionChange,
     showPathDirection = true,
@@ -755,6 +759,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
   canvasBackgroundRef.current = canvasBackground;
   const showGridRef = useRef(showGrid);
   showGridRef.current = showGrid;
+  const skyCityRef = useRef(skyCity);
+  skyCityRef.current = skyCity;
   const showGhostsRef = useRef(showGhosts);
   showGhostsRef.current = showGhosts;
   const onCursorWorldPositionChangeRef = useRef(onCursorWorldPositionChange);
@@ -936,15 +942,53 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const position = n.kind === 'station' ? floorLayout.getNodePosition(n.id) : undefined;
         return position ? [{ id: n.id, position, config: n.config }] : [];
       }),
+      sky: skyCityRef.current,
     });
+    /** After a drag: snap the moved building against its neighbours, and bring
+     * along the ends of paths that led into it. */
+    const settleBuilding = (before: Map<NodeId, Piece>, grabbed: NodeId): void => {
+      const others = piecesOf(commuteBoard().stations).filter((p) => !before.has(p.id));
+      const moved = piecesOf(commuteBoard().stations).filter((p) => before.has(p.id));
+      // The grabbed piece snaps first, else whichever of the others can.
+      let shift: Point | undefined;
+      for (const piece of [...moved].sort((x) => (x.id === grabbed ? -1 : 1))) {
+        const at = snapPiece(piece, others);
+        if (!at) continue;
+        shift = { x: at.x - piece.position.x, y: at.y - piece.position.y };
+        break;
+      }
+      if (shift) for (const p of moved) floorLayout.setNodePosition(p.id, { x: p.position.x + shift.x, y: p.position.y + shift.y });
+      for (const p of moved) for (const edge of graph.getAllEdges()) if (edge.source === p.id || edge.target === p.id) floorLayout.recomputeEdgeCurve(edge.id, edge.source, edge.target);
+      for (const a of annotationLayer.getAll()) {
+        if (!a.walkway) continue;
+        let changed = false;
+        const points = a.walkway.points.map((point, i) => {
+          if (i !== 0 && i !== a.walkway!.points.length - 1) return point;
+          const world = { x: a.position.x + point.x, y: a.position.y + point.y };
+          const old = [...before.values()].find((p) => !p.lift && inside(world, { ...stationRect(p.position) }, DOOR_REACH));
+          const now = old && floorLayout.getNodePosition(old.id);
+          if (!old || !now) return point;
+          changed = true;
+          return { x: point.x + now.x - old.position.x, y: point.y + now.y - old.position.y };
+        });
+        if (changed) annotationLayer.update(a.id, { walkway: { ...a.walkway, points } });
+      }
+    };
     /** A path as it is drawn: a track into the middle of each chamber wall. */
     const trackOf = (walkway: Walkway) => {
       const rooms = [
-        ...commuteBoard().stations.map(chamberWall),
+        ...wallsOf(commuteBoard().stations),
         ...annotationLayer.getAll().flatMap((a) => (a.office ? [officeLayout({ ...a.office, id: a.id, position: a.position })] : [])),
       ];
-      const { points, doors } = track(walkwayPoints(walkway), rooms);
-      return { walkway: { ...walkway, position: { x: 0, y: 0 }, points }, doors };
+      const raw = walkwayPoints(walkway);
+      const sky = skyCityRef.current;
+      const { points, doors } = track(sky ? [raw[0]!, raw.at(-1)!] : raw, rooms);
+      // SkyCity: a path between two levels cannot be walked, so it stays out of the video.
+      const sloped = sky && Math.abs(points[0]!.y - points.at(-1)!.y) > 2;
+      // A farm in the open has no doors.
+      const plots = sky ? commuteBoard().stations.filter((n) => stationSettings(n.config).sector === 'agricultural').map((n) => stationRect(n.position)) : [];
+      const walled = doors.filter((d) => !plots.some((r) => Math.abs(d.y - (r.y + r.h - FLOOR_INSET)) < 1 && (Math.abs(d.x - r.x) < 1 || Math.abs(d.x - r.x - r.w) < 1)));
+      return { walkway: { ...walkway, position: { x: 0, y: 0 }, points, ...(sloped ? { showInVideo: false } : {}) }, doors: sloped ? [] : walled };
     };
     const tickSec = tickIntervalMs / 1000;
     engine.peopleMapProvider = () => {
@@ -1209,7 +1253,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         .sort((a, b) => skinConfig.getNodeZIndex(b.n.id) - skinConfig.getNodeZIndex(a.n.id));
       for (const { n, pos } of candidates) {
         if (n.kind === 'station') {
-          if (Math.abs(worldPoint.x - pos.x) <= STATION_W / 2 && Math.abs(worldPoint.y - pos.y) <= STATION_H / 2) return n.id;
+          const wall = wallsOf(commuteBoard().stations).find((w) => w.id === n.id)!;
+          if (worldPoint.x >= wall.x && worldPoint.x <= wall.x + wall.w && worldPoint.y >= wall.y && worldPoint.y <= wall.y + wall.h) return n.id;
         } else if (isPointInOctagon(worldPoint, octagonVertices(pos, NODE_RADIUS))) return n.id;
       }
       // A chart card is part of its node.
@@ -1846,6 +1891,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       ctx!.fillRect(0, 0, viewport.width, viewport.height);
 
       if (showGridRef.current) drawGrid(ctx!, camera, viewport, gridSpacingRef.current, canvasTheme.grid);
+      if (skyCityRef.current) {
+        for (const island of islands(wallsOf(commuteBoard().stations))) drawIsland(ctx!, island, (p) => camera.worldToScreen(p, viewport), camera.zoom);
+      }
 
       // Backdrops: over the grid, under every wire, node and annotation.
       for (const a of annotationLayer.getAll()) {
@@ -2237,7 +2285,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const skin = skinConfig.getEdgeSkin(edge.id);
         if (graph.getNode(edge.target)?.kind !== 'progress') drawPathOver(ctx!, curve, camera, viewport, skin);
         if (edge.twoWay || edge.exchange) drawPathDirectionArrow(ctx!, curve, camera, viewport, true);
-        else if (showPathDirectionRef.current) drawPathDirectionArrow(ctx!, curve, camera, viewport);
+        // Each lane of a two-lane route always shows which way it runs.
+        else if (showPathDirectionRef.current || floorLayout.laneProvider(edge.id)) drawPathDirectionArrow(ctx!, curve, camera, viewport);
         if (
           (sel?.type === 'edge' && sel.id === edge.id) ||
           (sel?.type === 'multi' && sel.edgeIds.includes(edge.id))
@@ -2385,7 +2434,14 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         if (node.kind === 'station') {
           const { sector, takes } = stationSettings(node.config);
           const money = getBadgeCount(node, state);
-          drawStation(ctx!, screen, camera.zoom, {
+          const picked = !clean && selectionRef.current?.type === 'node' && selectionRef.current.id === node.id;
+          const tone = boardTone(CANVAS_THEMES[canvasBackgroundRef.current].background);
+          if (sector === 'elevator') {
+            const wall = wallsOf(commuteBoard().stations).find((w) => w.id === node.id)!;
+            drawShaft(ctx!, camera.worldToScreen(wall, viewport), wall.w * camera.zoom, wall.h * camera.zoom, camera.zoom, tone, picked);
+          } else if (sector === 'agricultural' && skyCityRef.current) {
+            drawPlot(ctx!, screen, STATION_W, STATION_H, camera.zoom, tone, '', picked);
+          } else drawStation(ctx!, screen, camera.zoom, {
             title: sectorInfo(sector).label.toUpperCase(),
             held: takes === 'money' ? String(money ?? '') : takes === 'goods' ? `${stationGoods(state)} in stock` : '',
             sector,
@@ -2560,8 +2616,13 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const tracks = visible.filter((a) => a.walkway).map((a) => trackOf(asWalkway(a)));
         const commute = {
           actors,
-          doors: [...sharedDoors(board.stations.map(chamberWall)), ...tracks.filter((t) => !clean || t.walkway.showInVideo).flatMap((t) => t.doors)],
-          walls: board.stations.map((s) => stationRect(s.position)),
+          doors: [...sharedDoors(wallsOf(board.stations)), ...tracks.filter((t) => !clean || t.walkway.showInVideo).flatMap((t) => t.doors)],
+          walls: wallsOf(board.stations),
+          lifts: piecesOf(board.stations).flatMap((p) => {
+            if (!p.lift) return [];
+            const { rooms } = shaftOf(p, piecesOf(board.stations));
+            return [{ id: p.id, x: p.position.x, ground: Math.max(p.position.y, ...rooms.map((r) => r.position.y)) + STATION_H / 2 - FLOOR_INSET }];
+          }),
           walkwayIds: new Set(lines.map((l) => l.walkway.id)),
           officeIds: new Set<string>(),
         };
@@ -3159,6 +3220,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     // does, hard-blocked as a whole (never partially applied) exactly
     // like a single node hitting wouldOverlap.
     let groupMoveActive = false;
+    /** The homes and elevators being dragged, as they were. */
+    let buildingDrag: Map<NodeId, Piece> | undefined;
     let groupOriginalPositions: Map<NodeId, Point> | null = null;
     // FBP016 (2026-09-06): Move/Rotate's own drag state -- which
     // selection is being reshaped, its ORIGINAL interior points and
@@ -3312,7 +3375,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           wireFromAnchorIndex = anchorHit.anchorIndex;
           styleDrawOrigin = anchorHit.point;
         } else {
-          wireFromNodeId = undefined;
+          // Anywhere on a chamber will do: its ceiling port is picked for you.
+          const body = hitTestNode(worldPoint);
+          wireFromNodeId = body && graph.getNode(body)?.kind === 'station' ? body : undefined;
           wireFromAnchorIndex = undefined;
           styleDrawOrigin = worldPoint;
         }
@@ -3517,6 +3582,11 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           // frame to frame.
           const sel = selectionRef.current;
           const dockChain = pendingNodeHitId ? dockChainNodeIds(pendingNodeHitId) : [];
+          // A home or elevator takes its whole building; Alt takes it alone.
+          const pieces = piecesOf(commuteBoard().stations);
+          const block = pendingNodeHitId && !e.altKey ? building(pendingNodeHitId, pieces) : [];
+          buildingDrag = new Map();
+          for (const piece of block.length > 0 ? block : pieces.filter((p) => p.id === pendingNodeHitId)) buildingDrag.set(piece.id, { ...piece, position: { ...piece.position } });
           if (sel?.type === 'multi' && pendingNodeHitId && sel.nodeIds.includes(pendingNodeHitId)) {
             groupMoveActive = true;
             groupOriginalPositions = new Map();
@@ -3524,6 +3594,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
               const p = floorLayout.getNodePosition(id);
               if (p) groupOriginalPositions.set(id, p);
             }
+          } else if (block.length > 1) {
+            groupMoveActive = true;
+            groupOriginalPositions = new Map(block.map((p) => [p.id, { ...p.position }]));
           } else if (pendingNodeHitId && dockChain.length > 1) {
             // Docking (design doc §5.7): dragging any one member of a
             // docked chain moves the whole chain -- same group-move
@@ -3951,14 +4024,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // sketch-move above.
         onSelectRef.current({ type: 'annotation', id: pendingAnnotationHitId });
       } else if (pointerMode === 'move' && pendingNodeHitId) {
-        // A home let go beside another settles against it.
-        const moved = graph.getNode(pendingNodeHitId);
-        const from = floorLayout.getNodePosition(pendingNodeHitId);
-        if (from && moved?.kind === 'station' && stationSettings(moved.config).sector === 'residential') {
-          const homes = commuteBoard().stations.filter((n) => n.id !== moved.id && stationSettings(n.config).sector === 'residential');
-          const at = snapHome(from, homes.map((n) => n.position));
-          if (at) floorLayout.setNodePosition(moved.id, at);
-        }
+        if (buildingDrag?.size) settleBuilding(buildingDrag, pendingNodeHitId);
+        buildingDrag = undefined;
         // 2026-09-19 (routing/layers/elevator build prompt, mutual
         // route-separation follow-up): a node-drag release is one of
         // Falcon's approved "settle" points -- every pcb-routed edge

@@ -90,6 +90,13 @@
     "config": {
      "currencyLabel": "dollar"
     }
+   },
+   {
+    "id": "lift",
+    "kind": "station",
+    "config": {
+     "sector": "elevator"
+    }
    }
   ],
   "edges": [
@@ -165,8 +172,8 @@
     "y": 170
    },
    "h3": {
-    "x": 200,
-    "y": 170
+    "x": 90,
+    "y": 80
    },
    "sal": {
     "x": -470,
@@ -175,6 +182,10 @@
    "acc": {
     "x": 560,
     "y": -110
+   },
+   "lift": {
+    "x": 175,
+    "y": 170
    }
   },
   "edgeGeometry": {

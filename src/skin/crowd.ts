@@ -213,6 +213,8 @@ export interface Actor {
   alpha: number;
   /** Set while working: the desk they are at. */
   desk?: { officeId: string; index: number };
+  /** Using a lift: which one, and where its cab is for them. */
+  cab?: { lift: string; y: number };
   /** On the move, so a door opens for them. */
   walking?: boolean;
   /** The money in their hand, as shown. */

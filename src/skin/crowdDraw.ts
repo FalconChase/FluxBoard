@@ -277,6 +277,20 @@ function drawDoor(ctx: CanvasRenderingContext2D, door: Door, view: CrowdView): v
   ctx.restore();
 }
 
+function drawCab(ctx: CanvasRenderingContext2D, floor: { x: number; y: number }, view: CrowdView): void {
+  const w = 38 * view.zoom;
+  const h = 66 * view.zoom;
+  ctx.save();
+  ctx.fillStyle = dark(view.tone) ? 'rgba(34, 211, 238, 0.16)' : 'rgba(8, 145, 178, 0.14)';
+  ctx.strokeStyle = '#0891b2';
+  ctx.lineWidth = Math.max(1, 1.5 * view.zoom);
+  ctx.beginPath();
+  ctx.rect(floor.x - w / 2, floor.y - h, w, h);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawWalkway(ctx: CanvasRenderingContext2D, walkway: Walkway, view: CrowdView): void {
   const picked = view.selectedId === walkway.id;
   if (view.clean && !walkway.showInVideo) return;
@@ -317,6 +331,8 @@ export interface Commute {
   /** Chambers already on the board, which paths must not paint over. */
   walls?: readonly { x: number; y: number; w: number; h: number }[];
   doors?: readonly Door[];
+  /** Each shaft, with where its cab waits. */
+  lifts?: readonly { id: string; x: number; ground: number }[];
 }
 
 /** The whole people layer for one frame, `seconds` on the simulation clock. */
@@ -342,6 +358,10 @@ export function drawCrowd(ctx: CanvasRenderingContext2D, walkways: readonly Walk
     seconds,
   );
   const actors = [...scenery, ...(commute?.actors ?? [])].sort((a, b) => a.y - b.y);
+  for (const lift of commute?.lifts ?? []) {
+    const riders = actors.flatMap((a) => (a.cab?.lift === lift.id ? [a.cab.y] : []));
+    for (const y of riders.length > 0 ? riders : [lift.ground]) drawCab(ctx, view.toScreen({ x: lift.x, y }), view);
+  }
   // Doors go under the people walking through them.
   for (const door of commute?.doors ?? []) {
     if (door.style) drawChamberDoor(ctx, door, doorOpening(door, actors), view);

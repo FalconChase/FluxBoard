@@ -17,7 +17,8 @@ import { createExportAudio, recordingEnd, type ExportAudio, type RecordingEnd } 
 import { SFX_SILENT, SfxLimiter, SfxTrack, nodeSfx, sfxDurationSec, sfxSamples } from '../skin/sfx';
 import { newOffice, newWalkway, type Surface } from '../skin/crowd';
 import type { Sector } from '../core/nodes/station';
-import { snapHome } from '../skin/commute';
+import { piecesOf } from '../skin/commute';
+import { snapPiece } from '../skin/building';
 import { NODE_SOUND_UNDER_VOICE, VoiceActivity } from './voiceDuck';
 import { playSfxAloud } from './sfxPlayer';
 import {
@@ -943,6 +944,8 @@ export function App() {
   /** Which window the next chamber node placed will be. */
   const [sector, setSector] = useState<Sector>('residential');
   const [armedEdgeStyle, setArmedEdgeStyle] = useState<EdgeStyle | null>(null);
+  /** The next route drawn gets a lane back the other way. */
+  const [twoLaneArmed, setTwoLaneArmed] = useState(false);
   // Planning sketches (Falcon, 2026-09-03): pure visual scratch lines,
   // no simulation meaning, not tied to any node — sketchArmed mirrors
   // placementKind/armedEdgeStyle's arm-then-act flow but the "act" is
@@ -989,6 +992,19 @@ export function App() {
   const [tickIntervalMs, setTickIntervalMs] = useState(400);
   const [secondsPerDay, setSecondsPerDay] = useState(1);
   const [showGrid, setShowGrid] = useState(false);
+  const [skyCity, setSkyCity] = useState(false);
+  const skyCityRef = useRef(skyCity);
+  skyCityRef.current = skyCity;
+  floorLayout.isSky = () => skyCityRef.current;
+  floorLayout.laneProvider = (id) => {
+    const primary = graph.getEdge(id)?.laneOf;
+    if (primary && graph.getEdge(primary)) return { primary, returning: true };
+    return graph.getAllEdges().some((e) => e.laneOf === id) ? { primary: id, returning: false } : undefined;
+  };
+  // Routes take their shape from the mode, so redraw them when it changes.
+  useEffect(() => {
+    for (const e of graph.getAllEdges()) floorLayout.recomputeEdgeCurve(e.id, e.source, e.target);
+  }, [skyCity, graph, floorLayout]);
   const [nodeSounds, setNodeSounds] = useState(true);
   const [nodeSoundVolume, setNodeSoundVolume] = useState(1);
   const [nodeSoundFollowCamera, setNodeSoundFollowCamera] = useState(true);
@@ -1243,6 +1259,7 @@ export function App() {
           canvasBackground: canvasBackgroundRef.current,
           secondsPerDay: secondsPerDayRef.current,
           showGrid: showGridRef.current,
+          skyCity: skyCityRef.current,
           nodeSounds: nodeSoundsRef.current,
           nodeSoundVolume: nodeSoundVolumeRef.current,
           nodeSoundFollowCamera: nodeSoundFollowCameraRef.current,
@@ -1269,6 +1286,7 @@ export function App() {
         setCanvasBackground(settings.canvasBackground ?? 'white');
       setSecondsPerDay(settings.secondsPerDay ?? 1);
       setShowGrid(settings.showGrid ?? true);
+      setSkyCity(settings.skyCity ?? false);
       setNodeSounds(settings.nodeSounds ?? true);
       setNodeSoundVolume(settings.nodeSoundVolume ?? 1);
       setNodeSoundFollowCamera(settings.nodeSoundFollowCamera ?? true);
@@ -1332,7 +1350,7 @@ export function App() {
   // goes into the project file is watched here.
   useEffect(() => {
     if (activeProjectIdRef.current) autosave.markDirty();
-  }, [autosave, cameraScenes, cues, gridSpacing, tickIntervalMs, canvasBackground, secondsPerDay, showGrid, nodeSounds, nodeSoundVolume, nodeSoundFollowCamera, nodeSoundUnderVoice, isRunning]);
+  }, [autosave, cameraScenes, cues, gridSpacing, tickIntervalMs, canvasBackground, secondsPerDay, showGrid, skyCity, nodeSounds, nodeSoundVolume, nodeSoundFollowCamera, nodeSoundUnderVoice, isRunning]);
 
   useEffect(() => {
     let guideVersion = guideAudio.getVersion();
@@ -1377,6 +1395,7 @@ export function App() {
       canvasBackground: canvasBackgroundRef.current,
           secondsPerDay: secondsPerDayRef.current,
           showGrid: showGridRef.current,
+          skyCity: skyCityRef.current,
           nodeSounds: nodeSoundsRef.current,
           nodeSoundVolume: nodeSoundVolumeRef.current,
           nodeSoundFollowCamera: nodeSoundFollowCameraRef.current,
@@ -1561,6 +1580,7 @@ export function App() {
       canvasBackground: canvasBackgroundRef.current,
           secondsPerDay: secondsPerDayRef.current,
           showGrid: showGridRef.current,
+          skyCity: skyCityRef.current,
           nodeSounds: nodeSoundsRef.current,
           nodeSoundVolume: nodeSoundVolumeRef.current,
           nodeSoundFollowCamera: nodeSoundFollowCameraRef.current,
@@ -2134,6 +2154,7 @@ export function App() {
       setCanvasBackground(settings.canvasBackground ?? 'white');
       setSecondsPerDay(settings.secondsPerDay ?? 1);
       setShowGrid(settings.showGrid ?? true);
+      setSkyCity(settings.skyCity ?? false);
       setNodeSounds(settings.nodeSounds ?? true);
       setNodeSoundVolume(settings.nodeSoundVolume ?? 1);
       setNodeSoundFollowCamera(settings.nodeSoundFollowCamera ?? true);
@@ -2217,6 +2238,7 @@ export function App() {
     setCanvasBackground(settings.canvasBackground ?? 'white');
       setSecondsPerDay(settings.secondsPerDay ?? 1);
       setShowGrid(settings.showGrid ?? false);
+      setSkyCity(settings.skyCity ?? false);
       setNodeSounds(settings.nodeSounds ?? true);
       setNodeSoundVolume(settings.nodeSoundVolume ?? 1);
       setNodeSoundFollowCamera(settings.nodeSoundFollowCamera ?? true);
@@ -2443,7 +2465,12 @@ export function App() {
    * alongside `deleteNodeCascade` so a multi-select delete's
    * `edgeIds` loop reuses it instead of duplicating it. */
   function deleteEdgeOnly(edgeId: EdgeId): void {
+    const edge = graph.getEdge(edgeId);
+    if (!edge) return;
+    // Both lanes of a two-lane route go together.
+    const partner = edge.laneOf ?? graph.getAllEdges().find((e) => e.laneOf === edgeId)?.id;
     graph.removeEdge(edgeId);
+    if (partner) deleteEdgeOnly(partner);
     floorLayout.removeEdgeCurve(edgeId);
     skinConfig.removeEdge(edgeId);
     groupRegistry.removeEdgeMember(edgeId);
@@ -2727,9 +2754,12 @@ export function App() {
     }
     const id = `user-node-${nextIdRef.current++}`;
     graph.addNode({ id, kind, config: { ...defaultConfigFor(kind), ...(kind === 'orderbook' ? newListing() : {}), ...(kind === 'station' ? { sector } : {}) } });
-    // A home placed beside another shares its wall.
-    const homes = graph.getAllNodes().flatMap((n) => (n.id !== id && n.kind === 'station' && n.config.sector === 'residential' ? [floorLayout.getNodePosition(n.id)!] : []));
-    const snapped = kind === 'station' && sector === 'residential' ? snapHome(worldPoint, homes) : undefined;
+    // A home or elevator placed against a building joins it.
+    const others = piecesOf(
+      graph.getAllNodes().flatMap((n) => (n.id !== id && n.kind === 'station' ? [{ id: n.id, position: floorLayout.getNodePosition(n.id)!, config: n.config }] : [])),
+    );
+    const piece = kind === 'station' && sector !== 'agricultural';
+    const snapped = piece ? snapPiece({ id, position: worldPoint, lift: sector === 'elevator' }, others) : undefined;
     floorLayout.setNodePosition(id, snapped ?? worldPoint);
     updateSelection({ type: 'node', id });
     setPlacementKind(null);
@@ -2740,7 +2770,8 @@ export function App() {
     targetNodeId: NodeId,
     explicitAnchors?: { sourceAnchor?: number; targetAnchor?: number },
     style?: EdgeStyle,
-  ): void {
+    returning = false,
+  ): EdgeId | undefined {
     // Per-socket wiring (Falcon, 2026-09-03): max 8 paths per node,
     // one per octagon side. Falcon, 2026-09-05 ("snap on those
     // dots"): when the drag targeted one SPECIFIC dot, check that
@@ -2763,7 +2794,7 @@ export function App() {
           ? 'That connection point is already taken.'
           : 'That node already has all 8 connection points in use.',
       );
-      return;
+      return undefined;
     }
 
     // Per-kind "nature" caps (Falcon, 2026-09-03: a source only ever
@@ -2771,11 +2802,11 @@ export function App() {
     // silent-rejection style as the anchor cap above.
     const sourceNode = graph.getNode(sourceNodeId);
     const targetNode = graph.getNode(targetNodeId);
-    if (!sourceNode || !targetNode) return;
+    if (!sourceNode || !targetNode) return undefined;
     const marketError = marketWiringError(sourceNode.kind, targetNode.kind) ?? progressWiringError(sourceNode, targetNode, graph.inputEdges(targetNodeId));
     if (marketError) {
       flashMessage(marketError);
-      return;
+      return undefined;
     }
 
     // Copper-path wiring rule (design doc §5.5, 2026-09-09 follow-up):
@@ -2785,11 +2816,11 @@ export function App() {
     const touchesSensor = sourceNode.kind === 'sensor' || targetNode.kind === 'sensor';
     if (touchesSensor && (!isCopperCompatible(sourceNode.kind) || !isCopperCompatible(targetNode.kind))) {
       flashMessage('A Sensor only connects via a copper path, to another Sensor or a Gate.');
-      return;
+      return undefined;
     }
     if (isCommandOnlyTarget(targetNode.kind) && sourceNode.kind !== 'command') {
       flashMessage(`A ${targetNode.kind} only accepts an incoming connection from a Command node.`);
-      return;
+      return undefined;
     }
     // 2026-09-14 bug fix (see sensorMustRouteThroughCommand's own doc
     // comment): a Gate/Counter's real physical input is fair game for
@@ -2798,14 +2829,14 @@ export function App() {
     // enforce for these two kinds.
     if (sensorMustRouteThroughCommand(targetNode.kind) && sourceNode.kind === 'sensor') {
       flashMessage(`A Sensor can't drive a ${targetNode.kind} directly — wire it through a Command node instead.`);
-      return;
+      return undefined;
     }
     const touchesCommand = sourceNode.kind === 'command' || targetNode.kind === 'command';
     if (touchesCommand) {
       const other = sourceNode.kind === 'command' ? targetNode : sourceNode;
       if (!isCommandCompatible(other.kind)) {
         flashMessage('A Command node connects to a Sensor, and to a Source, Gate, Counter, Time, Order Book, Market Agent, Account, Yield, Debt or Sink.');
-        return;
+        return undefined;
       }
     }
 
@@ -2821,7 +2852,7 @@ export function App() {
     const touchesOperation = !isObserver && (sourceNode.kind === 'operation' || targetNode.kind === 'operation');
     if (touchesOperation && (!isOperationCompatible(sourceNode.kind) || !isOperationCompatible(targetNode.kind))) {
       flashMessage('An Operation node only connects via a copper wire, to a Counter, a Buffer, a Source, a Time node, another Operation node, or a Sensor.');
-      return;
+      return undefined;
     }
 
     const willBeWireEdge = touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation || isObserver;
@@ -2839,7 +2870,7 @@ export function App() {
     // copper skin.
     if (style === 'copper' && !willBeWireEdge) {
       flashMessage('A wire can only connect a Sensor, Gate, Command, Counter, Time, or Source to a compatible node.');
-      return;
+      return undefined;
     }
 
     const targetCap = getPortCapacity(targetNode.kind);
@@ -2848,11 +2879,11 @@ export function App() {
       flashMessage(
         `A ${sourceNode.kind} can only have ${outCap}${willBeWireEdge ? ' wire' : ''} output${outCap === 1 ? '' : 's'}.`,
       );
-      return;
+      return undefined;
     }
     if (targetCap.maxInputs !== undefined && !isMoodWire(sourceNode.kind, targetNode.kind) && inputSlotsTaken(graph, targetNodeId) >= targetCap.maxInputs) {
       flashMessage(`A ${targetNode.kind} can only accept ${targetCap.maxInputs} input${targetCap.maxInputs === 1 ? '' : 's'}.`);
-      return;
+      return undefined;
     }
 
     const id = `user-edge-${nextIdRef.current++}`;
@@ -2903,7 +2934,14 @@ export function App() {
       // A plain Shift+drag draws a visible circuit-board trace.
       skinConfig.setEdgeSkin(id, { style: 'trace' });
     }
+    // A two-lane route is a pair: this edge, and one back drawn beside it.
+    if (twoLaneArmed && !returning && !willBeWireEdge) {
+      const back = handleCreateEdge(targetNodeId, sourceNodeId, undefined, style, true);
+      if (back) graph.getEdge(back)!.laneOf = id;
+      setTwoLaneArmed(false);
+    }
     updateSelection({ type: 'edge', id });
+    return id;
   }
 
   /** A node's outputs, leaving out the links that take none of its output
@@ -3249,7 +3287,13 @@ export function App() {
     setMoveArmed(false);
     setRotateArmed(false);
     setMeasureArmed(false);
+    setTwoLaneArmed(false);
     setArmedEdgeStyle(style);
+  }
+
+  function handleArmTwoLane(): void {
+    handleArmEdgeStyle(twoLaneArmed ? null : 'conveyor');
+    setTwoLaneArmed(!twoLaneArmed);
   }
 
   function handleArmSketch(armed: boolean): void {
@@ -4184,7 +4228,9 @@ export function App() {
         tickIntervalMs={tickIntervalMs}
         secondsPerDay={secondsPerDay}
         showGrid={showGrid}
+        skyCity={skyCity}
         onShowGridChange={setShowGrid}
+        onSkyCityChange={setSkyCity}
         onSecondsPerDayChange={setSecondsPerDay}
         showPathDirection={showPathDirection}
         onToggleShowPathDirection={() => setShowPathDirection((v) => !v)}
@@ -4250,6 +4296,8 @@ export function App() {
           onArmKind={handleArmNodeKind}
           armedEdgeStyle={armedEdgeStyle}
           onArmEdgeStyle={handleArmEdgeStyle}
+          twoLaneArmed={twoLaneArmed}
+          onArmTwoLane={handleArmTwoLane}
           sketchArmed={sketchArmed}
           onArmSketch={handleArmSketch}
           sketchStyle={sketchStyle}
@@ -4297,6 +4345,7 @@ export function App() {
             tickIntervalMs={tickIntervalMs}
             secondsPerDay={secondsPerDay}
             showGrid={showGrid}
+            skyCity={skyCity}
             selection={selection}
             onSelect={handleSelect}
             placementKind={placementKind}

@@ -1,3 +1,4 @@
+import { LanePath } from './lanePath';
 import type { EdgeId, NodeId } from '../core/types';
 import { BezierPath, MultiSegmentPath, arcBetween, curveBetween, bendPoint, type EdgePath, type Point } from './bezier';
 import {
@@ -25,6 +26,7 @@ const CHAMBER_HALF_WIDTH = 55;
 /** Where each usable port sits along the ceiling, left to right: 3 5 6 2 7 1. */
 const CHAMBER_PORT_X: Record<number, number> = { 3: -45, 5: -27, 6: -9, 2: 9, 7: 27, 1: 45 };
 const CHAMBER_STUB = 18;
+const SKY_STUB = 34;
 
 interface EdgeAnchors {
   sourceNodeId: NodeId;
@@ -184,6 +186,8 @@ export class FloorLayout {
   /** Says which nodes are chambers: rectangles whose routes use only the
    * ceiling, leaving the sides to people's paths. */
   isChamber: (nodeId: NodeId) => boolean = () => false;
+  /** SkyCity: routes between chambers fly straight over the roofs. */
+  isSky: () => boolean = () => false;
 
   /** East and west (ports 0 and 4) are a chamber's side walls. */
   private portAllowed(nodeId: NodeId, index: number): boolean {
@@ -219,8 +223,10 @@ export class FloorLayout {
     const leaves = this.isChamber(anchors.sourceNodeId) ? -1 : 0;
     const enters = this.isChamber(anchors.targetNodeId) ? -1 : 0;
     if (!leaves && !enters) return undefined;
-    const a = { x: from.x, y: from.y + leaves * CHAMBER_STUB };
-    const b = { x: to.x, y: to.y + enters * CHAMBER_STUB };
+    const flies = this.isSky() && !!leaves && !!enters;
+    const rise = flies ? SKY_STUB : CHAMBER_STUB;
+    const a = { x: from.x, y: from.y + leaves * rise };
+    const b = { x: to.x, y: to.y + enters * rise };
     const source = this.nodePositions.get(anchors.sourceNodeId)!;
     const target = this.nodePositions.get(anchors.targetNodeId)!;
     let bends: Point[];
@@ -228,6 +234,7 @@ export class FloorLayout {
     const outOfSource = leaves ? this.aroundCeiling(source, a, b) : undefined;
     if (intoTarget) bends = intoTarget;
     else if (outOfSource) bends = outOfSource.reverse();
+    else if (flies) bends = [];
     else if (leaves && enters) {
       // Up and over the higher of the two.
       const y = Math.min(a.y, b.y);
@@ -668,8 +675,14 @@ export class FloorLayout {
     this.edgeCurves.set(edgeId, this.buildEdgeGeometry(edgeId, fromPoint, toPoint, bow));
   }
 
+  /** For a lane of a two-lane route: which edge gives the line, and whether
+   * this is the lane coming back. */
+  laneProvider: (edgeId: EdgeId) => { primary: EdgeId; returning: boolean } | undefined = () => undefined;
+
   getEdgeCurve(edgeId: EdgeId): EdgePath | undefined {
-    return this.edgeCurves.get(edgeId);
+    const lane = this.laneProvider(edgeId);
+    const base = lane && this.edgeCurves.get(lane.primary);
+    return lane && base ? new LanePath(base, lane.returning) : this.edgeCurves.get(edgeId);
   }
 
   /** Which anchor (0-7) an edge is attached to at each end — read-only

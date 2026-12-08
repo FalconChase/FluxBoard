@@ -15,6 +15,9 @@ export interface Wall {
   sides?: boolean;
   /** A home, whose walls shared with the next home are inner doors. */
   home?: boolean;
+  /** An elevator shaft, which may be several floors tall. */
+  lift?: boolean;
+  id?: string;
   /** How a chamber's doors open. */
   door?: DoorStyle;
 }
@@ -47,34 +50,56 @@ export const DOOR_REACH = 20;
 const holds = (r: Wall, p: Point): boolean => p.x >= r.x - DOOR_REACH && p.x <= r.x + r.w + DOOR_REACH && p.y >= r.y - DOOR_REACH && p.y <= r.y + r.h + DOOR_REACH;
 const middle = (r: Wall): Point => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 });
 
-const nextDoor = (a: Wall, b: Wall, side: number): boolean => Math.abs(b.x - (a.x + side * a.w)) < 2 && Math.abs(b.y - a.y) < a.h / 2;
+const meets = (a: Wall, b: Wall, side: number): boolean => Math.abs(side > 0 ? b.x - (a.x + a.w) : b.x + b.w - a.x) < 2;
+const nextDoor = (a: Wall, b: Wall, side: number): boolean => meets(a, b, side) && Math.abs(b.y - a.y) < a.h / 2;
+/** Whether a shaft passes the floor `room` is on. */
+const passes = (lift: Wall, room: Wall): boolean => lift.y <= room.y + 2 && lift.y + lift.h >= room.y + room.h - 2;
 
-/** The home at the far end of a row, whose wall on that side faces outdoors. */
-function outermost(room: Wall, side: number, rooms: readonly Wall[]): Wall {
-  let end = room;
-  for (let next: Wall | undefined = room; next; next = rooms.find((r) => r.home && nextDoor(end, r, side))) end = next;
-  return end;
+/** Out of a building: down to the ground floor, then along it to the end.
+ * `wall` is the room or shaft whose side faces outdoors, `home` the last home
+ * walked through on the way. */
+function wayOut(room: Wall, side: number, rooms: readonly Wall[]): { wall: Wall; home: Wall } {
+  let home = room;
+  for (;;) {
+    const below = rooms.find((r) => r.home && Math.abs(r.y - (home.y + home.h)) < 2 && Math.abs(r.x - home.x) < home.w / 2);
+    if (!below) break;
+    home = below;
+  }
+  let wall = home;
+  for (;;) {
+    const lift = rooms.find((r) => r.lift && meets(wall, r, side) && passes(r, home));
+    // A shaft is crossed at this floor's height.
+    const next = lift ? { ...lift, y: home.y, h: home.h } : rooms.find((r) => r.home && nextDoor(wall, r, side));
+    if (!next) return { wall, home };
+    wall = next;
+    if (!next.lift) home = next;
+  }
 }
 
-/** The inner doors: one in every wall two homes share. */
+/** The inner doors: between homes side by side, and onto a shaft. */
 export function sharedDoors(rooms: readonly Wall[]): Door[] {
   const homes = rooms.filter((r) => r.home);
-  return homes.flatMap((a) => homes.filter((b) => nextDoor(a, b, 1)).map(() => chamberDoor(a, a.x + a.w)));
+  const between = homes.flatMap((a) => homes.filter((b) => nextDoor(a, b, 1)).map(() => chamberDoor(a, a.x + a.w)));
+  const onto = rooms
+    .filter((r) => r.lift)
+    .flatMap((lift) => homes.flatMap((h) => (!passes(lift, h) ? [] : meets(h, lift, 1) ? [chamberDoor(h, h.x + h.w)] : meets(h, lift, -1) ? [chamberDoor(h, h.x)] : [])));
+  return [...between, ...onto];
 }
 
 /** The middle of the wall facing `towards`, and the point just outside it.
  * `stacked`: the other chamber is above or below, so both take the right. */
-function doorway(from: Wall, towards: Point, rooms: readonly Wall[], stacked: boolean): { door: Door; out: Point } {
+function doorway(from: Wall, towards: Point, rooms: readonly Wall[], stacked: boolean): { door: Door; out: Point; home?: string } {
   const dx = towards.x - middle(from).x;
   const nx = dx / (from.w / 2);
   const ny = (towards.y - middle(from).y) / (from.h / 2);
   const upright = from.sides || Math.abs(nx) >= Math.abs(ny);
   const sx = upright ? (stacked && Math.abs(dx) < from.w ? 1 : Math.sign(nx) || 1) : 0;
   const sy = upright ? 0 : Math.sign(ny) || 1;
-  const room = from.home ? outermost(from, sx, rooms) : from;
+  const exit = from.home ? wayOut(from, sx, rooms) : undefined;
+  const room = exit?.wall ?? from;
   const c = middle(room);
   const door: Door = room.sides ? chamberDoor(room, c.x + (sx * room.w) / 2) : { x: c.x + (sx * room.w) / 2, y: c.y + (sy * room.h) / 2, upright };
-  return { door, out: { x: door.x + sx * STUB, y: door.y + sy * STUB } };
+  return { door, out: { x: door.x + sx * STUB, y: door.y + sy * STUB }, home: exit?.home.id };
 }
 
 /** Straight, then 45 degrees, then straight again. */
@@ -126,13 +151,14 @@ function rounded(points: readonly Point[]): Point[] {
   return out;
 }
 
-export function track(raw: readonly Point[], rooms: readonly Wall[]): { points: Point[]; doors: Door[] } {
-  const roomAt = (p: Point): Wall | undefined => rooms.find((r) => holds(r, p));
+/** `ends`: for a home, the one the path really leaves from. */
+export function track(raw: readonly Point[], rooms: readonly Wall[]): { points: Point[]; doors: Door[]; ends: (string | undefined)[] } {
+  const roomAt = (p: Point): Wall | undefined => rooms.find((r) => !r.lift && holds(r, p));
   const first = roomAt(raw[0]!);
   const last = roomAt(raw.at(-1)!);
   const bends = raw.slice(1, -1);
   // Both ends in the one room: nothing to connect.
-  if (first && first === last && bends.length === 0) return { points: [...raw], doors: [] };
+  if (first && first === last && bends.length === 0) return { points: [...raw], doors: [], ends: [] };
 
   const direct = bends.length === 0 && !!first && !!last;
   const start = first && doorway(first, bends[0] ?? (last ? middle(last) : raw.at(-1)!), rooms, direct);
@@ -143,5 +169,6 @@ export function track(raw: readonly Point[], rooms: readonly Wall[]): { points: 
   return {
     points: rounded(simplified(line.map(({ x, y }) => ({ x, y })))),
     doors: [start?.door, end?.door].filter((d): d is Door => d !== undefined),
+    ends: [start?.home, end?.home],
   };
 }

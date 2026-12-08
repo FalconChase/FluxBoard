@@ -1,6 +1,6 @@
 import type { RuntimeState } from '../NodeRuntimeState';
 import { pesoToCentavos, type CurrencyCode } from '../money';
-import type { Item } from '../types';
+import type { Item, NodeDef } from '../types';
 import { targetCannotAcceptForward } from './backpressure';
 import type { NodeBehavior, OnItemArrival, PerTickHook } from './contract';
 
@@ -10,7 +10,7 @@ import type { NodeBehavior, OnItemArrival, PerTickHook } from './contract';
  * runs once each time one finishes a shift there (see ../people.ts).
  */
 
-export type Sector = 'residential' | 'commercial' | 'industrial' | 'office' | 'agricultural' | 'payroll';
+export type Sector = 'residential' | 'commercial' | 'industrial' | 'office' | 'agricultural' | 'payroll' | 'elevator';
 export type Flow = 'nothing' | 'money' | 'goods';
 
 export interface StationSettings {
@@ -43,6 +43,7 @@ export const SECTORS: SectorInfo[] = [
   { value: 'office', label: 'Office', color: '#7c3aed', title: 'Workplace: money in, a wage out for each shift', rule: { takes: 'money', takeQty: 100, gives: 'money', giveQty: 100, giveItem: 'box', needsWorker: true } },
   { value: 'agricultural', label: 'Agricultural', color: '#65a30d', title: 'Farm: grows goods from nothing', rule: { takes: 'nothing', takeQty: 1, gives: 'goods', giveQty: 1, giveItem: 'crop', needsWorker: true } },
   { value: 'payroll', label: 'Payroll', color: '#a21caf', title: 'Money in, a wage out for each shift worked', rule: { takes: 'money', takeQty: 100, gives: 'money', giveQty: 100, giveItem: 'box', needsWorker: true } },
+  { value: 'elevator', label: 'Elevator', color: '#0891b2', title: 'Lift shaft: place it beside stacked homes', rule: { takes: 'nothing', takeQty: 1, gives: 'nothing', giveQty: 1, giveItem: 'box', needsWorker: false } },
 ];
 
 export const sectorInfo = (sector: Sector): SectorInfo => SECTORS.find((s) => s.value === sector)!;
@@ -121,6 +122,14 @@ const onItemArrival: OnItemArrival = (item, node, state) => {
   return { newState: state, actions: [], accepted: false };
 };
 
+/** Whether a node has any use for this item; only chambers are choosy. */
+function wanted(target: NodeDef | undefined, item: Item): boolean {
+  if (target?.kind !== 'station') return true;
+  const { takes } = stationSettings(target.config);
+  const valued = typeof item.value === 'number' && item.value > 0;
+  return takes === (valued ? 'money' : 'goods');
+}
+
 /** Runs a rule that needs nobody, then sends one waiting item a tick. */
 const tryDrain: PerTickHook = (node, state, outputEdges, _dt, makeItemId, ctx) => {
   // With no route out, what arrives simply stays, so a home shows its savings.
@@ -131,7 +140,7 @@ const tryDrain: PerTickHook = (node, state, outputEdges, _dt, makeItemId, ctx) =
   if (!next) return { newState: settled, actions: [] };
   const item: Item = { id: makeItemId(), ...next };
   const route = outputEdges.find(
-    (e) => e.active && e.edgeKind !== 'signal' && (ctx?.edgeHasRoom?.(e.id, item.type) ?? true) && !targetCannotAcceptForward(e, item, ctx),
+    (e) => e.active && e.edgeKind !== 'signal' && wanted(ctx?.getNode(e.target), item) && (ctx?.edgeHasRoom?.(e.id, item.type) ?? true) && !targetCannotAcceptForward(e, item, ctx),
   );
   if (!route) return { newState: settled, actions: [] };
   return { newState: { ...settled, outbox: rest }, actions: [{ type: 'send', edgeId: route.id, item }] };

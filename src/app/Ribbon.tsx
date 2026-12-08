@@ -324,6 +324,8 @@ interface RibbonProps {
   onTickIntervalMsChange: (ms: number) => void;
   secondsPerDay: number;
   showGrid: boolean;
+  skyCity: boolean;
+  onSkyCityChange: (on: boolean) => void;
   onShowGridChange: (v: boolean) => void;
   onSecondsPerDayChange: (s: number) => void;
 
@@ -503,6 +505,8 @@ export function Ribbon({
   onTickIntervalMsChange,
   secondsPerDay,
   showGrid,
+  skyCity,
+  onSkyCityChange,
   onShowGridChange,
   onSecondsPerDayChange,
   showPathDirection,
@@ -760,6 +764,7 @@ export function Ribbon({
                   onChange={onGridSpacingChange}
                 />
                 <RibbonToggleButton label="Show grid" active={showGrid} onClick={() => onShowGridChange(!showGrid)} />
+                <RibbonToggleButton label="SkyCity Mode" active={skyCity} onClick={() => onSkyCityChange(!skyCity)} />
                 <RibbonToggleButton label="Snap to grid" hint="F8" active={snapToGrid} onClick={onToggleSnapToGrid} />
               </div>
             </RibbonGroup>
@@ -1513,6 +1518,8 @@ function CalendarAssetRow() {
 export function PathsOverflowPanel({
   armedEdgeStyle,
   onArmEdgeStyle,
+  twoLaneArmed,
+  onArmTwoLane,
   sketchArmed,
   onArmSketch,
   sketchStyle,
@@ -1521,6 +1528,8 @@ export function PathsOverflowPanel({
 }: {
   armedEdgeStyle: EdgeStyle | null;
   onArmEdgeStyle: (style: EdgeStyle | null) => void;
+  twoLaneArmed: boolean;
+  onArmTwoLane: () => void;
   sketchArmed: boolean;
   onArmSketch: (armed: boolean) => void;
   sketchStyle: SketchStyle;
@@ -1533,6 +1542,17 @@ export function PathsOverflowPanel({
         ✕ Close panel
       </button>
       <div style={overflowSectionLabelStyle}>All routes</div>
+      <OverflowRowButton
+        preview={
+          <svg width={24} height={24} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M3 8h17M16 4.5 20 8l-4 3.5M21 16H4M8 12.5 4 16l4 3.5" />
+          </svg>
+        }
+        label="Two-Lane Route"
+        title="Drag from one chamber or node to another: one lane each way"
+        active={twoLaneArmed}
+        onClick={onArmTwoLane}
+      />
       {EDGE_STYLES.map(({ style, label, color }) => (
         <OverflowRowButton
           key={style}
@@ -1543,7 +1563,7 @@ export function PathsOverflowPanel({
               ? 'Draw a wire — only lands between compatible nodes (Sensor, Gate, Command, Counter, Time, Source)'
               : `Apply the ${label} style`
           }
-          active={armedEdgeStyle === style}
+          active={!twoLaneArmed && armedEdgeStyle === style}
           onClick={() => onArmEdgeStyle(armedEdgeStyle === style ? null : style)}
         />
       ))}

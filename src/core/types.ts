@@ -292,6 +292,8 @@ export interface EdgeDef {
    * items of `itemType` back to the source. What comes back carries no money
    * value, so a trade never creates money; the source just takes it in. */
   exchange?: { itemType: ItemType; count: number };
+  /** The returning lane of a two-lane route: the id of the outgoing lane. */
+  laneOf?: EdgeId;
   /** Falcon, 2026-09-09 ("is it possible to never overlap the items
    * like they wont continue piling up ... respects the size of the
    * object along a path"; then, same day, "i want it to be by default

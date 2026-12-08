@@ -42,6 +42,8 @@ interface LeftPanelProps {
   onArmKind: (kind: NodeKind | null) => void;
   armedEdgeStyle: EdgeStyle | null;
   onArmEdgeStyle: (style: EdgeStyle | null) => void;
+  twoLaneArmed: boolean;
+  onArmTwoLane: () => void;
   sketchArmed: boolean;
   onArmSketch: (armed: boolean) => void;
   sketchStyle: SketchStyle;
@@ -84,6 +86,8 @@ export function LeftPanel({
   onArmKind,
   armedEdgeStyle,
   onArmEdgeStyle,
+  twoLaneArmed,
+  onArmTwoLane,
   sketchArmed,
   onArmSketch,
   sketchStyle,
@@ -133,6 +137,8 @@ export function LeftPanel({
         <PathsOverflowPanel
           armedEdgeStyle={armedEdgeStyle}
           onArmEdgeStyle={onArmEdgeStyle}
+          twoLaneArmed={twoLaneArmed}
+          onArmTwoLane={onArmTwoLane}
           sketchArmed={sketchArmed}
           onArmSketch={onArmSketch}
           sketchStyle={sketchStyle}

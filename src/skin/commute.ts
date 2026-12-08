@@ -2,6 +2,7 @@ import { stationSettings } from '../core/nodes/station';
 import type { PeopleMap, Workers } from '../core/people';
 import { DEFAULT_PERSON_HEIGHT, along, inside, lineLength, walkwayPoints, type Actor, type OfficeLayout, type Point, type Walkway } from './crowd';
 import { reaching, resting, walking } from './peopleRig';
+import { ROOM_H, ROOM_W, shaftOf, type Piece } from './building';
 import { FLOOR_INSET, track, type Wall } from './track';
 
 /**
@@ -18,6 +19,8 @@ export interface Station {
 export interface Board {
   walkways: readonly Walkway[];
   stations: readonly Station[];
+  /** SkyCity: people walk only on the level. */
+  sky?: boolean;
 }
 
 /** A path joining two chambers. */
@@ -27,59 +30,45 @@ export interface Line {
   b: string;
   /** From the wall of `a` to the wall of `b`. */
   route: Point[];
+  /** A ride: the middle leg of `route` is up or down this shaft. */
+  lift?: { id: string; ground: number };
 }
 
 const SPEED_PER_HEIGHT = 0.9;
 const STRIDE_PER_HEIGHT = 2.9 / 4;
-export const STATION_W = 110;
-export const STATION_H = 90;
-export const MAX_JOINED_HOMES = 4;
-/** How close a dropped home must be to a free side to snap onto it. */
-const SNAP_REACH = 40;
+export const STATION_W = ROOM_W;
+export const STATION_H = ROOM_H;
 
 /** A chamber's floor plan around its node. */
 export function stationRect(position: Point): OfficeLayout {
   return { x: position.x - STATION_W / 2, y: position.y - STATION_H / 2, w: STATION_W, h: STATION_H, unit: 0.25, seats: [] };
 }
 
-const isHome = (s: Station): boolean => stationSettings(s.config).sector === 'residential';
-/** A chamber as paths see it. */
-export const chamberWall = (s: Station): Wall => ({ ...stationRect(s.position), sides: true, home: isHome(s), door: s.config.doorStyle === 'swing' ? 'swing' : 'sliding' });
-/** Where somebody stands in the middle of a chamber's floor. */
-const onFloor = (p: Point): Point => ({ x: p.x, y: p.y + STATION_H / 2 - FLOOR_INSET });
+const sectorOf = (s: Station): string => stationSettings(s.config).sector;
+const isHome = (s: Station): boolean => sectorOf(s) === 'residential';
+const isLift = (s: Station): boolean => sectorOf(s) === 'elevator';
+/** Anything with walls can join a building; a farm cannot. */
+const isRoom = (s: Station): boolean => !isLift(s) && sectorOf(s) !== 'agricultural';
+const floorY = (p: Point): number => p.y + STATION_H / 2 - FLOOR_INSET;
 
-/** Side by side or one above the other, with no gap to speak of. */
-export function homesTouch(a: Point, b: Point): boolean {
-  const dx = Math.abs(a.x - b.x);
-  const dy = Math.abs(a.y - b.y);
-  return (Math.abs(dx - STATION_W) < 2 && dy < STATION_H / 2) || (Math.abs(dy - STATION_H) < 2 && dx < STATION_W / 2);
+/** The homes and elevators, as pieces of buildings. */
+export const piecesOf = (stations: readonly Station[]): Piece[] =>
+  stations.filter((s) => isRoom(s) || isLift(s)).map((s) => ({ id: s.id, position: s.position, lift: isLift(s) }));
+
+/** Every chamber as paths see it; an elevator is as tall as its shaft. */
+export function wallsOf(stations: readonly Station[]): Wall[] {
+  const pieces = piecesOf(stations);
+  return stations.map((s) => ({
+    ...(isLift(s) ? shaftOf({ id: s.id, position: s.position, lift: true }, pieces).rect : stationRect(s.position)),
+    id: s.id,
+    sides: true,
+    home: isRoom(s),
+    lift: isLift(s),
+    door: s.config.doorStyle === 'swing' ? 'swing' : 'sliding',
+  }));
 }
 
-/** Every home reachable wall to wall from `start`, itself included. */
-function joined(start: Point, homes: readonly Point[]): Point[] {
-  const found = [start];
-  for (let i = 0; i < found.length; i++) {
-    for (const h of homes) if (!found.includes(h) && homesTouch(found[i]!, h)) found.push(h);
-  }
-  return found;
-}
-
-/** Where a home dropped at `at` should sit to share a wall with a neighbour. */
-export function snapHome(at: Point, homes: readonly Point[]): Point | undefined {
-  let best: { at: Point; far: number } | undefined;
-  for (const h of homes) {
-    if (joined(h, homes).length >= MAX_JOINED_HOMES) continue;
-    for (const [dx, dy] of [[STATION_W, 0], [-STATION_W, 0]] as const) {
-      const spot = { x: h.x + dx, y: h.y + dy };
-      const far = Math.hypot(spot.x - at.x, spot.y - at.y);
-      const taken = homes.some((o) => Math.abs(o.x - spot.x) < STATION_W - 2 && Math.abs(o.y - spot.y) < STATION_H - 2);
-      if (far <= SNAP_REACH && !taken && (!best || far < best.far)) best = { at: spot, far };
-    }
-  }
-  return best?.at;
-}
-
-const chamberAt = (point: Point, board: Board): Station | undefined => board.stations.find((s) => inside(point, stationRect(s.position), 20));
+const chamberAt = (point: Point, board: Board): Station | undefined => board.stations.find((s) => !isLift(s) && inside(point, stationRect(s.position), 20));
 
 export function commuteLines(board: Board): Line[] {
   const walked = [...board.walkways]
@@ -89,23 +78,48 @@ export function commuteLines(board: Board): Line[] {
       const a = chamberAt(points[0]!, board);
       const b = chamberAt(points.at(-1)!, board);
       if (!a || !b || a.id === b.id) return [];
-      const route = track(points, board.stations.map(chamberWall)).points;
-      return [{ walkway, a: a.id, b: b.id, route }];
+      const { points: route, ends } = track(board.sky ? [points[0]!, points.at(-1)!] : points, wallsOf(board.stations));
+      if (board.sky && Math.abs(route[0]!.y - route.at(-1)!.y) > 2) return [];
+      // From a home the path starts at the building's ground-floor exit.
+      return [{ walkway, a: ends[0] ?? a.id, b: ends[1] ?? b.id, route }];
     });
-  return [...walked, ...innerDoors(board)];
+  return [...walked, ...innerDoors(board), ...liftRides(board)];
 }
 
 /** Homes that share a wall have a door between them: a path nobody draws. */
 function innerDoors(board: Board): Line[] {
-  const homes = board.stations.filter(isHome).sort((x, y) => x.id.localeCompare(y.id));
+  const homes = board.stations.filter(isRoom).sort((x, y) => x.id.localeCompare(y.id));
   return homes.flatMap((a, i) =>
     homes.slice(i + 1).flatMap((b) => {
-      if (!homesTouch(a.position, b.position)) return [];
-      const route = [onFloor(a.position), onFloor(b.position)];
+      if (Math.abs(Math.abs(a.position.x - b.position.x) - STATION_W) >= 2 || Math.abs(a.position.y - b.position.y) >= 2) return [];
+      const route = [a, b].map((h) => ({ x: h.position.x, y: floorY(h.position) }));
       const walkway: Walkway = { id: `door:${a.id}:${b.id}`, position: { x: 0, y: 0 }, points: route, people: 0, style: 'picto', height: DEFAULT_PERSON_HEIGHT, pace: 1 };
       return [{ walkway, a: a.id, b: b.id, route }];
     }),
   );
+}
+
+/** Between any two homes on a shaft: in, up or down, and out. */
+function liftRides(board: Board): Line[] {
+  const pieces = piecesOf(board.stations);
+  return pieces
+    .filter((p) => p.lift)
+    .flatMap((lift) => {
+      const rooms = shaftOf(lift, pieces).rooms.sort((x, y) => x.id.localeCompare(y.id));
+      const ground = Math.max(...rooms.map((r) => floorY(r.position)));
+      return rooms.flatMap((a, i) =>
+        rooms.slice(i + 1).map((b): Line => {
+          const route = [
+            { x: a.position.x, y: floorY(a.position) },
+            { x: lift.position.x, y: floorY(a.position) },
+            { x: lift.position.x, y: floorY(b.position) },
+            { x: b.position.x, y: floorY(b.position) },
+          ];
+          const walkway: Walkway = { id: `lift:${lift.id}:${a.id}:${b.id}`, position: { x: 0, y: 0 }, points: route, people: 0, style: 'picto', height: DEFAULT_PERSON_HEIGHT, pace: 1 };
+          return { walkway, a: a.id, b: b.id, route, lift: { id: lift.id, ground } };
+        }),
+      );
+    });
 }
 
 /** One worker to each home. */
@@ -161,12 +175,42 @@ export function commuteActors(board: Board, workers: Workers, t: number, tickSec
         // Busy hands at work, at ease at home.
         return at ? [{ ...base, x: at.x, y: at.y, rig: chamberId === home.id ? resting('stand', ms) : reaching(ms), facing: 1 }] : [];
       };
+      /** Walks to the shaft, stands in the cab, walks out. The cab comes up
+       * from the ground floor to fetch them and goes back down after. */
+      const riding = (lift: { id: string; ground: number }, forward: Point[], from: Point, to: Point, progress: number): Actor[] => {
+        const points = [from, forward[1]!, forward[2]!, to];
+        const boarded = lineLength(points.slice(0, 2));
+        const landed = boarded + Math.abs(points[2]!.y - points[1]!.y);
+        const total = lineLength(points);
+        const distance = progress * total;
+        const at = along(points, distance);
+        const aboard = distance >= boarded && distance <= landed;
+        const mix = (a: number, b: number, f: number): number => a + (b - a) * Math.min(1, Math.max(0, f));
+        const cab = aboard
+          ? at.y
+          : distance < boarded
+            ? mix(lift.ground, points[1]!.y, distance / boarded)
+            : mix(points[2]!.y, lift.ground, (distance - landed) / Math.max(1, total - landed));
+        return [
+          {
+            ...base,
+            x: at.x,
+            y: at.y,
+            rig: aboard ? resting('stand', ms) : walking(distance / (height * STRIDE_PER_HEIGHT) + own),
+            facing: facingFor((distance < boarded ? points[1]!.x - from.x : to.x - points[2]!.x) || 1),
+            walking: !aboard,
+            cab: { lift: lift.id, y: cab },
+          },
+        ];
+      };
       if (!doing) return standing(home.id);
       if (doing.kind === 'work') return standing(doing.at);
 
       const line = lines.get(doing.link);
       if (!line) return standing(home.id);
       const forward = line.b === doing.to ? line.route : [...line.route].reverse();
+      const progress = Math.min(1, Math.max(0, (t - doing.since) / doing.ticks));
+      if (line.lift) return riding(line.lift, forward, spot(doing.from)!, spot(doing.to)!, progress);
       const start = spot(doing.from);
       const end = spot(doing.to);
       const points = [...(start ? [start] : []), ...forward, ...(end ? [end] : [])];
