@@ -251,6 +251,32 @@ function thinking(rest: Rig, ms: number, keen: number): Rig {
   };
 }
 
+/** At a desk: typing, then stopping to think, over and over. */
+export function working(ms: number): Rig {
+  const into = ((ms % 9000) + 9000) % 9000;
+  // Eases into thought at 5.5 s and out again before the next round.
+  const pondering = ease((into - 5500) / 500) - ease((into - 8500) / 500);
+  const tap = (offset: number): number => 0.11 * wave(ms + offset, 310) * Math.max(0, wave(ms + offset * 3, 1700) + 0.6);
+  const typing: Rig = {
+    ...REST.sit,
+    spine: bend(REST.sit.spine, 0.1),
+    head: bend(REST.sit.head, 0.14),
+    armFront: [REST.sit.armFront[0], bend(REST.sit.armFront[1], tap(0))],
+    armBack: [REST.sit.armBack[0], bend(REST.sit.armBack[1], tap(155))],
+    // The room draws the chair, so it stays when nobody is on it.
+    seat: 0,
+  };
+  if (pondering <= 0) return typing;
+  const nod = wave(ms, 3200);
+  const thought: Rig = {
+    ...typing,
+    spine: bend(REST.sit.spine, -0.04),
+    head: bend(REST.sit.head, -0.05 + 0.12 * nod),
+    armFront: [{ a: 0.85, l: REST.sit.armFront[0].l }, { a: 3.3 + 0.05 * nod, l: REST.sit.armFront[1].l }],
+  };
+  return blend(typing, thought, pondering);
+}
+
 /** A pose held still, but alive. */
 export function resting(pose: PersonPose, ms: number, keen = 1): Rig {
   if (pose === 'sit') return seated(REST.sit, ms);

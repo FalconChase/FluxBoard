@@ -15,6 +15,7 @@ import { MOOD_VERBS, isMoodVerb } from '../core/nodes/mood';
 import { NodeCharacterFields, ReactiveFields, type ImportPicture } from './CharacterFields';
 import { BackdropFields } from './BackdropFields';
 import { SFX_OPTIONS, isSfxId, nodeSfx } from '../skin/sfx';
+import { CrowdFields } from './CrowdFields';
 import { playSfxAloud } from './sfxPlayer';
 import { BACKDROP_LIMITS } from '../skin/backdrop';
 import { findMap } from '../skin/maps';
@@ -4361,6 +4362,19 @@ function AnnotationProperties({
   const isCalendar = annotation.kind === 'calendar';
   const customEntry = isCustom && annotation.customIconId ? findPicture(customIconLibrary, annotation.customIconId) : undefined;
   const isCharacter = !!customEntry && isMultiState(customIconLibrary, customEntry.id);
+
+  if (annotation.walkway || annotation.office) {
+    return (
+      <div>
+        <CrowdFields annotationId={annotationId} annotationLayer={annotationLayer} />
+        <TimingSection annotationId={annotationId} annotationLayer={annotationLayer} cameraScenes={cameraScenes} overlayClock={overlayClock} />
+        <div style={sectionTitleStyle}>Danger zone</div>
+        <button type="button" onClick={onDelete} style={{ ...smallButtonStyle, width: '100%', color: theme.danger, borderColor: theme.dangerSoft }}>
+          Delete {annotation.walkway ? 'walkway' : 'office'}
+        </button>
+      </div>
+    );
+  }
 
   if (annotation.callout || annotation.media) {
     const noun = annotation.callout ? 'callout' : 'overlay';

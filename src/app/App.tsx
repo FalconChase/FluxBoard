@@ -15,6 +15,7 @@ import { aspectLabel, cloneFromTemplate, saveTemplate, templateData, type Templa
 import { CursorStore, ViewStore } from './cursorStore';
 import { createExportAudio, recordingEnd, type ExportAudio, type RecordingEnd } from './exportAudio';
 import { SFX_SILENT, SfxLimiter, SfxTrack, nodeSfx, sfxDurationSec, sfxSamples } from '../skin/sfx';
+import { newOffice, newWalkway } from '../skin/crowd';
 import { NODE_SOUND_UNDER_VOICE, VoiceActivity } from './voiceDuck';
 import { playSfxAloud } from './sfxPlayer';
 import {
@@ -3335,6 +3336,8 @@ export function App() {
       | { kind: 'text' }
       | { kind: 'calendar' }
       | { kind: 'callout' }
+      | { kind: 'walkway' }
+      | { kind: 'office' }
       | { kind: 'custom'; customIconId: string },
     position: Point,
   ): void {
@@ -3367,6 +3370,10 @@ export function App() {
       });
     } else if (payload.kind === 'calendar') {
       annotationLayer.add({ id, position, kind: 'calendar' });
+    } else if (payload.kind === 'walkway') {
+      annotationLayer.add({ id, position, kind: 'walkway', walkway: newWalkway() });
+    } else if (payload.kind === 'office') {
+      annotationLayer.add({ id, position, kind: 'office', office: newOffice() });
     } else if (payload.kind === 'text') {
       // New text is a caption on the Timeline, starting at the playhead.
       annotationLayer.add({ id, position, kind: 'text', ...newTextTiming(overlayClock.getElapsedSec()) });

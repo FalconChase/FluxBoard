@@ -777,6 +777,12 @@ export function Ribbon({
                 </div>
               </div>
             </RibbonGroup>
+            <RibbonGroup title="People world" info="Scenery, not data. Drag an office and a walkway onto the board, then drag the walkway's end into the office. People walk in, work at a desk and leave. They move while the simulation runs.">
+              <div style={{ display: 'flex', gap: 4, alignItems: 'flex-start' }}>
+                <SceneryButton kind="walkway" label="Walkway" title="Drag onto the board: a line that people walk along" />
+                <SceneryButton kind="office" label="Office" title="Drag onto the board: a room of desks for people on a walkway" />
+              </div>
+            </RibbonGroup>
             <RibbonGroup title="Characters / Figures" info="Drag onto a node to attach it, or onto empty canvas to place it. Its mood follows the money it watches; set it by hand in Properties or with a Sensor → Command wire.">
               <div style={{ display: 'flex', gap: 4, alignItems: 'flex-start' }}>
                 {FEATURED_CHARACTERS.map((icon) => (
@@ -1808,6 +1814,36 @@ function CalloutSwatchButton() {
         <path d="M11 4.5C19 2 26 7.5 25 15s-8 11.5-15 9.5S1.500 15 4 10 10 4 16 4.500" fill="none" stroke="#f59e0b" strokeWidth={2.4} strokeLinecap="round" />
       </svg>
       Circle
+    </div>
+  );
+}
+
+/** The two pieces of the people world, dragged onto the board. */
+function SceneryButton({ kind, label, title }: { kind: 'walkway' | 'office'; label: string; title: string }) {
+  return (
+    <div
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData(`application/x-fluxboard-annotation-${kind}`, '1');
+        e.dataTransfer.effectAllowed = 'copy';
+      }}
+      title={title}
+      style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, padding: '4px 6px', cursor: 'grab', fontFamily: 'system-ui, sans-serif', fontSize: 10, fontWeight: 600, color: theme.text1 }}
+    >
+      <svg width={28} height={28} viewBox="0 0 28 28" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        {kind === 'walkway' ? (
+          <>
+            <path d="M3 22C10 22 10 8 17 8h7" strokeDasharray="1 5" />
+            <path d="M21 4.5 25 8l-4 3.5" />
+          </>
+        ) : (
+          <>
+            <rect x={3} y={4} width={22} height={20} rx={3} />
+            <path d="M8 18h12M10 18v4M18 18v4M17 10l-2 5" />
+          </>
+        )}
+      </svg>
+      {label}
     </div>
   );
 }

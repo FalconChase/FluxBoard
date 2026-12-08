@@ -220,6 +220,33 @@ function paintRig(ctx: CanvasRenderingContext2D, rig: Rig, style: PersonStyle, c
 }
 
 /**
+ * A figure standing on the origin, `height` screen pixels tall. `color` as for
+ * drawPerson.
+ */
+export function drawFigure(ctx: CanvasRenderingContext2D, rig: Rig, style: PersonStyle, color: string, height: number): void {
+  const scale = height / 240;
+  ctx.save();
+  ctx.scale(scale, scale);
+  ctx.translate(-100, -246);
+  paintRig(ctx, rig, style, color, Math.max(OUTLINE, 1 / scale));
+  ctx.restore();
+}
+
+/** The chair a seated figure sits on, in the same frame as drawFigure. */
+export function drawChair(ctx: CanvasRenderingContext2D, style: PersonStyle, color: string, height: number): void {
+  const scale = height / 240;
+  ctx.save();
+  ctx.scale(scale, scale);
+  ctx.translate(-100, -246);
+  ctx.lineCap = 'round';
+  for (const bar of SEAT) {
+    if (style === 'line') line(ctx, bar, SEAT_BAR + OUTLINE * 2, color);
+    line(ctx, bar, SEAT_BAR, style === 'line' ? LINE_FILL : color);
+  }
+  ctx.restore();
+}
+
+/**
  * A person on a path, centred on the origin and facing right. `r` is the
  * packet's size in screen pixels; the figure stands about four of them tall.
  * `color` fills a pictogram and outlines a line figure. Without a `gait` it

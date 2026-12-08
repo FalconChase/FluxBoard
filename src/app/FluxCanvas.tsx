@@ -63,6 +63,8 @@ import {
 } from '../skin/pathSkin';
 import { drawGlow } from '../skin/glowStream';
 import { isMiniShape } from '../skin/miniItems';
+import { along, lineLength, officeLayout, walkwayPoints, type Office, type Walkway } from '../skin/crowd';
+import { drawCrowd } from '../skin/crowdDraw';
 import { STRIDE_PER_SIZE, isPersonShape, personInk } from '../skin/people';
 import type { Gait } from '../skin/peopleRig';
 import { octagonVertices, isPointInOctagon, octagonPortAnchor, octagonPortDirection } from '../skin/octagon';
@@ -266,6 +268,8 @@ interface FluxCanvasProps {
       | { kind: 'text' }
       | { kind: 'calendar' }
       | { kind: 'callout' }
+      | { kind: 'walkway' }
+      | { kind: 'office' }
       | { kind: 'custom'; customIconId: string },
     worldPoint: Point,
   ) => void;
@@ -1263,6 +1267,20 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       return annotationDisplay(a, sceneSpansRef.current, sec, live);
     }
 
+    const asWalkway = (a: Annotation): Walkway => ({ ...a.walkway!, id: a.id, position: a.position });
+    const asOffice = (a: Annotation): Office => ({ ...a.office!, id: a.id, position: a.position });
+    const WALKWAY_HANDLE_PX = 10;
+
+    /** The selected walkway's handles on screen: its points, and the middle
+     * of each leg, which drags out into a new bend. */
+    function walkwayHandles(a: Annotation): { at: Point; index: number; insert: boolean }[] {
+      const points = walkwayPoints(asWalkway(a)).map((p) => camera.worldToScreen(p, currentViewport()));
+      return [
+        ...points.map((at, index) => ({ at, index, insert: false })),
+        ...points.slice(1).map((p, i) => ({ at: { x: (p.x + points[i]!.x) / 2, y: (p.y + points[i]!.y) / 2 }, index: i + 1, insert: true })),
+      ];
+    }
+
     /** A caption bound to a node shows that node's live number. */
     function boundReadout(a: Annotation): { text: string; value: number } | undefined {
       const node = a.bindNodeId ? graph.getNode(a.bindNodeId) : undefined;
@@ -1409,6 +1427,21 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           const dx = (a.position.x - worldPoint.x) * camera.zoom;
           const dy = (a.position.y - worldPoint.y) * camera.zoom;
           if (Math.abs(dx) <= halfW && Math.abs(dy) <= halfH) return a.id;
+          continue;
+        }
+        if (a.walkway) {
+          const points = walkwayPoints(asWalkway(a));
+          const length = lineLength(points);
+          const reach = WALKWAY_HANDLE_PX / camera.zoom;
+          for (let d = 0; d <= length; d += reach / 2) {
+            const p = along(points, d);
+            if (Math.hypot(p.x - worldPoint.x, p.y - worldPoint.y) <= reach) return a.id;
+          }
+          continue;
+        }
+        if (a.office) {
+          const room = officeLayout(asOffice(a));
+          if (worldPoint.x >= room.x && worldPoint.x <= room.x + room.w && worldPoint.y >= room.y && worldPoint.y <= room.y + room.h) return a.id;
           continue;
         }
         if (a.kind === 'callout' && a.callout) {
@@ -2469,7 +2502,39 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // laid out inside the export frame and untouched by the camera.
       const exportRect = exportFrame(viewport.width, viewport.height, frameRatioRef.current);
       const all = annotationLayer.getAll();
-      const onBoard = inDrawOrder(all.filter((a) => !a.backdrop && a.anchorMode !== 'screen'));
+      // Scenery people go under the other annotations, as one layer.
+      const scenery = all.filter((a) => a.walkway || a.office);
+      if (scenery.length > 0) {
+        const shown = new Map(scenery.flatMap((a) => {
+          const display = displayOf(a);
+          return display ? [[a.id, display.dimmed ? ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA : 1] as const] : [];
+        }));
+        const visible = scenery.filter((a) => shown.has(a.id));
+        const picked = sel?.type === 'annotation' ? sel.id : undefined;
+        drawCrowd(ctx!, visible.filter((a) => a.walkway).map(asWalkway), visible.filter((a) => a.office).map(asOffice), driver.getClockMs() / 1000, {
+          toScreen: (p) => camera.worldToScreen(p, viewport),
+          zoom: camera.zoom,
+          tone: boardTone(CANVAS_THEMES[canvasBackgroundRef.current].background),
+          clean,
+          selectedId: clean ? undefined : picked,
+          alphaOf: (id) => shown.get(id) ?? 1,
+        });
+        const line = visible.find((a) => a.id === picked && a.walkway);
+        if (line && !clean) {
+          ctx!.save();
+          for (const handle of walkwayHandles(line)) {
+            ctx!.beginPath();
+            ctx!.arc(handle.at.x, handle.at.y, handle.insert ? 4 : 6.5, 0, Math.PI * 2);
+            ctx!.fillStyle = handle.insert ? '#93c5fd' : '#ffffff';
+            ctx!.strokeStyle = '#2563eb';
+            ctx!.lineWidth = 2;
+            ctx!.fill();
+            ctx!.stroke();
+          }
+          ctx!.restore();
+        }
+      }
+      const onBoard = inDrawOrder(all.filter((a) => !a.backdrop && !a.walkway && !a.office && a.anchorMode !== 'screen'));
       const ordered = [...onBoard, ...inDrawOrder(all.filter((a) => !a.backdrop && a.anchorMode === 'screen'))];
       // Pictures start loading as soon as they are on the board, not when
       // their moment arrives.
@@ -2947,8 +3012,10 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       | 'marquee'
       | 'reshape'
       | 'measure-draw'
-      | 'card-resize';
+      | 'card-resize'
+      | 'walkway-point';
     let pointerMode: PointerMode = 'idle';
+    let walkwayDrag: { id: string; index: number; insert: boolean } | undefined;
     let resizeCardId: NodeId | undefined;
     let dragOriginScreen: { x: number; y: number } | null = null;
     let dragLastScreen: { x: number; y: number } | null = null;
@@ -3111,6 +3178,18 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       }
 
       const worldPoint = toWorld(e.clientX, e.clientY);
+
+      // The selected walkway's handles sit on top of whatever is there.
+      const chosen = selectionRef.current?.type === 'annotation' ? annotationLayer.get(selectionRef.current.id) : undefined;
+      if (chosen?.walkway && displayOf(chosen)) {
+        const local = toCanvasLocal(e.clientX, e.clientY);
+        const handle = walkwayHandles(chosen).find((h) => Math.hypot(h.at.x - local.x, h.at.y - local.y) <= WALKWAY_HANDLE_PX);
+        if (handle) {
+          pointerMode = 'walkway-point';
+          walkwayDrag = { id: chosen.id, index: handle.index, insert: handle.insert };
+          return;
+        }
+      }
 
       // FBP016 (2026-09-06): Move/Rotate override every hit test --
       // a drag starting anywhere reshapes the CURRENT SELECTION (if
@@ -3469,6 +3548,19 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         pointerMode = 'annotation-move';
       }
 
+      if (pointerMode === 'walkway-point' && walkwayDrag) {
+        const a = annotationLayer.get(walkwayDrag.id);
+        // A click that never moves leaves the line as it was.
+        if (a?.walkway && totalMove > 3) {
+          const to = toWorld(e.clientX, e.clientY);
+          const point = { x: to.x - a.position.x, y: to.y - a.position.y };
+          const points = [...a.walkway.points];
+          points.splice(walkwayDrag.index, walkwayDrag.insert ? 0 : 1, point);
+          walkwayDrag.insert = false;
+          annotationLayer.update(a.id, { walkway: { ...a.walkway, points } });
+        }
+      }
+
       if (
         pointerMode === 'annotation-move' &&
         pendingAnnotationHitId &&
@@ -3795,6 +3887,10 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // A fresh selection object, so the panel re-reads size and width.
         onSelectRef.current({ type: 'annotation', id: captionResize.id });
         captionResize = undefined;
+      } else if (pointerMode === 'walkway-point' && walkwayDrag) {
+        // A fresh selection object, so the panel re-reads where it leads.
+        onSelectRef.current({ type: 'annotation', id: walkwayDrag.id });
+        walkwayDrag = undefined;
       } else if (pointerMode === 'annotation-move' && pendingAnnotationHitId) {
         // Every pointermove during the drag already applied the
         // annotation's new position -- select it on release, same as
@@ -4115,6 +4211,11 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       const worldPoint = toWorld(e.clientX, e.clientY);
       if (e.dataTransfer?.getData('application/x-fluxboard-annotation-calendar')) {
         onDropAnnotationRef.current({ kind: 'calendar' }, worldPoint);
+        return;
+      }
+      for (const kind of ['walkway', 'office'] as const) {
+        if (!e.dataTransfer?.getData(`application/x-fluxboard-annotation-${kind}`)) continue;
+        onDropAnnotationRef.current({ kind }, worldPoint);
         return;
       }
       if (e.dataTransfer?.getData('application/x-fluxboard-annotation-callout')) {

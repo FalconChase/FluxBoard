@@ -4,6 +4,7 @@ import type { ReactiveSettings } from '../skin/reactiveCharacter';
 import type { BackdropSettings } from '../skin/backdrop';
 import type { NodeId } from '../core/types';
 import type { NumberStyleConfig } from '../skin/numberAnimator';
+import type { OfficeSettings, WalkwaySettings } from '../skin/crowd';
 
 /** Falcon, 2026-09-09: the INSERT tab's long-deferred "icon/label
  * overlays for explaining a flow" concept, scoped down to its first,
@@ -46,7 +47,11 @@ export interface Annotation {
    * customIconLibrary.ts) instead of a built-in glyph — looked up by
    * `customIconId` at render time so deleting/renaming a library
    * entry never requires touching every annotation that uses it. */
-  kind?: 'icon' | 'text' | 'custom' | 'calendar' | 'callout' | 'media';
+  kind?: 'icon' | 'text' | 'custom' | 'calendar' | 'callout' | 'media' | 'walkway' | 'office';
+  /** 'walkway' only: a line that scenery people walk; `position` anchors it. */
+  walkway?: WalkwaySettings;
+  /** 'office' only: a room of desks for them; `position` its centre. */
+  office?: OfficeSettings;
   /** Board annotations only: stays bright when a camera scene's spotlight
    * dims the board around it. Callout rings always do. */
   aboveSpotlight?: boolean;
