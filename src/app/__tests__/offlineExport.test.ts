@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { audioSlice, frameCount, frameTimeSec, slicesDueBy } from '../offlineExport';
+import { audioSlice, finishedSlicesBy, frameCount, frameTimeSec, slicesDueBy } from '../offlineExport';
 import { isVirtualTime, nowMs, setVirtualNow } from '../timeSource';
 import { OverlayClock } from '../overlayClock';
 
@@ -19,6 +19,9 @@ describe('offline export frame plan', () => {
     expect(slicesDueBy(0)).toBe(1);
     expect(slicesDueBy(0.99)).toBe(1);
     expect(slicesDueBy(1)).toBe(2);
+    // With node sounds a slice waits until the picture has passed it.
+    expect(finishedSlicesBy(0.99)).toBe(0);
+    expect(finishedSlicesBy(1)).toBe(1);
   });
 });
 

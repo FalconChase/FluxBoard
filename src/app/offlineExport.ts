@@ -7,6 +7,7 @@
  */
 import { AudioBufferSource, BufferTarget, CanvasSource, getFirstEncodableAudioCodec, getFirstEncodableVideoCodec, Mp4OutputFormat, Output, StreamTarget } from 'mediabunny';
 import { renderAudioMix, type ExportAudioSource } from './exportAudio';
+import type { SfxTrack } from '../skin/sfx';
 import { AUDIO_BITS_PER_SECOND, centeredCrop, EXPORT_QUALITIES, VIDEO_FORMATS, type ExportSettings, type VideoFormat } from './videoExport';
 
 const AUDIO_RATE = 48_000;
@@ -25,6 +26,10 @@ export function audioSlice(n: number, length: number, rate = AUDIO_RATE, sliceSe
 
 /** Whole slices of sound that should already be in the file once the video has reached `videoSec`. */
 export const slicesDueBy = (videoSec: number, sliceSec = AUDIO_SLICE_SEC): number => Math.floor(videoSec / sliceSec + 1e-9) + 1;
+
+/** With node sounds, a slice goes into the file only once the picture has
+ * passed all of it, so no effect can still be on its way into it. */
+export const finishedSlicesBy = (videoSec: number, sliceSec = AUDIO_SLICE_SEC): number => slicesDueBy(videoSec, sliceSec) - 1;
 
 /** Time spent per stage, in ms, summed over the whole export. */
 export interface ExportTimings {
@@ -166,6 +171,8 @@ export interface OfflineExportOptions {
   durationSec: number;
   /** Sound to mix in; empty for a silent video. */
   audio: readonly ExportAudioSource[];
+  /** Node sound effects, added to the mix while the frames are drawn. */
+  sfx?: SfxTrack;
   save: SaveTarget;
   /** Moves the board to `timeSec` and draws it into `canvas`. */
   renderFrame: (index: number, timeSec: number) => Promise<void> | void;
@@ -220,11 +227,13 @@ export async function runOfflineExport(o: OfflineExportOptions): Promise<Offline
   let audioKind: OfflineExportResult['audio'] = 'none';
   let mix: AudioBuffer | undefined;
   let audioSource: AudioBufferSource | undefined;
-  if (o.audio.length > 0) {
+  if (o.audio.length > 0 || o.sfx) {
     const codec = await getFirstEncodableAudioCodec(['aac', 'opus'], { numberOfChannels: 2, sampleRate: AUDIO_RATE, bitrate: AUDIO_BITS_PER_SECOND });
     if (codec) {
       const mixStart = performance.now();
       mix = await renderAudioMix(o.audio, total / fps, AUDIO_RATE);
+      const mixed = mix;
+      o.sfx?.attach(Array.from({ length: mixed.numberOfChannels }, (_, c) => mixed.getChannelData(c)), AUDIO_RATE);
       timings.audioMs += performance.now() - mixStart;
       audioSource = new AudioBufferSource({ codec, bitrate: AUDIO_BITS_PER_SECOND });
       output.addAudioTrack(audioSource);
@@ -266,6 +275,7 @@ export async function runOfflineExport(o: OfflineExportOptions): Promise<Offline
       const t = frameTimeSec(i, fps);
       stage = 'drawing';
       let mark = now();
+      o.sfx?.setTime(t);
       await o.renderFrame(i, t);
       if (copy) {
         const { sx, sy, sw, sh } = centeredCrop(o.canvas.width, o.canvas.height, outW / outH);
@@ -277,7 +287,7 @@ export async function runOfflineExport(o: OfflineExportOptions): Promise<Offline
       await video.add(t, 1 / fps);
       done = i + 1;
       // Keep the sound level with the picture, so the file stays interleaved.
-      while (audioSource && sliceNext < slicesDueBy(t)) {
+      while (audioSource && sliceNext < (o.sfx ? finishedSlicesBy(t) : slicesDueBy(t))) {
         const part = slice(sliceNext++);
         if (!part) break;
         await audioSource.add(part);

@@ -70,6 +70,7 @@ import { normalizeMultiParts, collapseSelection, type Selection } from './select
 import { SketchLayer, getSketchReshapePoints, applySketchReshapePoints, type SketchAttachment, type SketchSegment } from './sketchLayer';
 import { AnnotationLayer, type Annotation, type AnnotationIconKind } from './annotationLayer';
 import { drawProfile } from './offlineExport';
+import { cameraLevel } from '../skin/sfx';
 import { OverlayClock } from './overlayClock';
 import { SceneDirector, easeInOutCubic, unionBox, type DirectorWorld, type Spotlight } from './sceneDirector';
 import { drawSpotlight } from '../skin/spotlight';
@@ -350,6 +351,13 @@ interface FluxCanvasProps {
   frameRatio?: number;
   /** Called at the start of every rendered frame, before drawing. */
   onFrame?: () => void;
+  /** Playback has reached a node's sound: a source sending an item, any
+   * other node taking one in. `cameraNearness` is how well the camera sees
+   * it, 0..1. */
+  onNodeSound?: (nodeId: string, cameraNearness: number) => void;
+  /** The camera each frame, for the status bar. `zoom` is as in a 1080p
+   * video; `nearness` is for a selected node that has a sound. */
+  onViewChange?: (view: { x: number; y: number; zoom: number; nodeId?: string; nearness?: number }) => void;
   /** Presentation preview: editing aids hidden, dragging only pans. */
   preview?: boolean;
   /** 2026-10-28: global switch for the red stuck-token warning on nodes
@@ -645,6 +653,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     frameRatio,
     showNodeWarnings = true,
     onFrame,
+    onNodeSound,
+    onViewChange,
     preview = false,
   },
   ref,
@@ -740,6 +750,10 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
   cameraScenesPropRef.current = cameraScenes;
   const onFrameRef = useRef(onFrame);
   onFrameRef.current = onFrame;
+  const onNodeSoundRef = useRef(onNodeSound);
+  onNodeSoundRef.current = onNodeSound;
+  const onViewChangeRef = useRef(onViewChange);
+  onViewChangeRef.current = onViewChange;
   const previewRef = useRef(preview);
   previewRef.current = preview;
   const sceneSpansRef = useRef(sceneSpans);
@@ -901,6 +915,31 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     engineRef.current = engine;
     const driver = new InterpolatedSimDriver(engine, tickIntervalMs);
     driverRef.current = driver;
+    /** How well the camera sees a node, for its sound. */
+    const nearnessOf = (nodeId: string): number | undefined => {
+      const position = floorLayout.getNodePosition(nodeId);
+      if (!position) return undefined;
+      const view = currentViewport();
+      const screen = camera.worldToScreen(position, view);
+      const frameRect = exportFrame(view.width, view.height, frameRatioRef.current);
+      return cameraLevel(screen.x, screen.y, NODE_RADIUS * 2 * camera.zoom, frameRect);
+    };
+    const sound = (nodeId: string, sending: boolean): void => {
+      if ((graph.getNode(nodeId)?.kind === 'source') !== sending) return;
+      const nearness = nearnessOf(nodeId);
+      if (nearness !== undefined) onNodeSoundRef.current?.(nodeId, nearness);
+    };
+    driver.onReceive = (nodeId) => sound(nodeId, false);
+    driver.onSend = (nodeId) => sound(nodeId, true);
+    const reportView = (): void => {
+      const view = currentViewport();
+      const frameRect = exportFrame(view.width, view.height, frameRatioRef.current);
+      const short = Math.min(frameRect.w, frameRect.h);
+      if (short <= 0) return;
+      const selected = selectionRef.current;
+      const nodeId = selected?.type === 'node' ? selected.id : undefined;
+      onViewChangeRef.current?.({ x: camera.x, y: camera.y, zoom: (camera.zoom * 1080) / short, nodeId, nearness: nodeId ? nearnessOf(nodeId) : undefined });
+    };
 
     // No-overlap spacing (Falcon, 2026-09-09): the one place SimEngine's
     // per-tick `itemSizeOf` resolver gets wired to real data — a plain
@@ -1680,6 +1719,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       zoomEaseRef.current.step(camera, currentViewport(), sinceLastMs);
       lastZoomFrameMs = nowMs;
       driver.update(nowMs, itemSizeOf);
+      reportView();
 
       if (lastFrameMs !== null) {
         const frameDeltaMs = Math.min(MAX_FRAME_DELTA_MS, Math.max(0, nowMs - lastFrameMs));

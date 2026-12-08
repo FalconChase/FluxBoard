@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { CursorStore } from './cursorStore';
+import type { CursorStore, ViewStore } from './cursorStore';
 import { theme } from './theme';
 
 interface StatusBarProps {
@@ -14,6 +14,8 @@ interface StatusBarProps {
   /** Live world-space cursor position. A store rather than a value, so
    * hovering the canvas re-renders only the readout. */
   cursorStore: CursorStore;
+  /** The camera's zoom and position, likewise. */
+  viewStore: ViewStore;
   snapToGrid: boolean;
   gridSpacing: number;
   /** Falcon, 2026-09-05: a rejected connection/placement attempt
@@ -31,12 +33,14 @@ interface StatusBarProps {
  * visibility now that the toggle itself moved into the ribbon's VIEW
  * tab.
  */
-export function StatusBar({ isRunning, onPlayPauseClick, onResetClick, onToggleObjects, objectsShown, instructionText, cursorStore, snapToGrid, gridSpacing, isWarning }: StatusBarProps) {
+export function StatusBar({ isRunning, onPlayPauseClick, onResetClick, onToggleObjects, objectsShown, instructionText, cursorStore, viewStore, snapToGrid, gridSpacing, isWarning }: StatusBarProps) {
   return (
     <footer
       style={{
         display: 'flex',
         alignItems: 'center',
+        // In a narrow window the readouts move to a second line.
+        flexWrap: 'wrap',
         gap: 14,
         padding: '0.45rem 1rem',
         borderTop: `1px solid ${theme.border}`,
@@ -108,7 +112,7 @@ export function StatusBar({ isRunning, onPlayPauseClick, onResetClick, onToggleO
         style={{
           color: isWarning ? theme.danger : theme.text2,
           fontWeight: isWarning ? 600 : 400,
-          flex: 1,
+          flex: '1 1 240px',
           minWidth: 0,
           whiteSpace: 'normal',
           overflowWrap: 'anywhere',
@@ -117,6 +121,7 @@ export function StatusBar({ isRunning, onPlayPauseClick, onResetClick, onToggleO
         {instructionText}
       </span>
 
+      <CursorReadout store={viewStore} />
       <CursorReadout store={cursorStore} />
 
       <span style={{ flexShrink: 0, color: theme.text3 }}>
@@ -126,7 +131,7 @@ export function StatusBar({ isRunning, onPlayPauseClick, onResetClick, onToggleO
   );
 }
 
-function CursorReadout({ store }: { store: CursorStore }) {
+function CursorReadout({ store }: { store: CursorStore | ViewStore }) {
   const text = useSyncExternalStore(store.subscribe, store.getText);
   return <span style={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums', color: theme.text3 }}>{text}</span>;
 }

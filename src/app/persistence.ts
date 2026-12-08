@@ -3,6 +3,7 @@ import { FloorLayout } from '../floor/floorLayout';
 import type { SimSnapshot } from '../core/SimEngine';
 import { SkinConfig, type NodeIconSkin } from '../skin/SkinConfig';
 import type { NodeCharacter } from '../skin/reactiveCharacter';
+import { isSfxId, nodeSfx, type SfxId } from '../skin/sfx';
 import type { EdgeSkin } from '../skin/pathSkin';
 import { ObjectRegistry, type ObjectTypeDef } from '../skin/ObjectRegistry';
 import { GroupRegistry, type GroupDef } from '../skin/GroupRegistry';
@@ -77,6 +78,15 @@ export interface CanvasSettings {
   secondsPerDay?: number;
   /** Show the background grid (View tab); undefined = shown. */
   showGrid?: boolean;
+  /** Node sound effects (Manage/View tab); undefined = on. */
+  nodeSounds?: boolean;
+  /** Loudness of all node sounds, 0..1; undefined = 1. */
+  nodeSoundVolume?: number;
+  /** Louder the closer the camera is to the node; undefined = on. */
+  nodeSoundFollowCamera?: boolean;
+  /** Share of their volume node sounds keep while the voiceover speaks,
+   * 0..1; undefined = NODE_SOUND_UNDER_VOICE. */
+  nodeSoundUnderVoice?: number;
 }
 
 interface EdgeGeometry {
@@ -108,6 +118,9 @@ interface NodeSkinEntry {
   icon?: NodeIconSkin;
   /** Reactive character (Properties panel); optional likewise. */
   character?: NodeCharacter;
+  /** The node's sound and volume, when set by hand; optional likewise. */
+  sound?: SfxId;
+  soundVolume?: number;
 }
 
 export interface SavedFile {
@@ -166,6 +179,12 @@ export interface SavedFile {
   guideAudio?: GuideAudioSaved;
 }
 
+/** Sound and volume are written together, so loading needs no guessing. */
+function nodeSfxEntry(skinConfig: SkinConfig, node: NodeDef): { sound: SfxId; soundVolume: number } {
+  const { sound, volume } = nodeSfx(skinConfig, node);
+  return { sound, soundVolume: volume };
+}
+
 /** Reads everything out of the four live stores (they're the single
  * source of truth, design doc §4.6 — this never keeps its own copy)
  * into one plain-JSON-serializable snapshot. */
@@ -189,11 +208,13 @@ export function serializeState(
     if (pos) nodePositions[node.id] = pos;
     const nodeIcon = skinConfig.getNodeIcon(node.id);
     const character = skinConfig.getNodeCharacter(node.id);
+    const sound = skinConfig.getNodeSound(node.id);
     nodeSkin[node.id] = {
       zIndex: skinConfig.getNodeZIndex(node.id),
       locked: skinConfig.getNodeLocked(node.id),
       ...(nodeIcon ? { icon: { ...nodeIcon } } : {}),
       ...(character ? { character: { ...character } } : {}),
+      ...(sound || skinConfig.getNodeSoundVolume(node.id) !== undefined ? nodeSfxEntry(skinConfig, node) : {}),
     };
   }
 
@@ -444,6 +465,10 @@ export function populateState(
       skinConfig.setNodeLocked(node.id, skin.locked);
       if (skin.icon) skinConfig.setNodeIcon(node.id, skin.icon);
       if (skin.character) skinConfig.setNodeCharacter(node.id, skin.character);
+      if (isSfxId(skin.sound)) skinConfig.setNodeSound(node.id, skin.sound);
+      if (typeof skin.soundVolume === 'number') skinConfig.setNodeSoundVolume(node.id, skin.soundVolume);
+      // Saved by the first version, where picking a sound meant full volume.
+      else if (isSfxId(skin.sound) && skin.soundVolume === undefined) skinConfig.setNodeSoundVolume(node.id, 1);
     }
   }
 

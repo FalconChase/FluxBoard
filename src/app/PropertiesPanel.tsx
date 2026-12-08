@@ -14,6 +14,8 @@ import { hasSignalInput, watchedNodeIds, defaultVerbForTargetKind, resolveOperan
 import { MOOD_VERBS, isMoodVerb } from '../core/nodes/mood';
 import { NodeCharacterFields, ReactiveFields, type ImportPicture } from './CharacterFields';
 import { BackdropFields } from './BackdropFields';
+import { SFX_OPTIONS, isSfxId, nodeSfx } from '../skin/sfx';
+import { playSfxAloud } from './sfxPlayer';
 import { BACKDROP_LIMITS } from '../skin/backdrop';
 import { findMap } from '../skin/maps';
 import { findPicture, isMultiState, moodPicture } from '../skin/reactiveCharacter';
@@ -555,6 +557,54 @@ const smallButtonStyle: CSSProperties = {
   cursor: 'pointer',
 };
 
+function NodeSoundField({ node, skinConfig }: { node: NodeDef; skinConfig: SkinConfig }) {
+  const [, setRevision] = useState(0);
+  const { sound, volume } = nodeSfx(skinConfig, node);
+  // A node that is turned off is still previewed at full, to choose by ear.
+  const preview = volume > 0 ? volume : 1;
+
+  function choose(value: string): void {
+    if (!isSfxId(value)) return;
+    skinConfig.setNodeSound(node.id, value);
+    playSfxAloud(value, preview);
+    setRevision((n) => n + 1);
+  }
+
+  return (
+    <div style={rowStyle}>
+      <label style={labelStyle}>{node.kind === 'source' ? 'When it sends an item' : 'When an item arrives'}</label>
+      <div style={{ display: 'flex', gap: 6 }}>
+        <select value={sound} style={{ ...inputStyle, flex: 1, minWidth: 0 }} onChange={(e) => choose(e.target.value)}>
+          {SFX_OPTIONS.map((o) => (
+            <option key={o.id} value={o.id}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+        <button type="button" style={{ ...inputStyle, width: 'auto', cursor: 'pointer' }} onClick={() => playSfxAloud(sound, preview)}>
+          Play
+        </button>
+      </div>
+      <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, marginTop: 6 }}>
+        Volume
+        <input
+          type="range"
+          min={0}
+          max={100}
+          step={5}
+          value={Math.round(volume * 100)}
+          style={{ flex: 1, minWidth: 0 }}
+          onChange={(e) => {
+            skinConfig.setNodeSoundVolume(node.id, Number(e.target.value) / 100);
+            setRevision((n) => n + 1);
+          }}
+        />
+        {volume > 0 ? `${Math.round(volume * 100)}%` : 'Off'}
+      </label>
+    </div>
+  );
+}
+
 function NodeProperties({
   nodeId,
   graph,
@@ -661,6 +711,9 @@ function NodeProperties({
       {node.kind === 'progress' && <ProgressFields node={node} graph={graph} skinConfig={skinConfig} getNodeState={getNodeState} onChange={patch} />}
 
       <SingleOutputSidePicker nodeId={nodeId} kind={node.kind} graph={graph} floorLayout={floorLayout} />
+
+      <div style={sectionTitleStyle}>Sound</div>
+      <NodeSoundField key={`sound-${nodeId}`} node={node} skinConfig={skinConfig} />
 
       <div style={sectionTitleStyle}>Reactive character</div>
       <NodeCharacterFields nodeId={nodeId} graph={graph} skinConfig={skinConfig} library={customIconLibrary} onImport={onImportCustomIcon} />

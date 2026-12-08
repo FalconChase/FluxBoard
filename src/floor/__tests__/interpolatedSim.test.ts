@@ -202,3 +202,42 @@ describe('InterpolatedSimDriver', () => {
     }
   });
 });
+
+describe('InterpolatedSimDriver node receipts', () => {
+  it('reports each item a node takes in, and leaves no event log behind', () => {
+    const engine = new SimEngine(buildGraph());
+    const driver = new InterpolatedSimDriver(engine, 100);
+    const received: string[] = [];
+    driver.onReceive = (nodeId) => received.push(nodeId);
+
+    for (let ms = 0; ms <= 1000; ms += 50) driver.update(ms);
+
+    expect(received.length).toBeGreaterThan(0);
+    expect(new Set(received)).toEqual(new Set(['snk']));
+    expect(engine.drainEvents()).toEqual([]);
+  });
+
+  it('stays quiet after a resync', () => {
+    const engine = new SimEngine(buildGraph());
+    const driver = new InterpolatedSimDriver(engine, 100);
+    let received = 0;
+    driver.onReceive = () => (received += 1);
+    driver.update(0);
+    for (let i = 0; i < 6; i++) engine.tick(1);
+    driver.resync();
+    driver.update(10);
+    expect(received).toBe(0);
+  });
+});
+
+describe('InterpolatedSimDriver node sends', () => {
+  it('reports a source each time it puts an item out', () => {
+    const engine = new SimEngine(buildGraph());
+    const driver = new InterpolatedSimDriver(engine, 100);
+    const sent: string[] = [];
+    driver.onSend = (nodeId) => sent.push(nodeId);
+    for (let ms = 0; ms <= 500; ms += 50) driver.update(ms);
+    expect(sent.length).toBeGreaterThan(0);
+    expect(new Set(sent)).toEqual(new Set(['src']));
+  });
+});

@@ -68,6 +68,8 @@ function buildSampleState(): {
   });
   skinConfig.setNodeLocked('dist', true);
   skinConfig.setNodeZIndex('merge', 3);
+  skinConfig.setNodeSound('snk1', 'cash');
+  skinConfig.setNodeSoundVolume('snk1', 0.4);
 
   sketchLayer.add({ id: 'sk1', from: { x: 0, y: 0 }, to: { x: 50, y: 50 } });
   annotationLayer.add({ id: 'an1', position: { x: 10, y: 20 }, icon: 'flag', label: 'checkpoint' });
@@ -91,6 +93,8 @@ describe('persistence', () => {
     expect(saved.edgeGeometry['e2']!.bow).toBe(0); // linear path type preserved
     expect(saved.nodeSkin['dist']!.locked).toBe(true);
     expect(saved.nodeSkin['merge']!.zIndex).toBe(3);
+    expect(saved.nodeSkin['snk1']!.sound).toBe('cash');
+    expect(saved.nodeSkin['snk1']!.soundVolume).toBe(0.4);
     expect(saved.groups).toEqual([{ id: 'group-1', nodeIds: ['src', 'dist'], edgeIds: [], sketchIds: [] }]);
     expect(saved.annotations).toEqual([{ id: 'an1', position: { x: 10, y: 20 }, icon: 'flag', label: 'checkpoint' }]);
     expect(saved.settings).toEqual(settings);

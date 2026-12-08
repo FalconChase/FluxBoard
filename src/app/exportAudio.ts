@@ -150,6 +150,8 @@ export interface ExportAudio {
   startAt(fromSec: number, leadSec: number): void;
   /** Call every frame: follows play, pause and seeks of the timeline. */
   follow(playing: boolean, clockSec: number): void;
+  /** Puts a node sound effect (mono samples) into the recording now. */
+  playSamples(samples: Float32Array, level?: number): void;
   /** Stops everything and releases the audio graph. Safe to call twice. */
   dispose(): void;
 }
@@ -200,6 +202,18 @@ export async function createExportAudio(
     },
     follow(isPlaying, clockSec) {
       if (!disposed) scheduler.follow(isPlaying, clockSec);
+    },
+    playSamples(samples, level = 1) {
+      if (disposed) return;
+      const buffer = ctx.createBuffer(1, samples.length, ctx.sampleRate);
+      buffer.getChannelData(0).set(samples);
+      const node = ctx.createBufferSource();
+      node.buffer = buffer;
+      const volume = ctx.createGain();
+      volume.gain.value = level;
+      node.connect(volume);
+      volume.connect(destination);
+      node.start();
     },
     dispose() {
       if (disposed) return;

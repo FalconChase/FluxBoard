@@ -73,6 +73,14 @@ export class InterpolatedSimDriver {
   private producedBy = new Map<string, TickArrival>();
   private pendingPulses: PendingPulse[] = [];
   private pulses: { nodeId: string; type: ItemType; startTicks: number }[] = [];
+  private pendingReceipts: { nodeId: string; at: number }[] = [];
+
+  /** Told each time a node puts a new item onto a path, as it appears. */
+  onSend: ((nodeId: string) => void) | null = null;
+
+  /** Told each time a node takes an item in, at the moment the item is drawn
+   * landing. Only playing forward reports: a seek or reset stays quiet. */
+  onReceive: ((nodeId: string) => void) | null = null;
 
   private prevSnapshot = new Map<string, ItemSnapshot>();
   private currSnapshot = new Map<string, ItemSnapshot>();
@@ -94,10 +102,13 @@ export class InterpolatedSimDriver {
 
   /** Re-reads the engine after its state was replaced (load/reset). */
   resync(): void {
+    // What was run to get here is not to be heard now.
+    this.engine.drainEvents();
     this.accumulatorMs = 0;
     this.arrivals.clear();
     this.producedBy.clear();
     this.pendingPulses = [];
+    this.pendingReceipts = [];
     this.pulses = [];
     this.captureInto(this.currSnapshot);
     this.captureInto(this.prevSnapshot);
@@ -149,10 +160,13 @@ export class InterpolatedSimDriver {
       this.firePulses(1);
       this.captureInto(this.prevSnapshot);
       this.engine.tick(1, itemSizeOf);
+      // Read every tick, so the event log never piles up.
+      const sent = this.engine.drainEvents().filter((e) => e.kind === 'spawned');
       this.captureInto(this.currSnapshot);
       this.accumulatorMs -= this.tickIntervalMs;
       this.ticksRun += 1;
       this.recordArrivals();
+      for (const id of new Set(sent.map((e) => e.nodeId))) if (id) this.onSend?.(id);
       // What is left of this frame runs at the new speed.
       const next = this.engine.getSpeed();
       this.accumulatorMs *= next / speed;
@@ -180,6 +194,7 @@ export class InterpolatedSimDriver {
       this.arrivals.set(arrival.itemId, arrival);
       for (const id of arrival.producedIds) this.producedBy.set(id, arrival);
       const prev = this.prevSnapshot.get(arrival.itemId);
+      if (arrival.delivered) this.pendingReceipts.push({ nodeId: arrival.nodeId, at: arrival.at });
       // Pulse only where an item actually leaves the paths.
       if (prev && arrival.delivered && arrival.producedIds.length === 0 && !this.currSnapshot.has(arrival.itemId)) {
         this.pendingPulses.push({ nodeId: arrival.nodeId, type: prev.type, at: arrival.at });
@@ -188,6 +203,11 @@ export class InterpolatedSimDriver {
   }
 
   private firePulses(upTo: number): void {
+    this.pendingReceipts = this.pendingReceipts.filter((r) => {
+      if (r.at > upTo) return true;
+      this.onReceive?.(r.nodeId);
+      return false;
+    });
     this.pendingPulses = this.pendingPulses.filter((p) => {
       if (p.at > upTo) return true;
       // The window being drawn starts at the last completed tick.

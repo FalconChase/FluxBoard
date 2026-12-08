@@ -2,6 +2,7 @@ import type { NodeId, EdgeId } from '../core/types';
 import { type EdgeSkin, defaultEdgeSkin } from './pathSkin';
 import type { AnnotationIconKind } from './annotationIcons';
 import type { NodeCharacter } from './reactiveCharacter';
+import type { SfxId } from './sfx';
 
 /** Falcon, 2026-09-09 ("add icon on the node properties with the
  * same configuration [as the annotation icon]"): an opt-in
@@ -54,6 +55,8 @@ export class SkinConfig {
   private edgeSkins = new Map<EdgeId, EdgeSkin>();
   private nodeIcons = new Map<NodeId, NodeIconSkin>();
   private nodeCharacters = new Map<NodeId, NodeCharacter>();
+  private nodeSounds = new Map<NodeId, SfxId>();
+  private nodeSoundVolumes = new Map<NodeId, number>();
 
   setNodeZIndex(nodeId: NodeId, zIndex: number): void {
     this.nodeZIndex.set(nodeId, zIndex);
@@ -121,6 +124,27 @@ export class SkinConfig {
     this.nodeCharacters.delete(nodeId);
   }
 
+  /** The node's own pick of sound and volume (sfx.ts's nodeSfx gives the
+   * defaults). A source plays as it sends an item, others as they receive. */
+  setNodeSound(nodeId: NodeId, sound: SfxId | undefined): void {
+    if (sound) this.nodeSounds.set(nodeId, sound);
+    else this.nodeSounds.delete(nodeId);
+  }
+
+  getNodeSound(nodeId: NodeId): SfxId | undefined {
+    return this.nodeSounds.get(nodeId);
+  }
+
+  /** 0..1; undefined goes back to the default for the node's kind. */
+  setNodeSoundVolume(nodeId: NodeId, volume: number | undefined): void {
+    if (volume === undefined) this.nodeSoundVolumes.delete(nodeId);
+    else this.nodeSoundVolumes.set(nodeId, Math.max(0, Math.min(1, volume)));
+  }
+
+  getNodeSoundVolume(nodeId: NodeId): number | undefined {
+    return this.nodeSoundVolumes.get(nodeId);
+  }
+
   /** Partial update — only the given fields change, everything else
    * (or the shared default) is preserved. */
   setEdgeSkin(edgeId: EdgeId, skin: Partial<EdgeSkin>): void {
@@ -141,6 +165,8 @@ export class SkinConfig {
     this.nodeLocked.delete(nodeId);
     this.nodeIcons.delete(nodeId);
     this.nodeCharacters.delete(nodeId);
+    this.nodeSounds.delete(nodeId);
+    this.nodeSoundVolumes.delete(nodeId);
   }
 
   removeEdge(edgeId: EdgeId): void {

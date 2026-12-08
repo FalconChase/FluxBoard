@@ -164,6 +164,15 @@ interface RibbonProps {
   includeAudio: boolean;
   onIncludeAudioChange: (v: boolean) => void;
   hasGuideAudio: boolean;
+  /** Node sound effects, in playback and in exported video. */
+  nodeSounds: boolean;
+  onNodeSoundsChange: (v: boolean) => void;
+  nodeSoundVolume: number;
+  onNodeSoundVolumeChange: (v: number) => void;
+  nodeSoundFollowCamera: boolean;
+  onNodeSoundFollowCameraChange: (v: boolean) => void;
+  nodeSoundUnderVoice: number;
+  onNodeSoundUnderVoiceChange: (v: number) => void;
   /** Where Record from Start will stop, and why. */
   recordEnd: RecordingEnd;
   recordEndText: string;
@@ -378,6 +387,14 @@ export function Ribbon({
   includeAudio,
   onIncludeAudioChange,
   hasGuideAudio,
+  nodeSounds,
+  onNodeSoundsChange,
+  nodeSoundVolume,
+  onNodeSoundVolumeChange,
+  nodeSoundFollowCamera,
+  onNodeSoundFollowCameraChange,
+  nodeSoundUnderVoice,
+  onNodeSoundUnderVoiceChange,
   recordEnd,
   recordEndText,
   onRecordEndTextChange,
@@ -651,6 +668,7 @@ export function Ribbon({
                   Show Ghosts
                 </label>
                 <IncludeAudioToggle checked={includeAudio} hasAudio={hasGuideAudio} disabled={isRecordingVideo} onChange={onIncludeAudioChange} />
+                <NodeSoundsToggle checked={nodeSounds} disabled={isRecordingVideo} onChange={onNodeSoundsChange} />
               </div>
                 <ExportQualityControls
                   settings={exportSettings}
@@ -906,6 +924,49 @@ export function Ribbon({
         )}
 
         {activeTab === 'manage' && (
+          <RibbonGroup title="Node sounds" info="Sources sound as they send an item, other nodes as they receive one. Sinks start at full volume and the rest off; set each node's sound and volume in its properties. Follow camera makes the nodes you are zoomed in on the loud ones, and silences those out of the picture or in a view of the whole board.">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, justifyContent: 'center', marginRight: 18 }}>
+              <NodeSoundsToggle checked={nodeSounds} disabled={isRecordingVideo} onChange={onNodeSoundsChange} />
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: theme.text2, whiteSpace: 'nowrap' }}>
+                Volume
+                <input
+                  type="range"
+                  aria-label="Node sound volume"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round(nodeSoundVolume * 100)}
+                  disabled={!nodeSounds || isRecordingVideo}
+                  onChange={(e) => onNodeSoundVolumeChange(Number(e.target.value) / 100)}
+                  style={{ width: 80 }}
+                />
+                {Math.round(nodeSoundVolume * 100)}%
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: theme.text2, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                <input type="checkbox" checked={nodeSoundFollowCamera} disabled={!nodeSounds || isRecordingVideo} onChange={(e) => onNodeSoundFollowCameraChange(e.target.checked)} />
+                Follow camera
+              </label>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, justifyContent: 'center', marginRight: 18, fontSize: 11, color: theme.text2, whiteSpace: 'nowrap' }}>
+              Under voice
+              <input
+                type="range"
+                aria-label="Node sound volume while the voiceover speaks"
+                title="How loud node sounds stay while the voiceover speaks. 100% leaves them alone, 0% silences them."
+                min={0}
+                max={100}
+                step={5}
+                value={Math.round(nodeSoundUnderVoice * 100)}
+                disabled={!nodeSounds || isRecordingVideo}
+                onChange={(e) => onNodeSoundUnderVoiceChange(Number(e.target.value) / 100)}
+                style={{ width: 80 }}
+              />
+              {Math.round(nodeSoundUnderVoice * 100)}%
+            </div>
+          </RibbonGroup>
+        )}
+
+        {activeTab === 'manage' && (
           <RibbonGroup title="Templates" info="Save a board as a reusable starter, or begin a new project from one. Opening a template works on a copy.">
             <div style={{ display: 'flex', gap: 4, marginRight: 18 }}>
               <RibbonIconButton label="New From" title="New project from a template" onClick={onNewFromTemplate} icon={<TimelineIcon />} />
@@ -1028,11 +1089,23 @@ function IncludeAudioToggle({
 }) {
   return (
     <label
-      title={hasAudio ? "Put the Timeline's guide audio into the exported video" : 'No guide audio loaded: exports are silent'}
+      title={hasAudio ? "Put the Timeline's guide audio into the exported video" : 'No guide audio loaded: exports have no voiceover'}
       style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: hasAudio ? theme.text2 : theme.text3, cursor: 'pointer', whiteSpace: 'nowrap' }}
     >
       <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
       Include audio
+    </label>
+  );
+}
+
+function NodeSoundsToggle({ checked, disabled, onChange }: { checked: boolean; disabled: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <label
+      title="Play node sounds, here and in exported video: sources as they send an item, other nodes as they receive one. Sinks start at full volume, the rest off; set each in its properties."
+      style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: theme.text2, cursor: 'pointer', whiteSpace: 'nowrap' }}
+    >
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+      Node sounds
     </label>
   );
 }

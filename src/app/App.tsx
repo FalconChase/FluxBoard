@@ -12,8 +12,11 @@ import { nodeKindLabel } from '../skin/nodeSkin';
 import { MAX_ORDER_BOOKS, nextCompany, MARKET_VERBS, PACE_VERBS, isPaceVerb, type MarketVerb, type PaceVerb } from '../core/market';
 import { NameProjectDialog, SaveTemplateDialog } from './TemplateDialogs';
 import { aspectLabel, cloneFromTemplate, saveTemplate, templateData, type Template, type TemplateCamera } from './templates';
-import { CursorStore } from './cursorStore';
+import { CursorStore, ViewStore } from './cursorStore';
 import { createExportAudio, recordingEnd, type ExportAudio, type RecordingEnd } from './exportAudio';
+import { SFX_SILENT, SfxLimiter, SfxTrack, nodeSfx, sfxDurationSec, sfxSamples } from '../skin/sfx';
+import { NODE_SOUND_UNDER_VOICE, VoiceActivity } from './voiceDuck';
+import { playSfxAloud } from './sfxPlayer';
 import {
   DEFAULT_EXPORT_SETTINGS,
   startCanvasRecording,
@@ -978,6 +981,10 @@ export function App() {
   const [tickIntervalMs, setTickIntervalMs] = useState(400);
   const [secondsPerDay, setSecondsPerDay] = useState(1);
   const [showGrid, setShowGrid] = useState(false);
+  const [nodeSounds, setNodeSounds] = useState(true);
+  const [nodeSoundVolume, setNodeSoundVolume] = useState(1);
+  const [nodeSoundFollowCamera, setNodeSoundFollowCamera] = useState(true);
+  const [nodeSoundUnderVoice, setNodeSoundUnderVoice] = useState(NODE_SOUND_UNDER_VOICE);
   // Falcon, 2026-09-04: "I WANT THE BOARD OR THE WORKSPACE BE SET TO
   // WHITE ALSO MAYBE WE NEED SETTINGS ON VIEW FOR WORKSPACE THEME OR
   // BACKGROUND COLOR" — per-project, persisted alongside gridSpacing/
@@ -1025,6 +1032,7 @@ export function App() {
     [cameraScenes],
   );
   const cursorStore = useMemo(() => new CursorStore(), []);
+  const viewStore = useMemo(() => new ViewStore(), []);
   const [isRunning, setIsRunning] = useState(true);
   const fluxCanvasRef = useRef<FluxCanvasHandle | null>(null);
   // FBP011 (2026-09-05): the ribbon's Objects button opens this modal
@@ -1050,6 +1058,14 @@ export function App() {
   secondsPerDayRef.current = secondsPerDay;
   const showGridRef = useRef(showGrid);
   showGridRef.current = showGrid;
+  const nodeSoundsRef = useRef(nodeSounds);
+  nodeSoundsRef.current = nodeSounds;
+  const nodeSoundVolumeRef = useRef(nodeSoundVolume);
+  nodeSoundVolumeRef.current = nodeSoundVolume;
+  const nodeSoundFollowCameraRef = useRef(nodeSoundFollowCamera);
+  nodeSoundFollowCameraRef.current = nodeSoundFollowCamera;
+  const nodeSoundUnderVoiceRef = useRef(nodeSoundUnderVoice);
+  nodeSoundUnderVoiceRef.current = nodeSoundUnderVoice;
   const canvasBackgroundRef = useRef(canvasBackground);
   canvasBackgroundRef.current = canvasBackground;
   const cameraScenesRef = useRef(cameraScenes);
@@ -1219,6 +1235,10 @@ export function App() {
           canvasBackground: canvasBackgroundRef.current,
           secondsPerDay: secondsPerDayRef.current,
           showGrid: showGridRef.current,
+          nodeSounds: nodeSoundsRef.current,
+          nodeSoundVolume: nodeSoundVolumeRef.current,
+          nodeSoundFollowCamera: nodeSoundFollowCameraRef.current,
+          nodeSoundUnderVoice: nodeSoundUnderVoiceRef.current,
         };
         const data =
           legacy ?? { ...serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings), cameraScenes: [], cues: [] };
@@ -1241,6 +1261,10 @@ export function App() {
         setCanvasBackground(settings.canvasBackground ?? 'white');
       setSecondsPerDay(settings.secondsPerDay ?? 1);
       setShowGrid(settings.showGrid ?? true);
+      setNodeSounds(settings.nodeSounds ?? true);
+      setNodeSoundVolume(settings.nodeSoundVolume ?? 1);
+      setNodeSoundFollowCamera(settings.nodeSoundFollowCamera ?? true);
+      setNodeSoundUnderVoice(settings.nodeSoundUnderVoice ?? NODE_SOUND_UNDER_VOICE);
         fluxCanvasRef.current?.setSimState(activeData.simState);
         setCameraScenes(normalizeCameraScenes(activeData.cameraScenes));
         loadCues(activeData.cues);
@@ -1300,7 +1324,7 @@ export function App() {
   // goes into the project file is watched here.
   useEffect(() => {
     if (activeProjectIdRef.current) autosave.markDirty();
-  }, [autosave, cameraScenes, cues, gridSpacing, tickIntervalMs, canvasBackground, secondsPerDay, showGrid, isRunning]);
+  }, [autosave, cameraScenes, cues, gridSpacing, tickIntervalMs, canvasBackground, secondsPerDay, showGrid, nodeSounds, nodeSoundVolume, nodeSoundFollowCamera, nodeSoundUnderVoice, isRunning]);
 
   useEffect(() => {
     let guideVersion = guideAudio.getVersion();
@@ -1345,6 +1369,10 @@ export function App() {
       canvasBackground: canvasBackgroundRef.current,
           secondsPerDay: secondsPerDayRef.current,
           showGrid: showGridRef.current,
+          nodeSounds: nodeSoundsRef.current,
+          nodeSoundVolume: nodeSoundVolumeRef.current,
+          nodeSoundFollowCamera: nodeSoundFollowCameraRef.current,
+          nodeSoundUnderVoice: nodeSoundUnderVoiceRef.current,
     };
     return { ...serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings), audioClips: guideAudio.getEdit() };
   }
@@ -1525,6 +1553,10 @@ export function App() {
       canvasBackground: canvasBackgroundRef.current,
           secondsPerDay: secondsPerDayRef.current,
           showGrid: showGridRef.current,
+          nodeSounds: nodeSoundsRef.current,
+          nodeSoundVolume: nodeSoundVolumeRef.current,
+          nodeSoundFollowCamera: nodeSoundFollowCameraRef.current,
+          nodeSoundUnderVoice: nodeSoundUnderVoiceRef.current,
     };
     const saved = serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings);
     return { ...saved, cameraScenes: cameraScenesRef.current, cues: cuesRef.current, ...guideAudio.getSaveInfo(), simState: fluxCanvasRef.current?.getSimState() ?? undefined };
@@ -1646,13 +1678,58 @@ export function App() {
     await nextFrame();
   }
 
-  /** The sound for a new recording: undefined for a silent one (audio off or
-   * none loaded), null if it was wanted but can't be prepared. */
+  /** Node sounds are on and at least one node is turned up. */
+  const hasNodeSounds = (): boolean => nodeSoundsRef.current && graph.getAllNodes().some((n) => nodeSfx(skinConfig, n).volume > 0);
+
+  /** Set while a fast export runs: effects go into its mix, not the speakers. */
+  const sfxTrackRef = useRef<SfxTrack | undefined>(undefined);
+  const sfxLimiterRef = useRef(new SfxLimiter());
+
+  const voiceRef = useRef(new VoiceActivity());
+
+  /** What node sounds are turned down to right now because of the voiceover. */
+  function underVoiceLevel(soundSec: number): number {
+    const exporting = sfxTrackRef.current !== undefined || exportAudioRef.current !== undefined;
+    // A video made without the voiceover has nothing to make way for.
+    if (exporting && !includeAudio) return 1;
+    const atSec = sfxTrackRef.current ? sfxTrackRef.current.getTime() : overlayClock.isPlaying() ? overlayClock.getElapsedSec() : undefined;
+    if (atSec === undefined) return 1;
+    return voiceRef.current.speakingAt(guideAudio.getExportSources().sources, atSec, soundSec) ? nodeSoundUnderVoiceRef.current : 1;
+  }
+
+  /** Status bar: the camera, and how loud the selected node is from here. */
+  function handleViewChange({ nodeId, nearness, ...view }: { x: number; y: number; zoom: number; nodeId?: string; nearness?: number }): void {
+    const node = nodeId ? graph.getNode(nodeId) : undefined;
+    const own = node && nodeSoundsRef.current ? nodeSfx(skinConfig, node).volume : 0;
+    viewStore.set({ ...view, soundLevel: own > 0 ? nodeSoundVolumeRef.current * own * (nodeSoundFollowCameraRef.current ? (nearness ?? 0) : 1) : undefined });
+  }
+
+  function handleNodeSound(nodeId: string, cameraNearness: number): void {
+    const node = graph.getNode(nodeId);
+    if (!node || !nodeSoundsRef.current) return;
+    const { sound, volume } = nodeSfx(skinConfig, node);
+    const set = nodeSoundVolumeRef.current * volume * (nodeSoundFollowCameraRef.current ? cameraNearness : 1);
+    const level = set * underVoiceLevel(sfxDurationSec(sound));
+    // Checked before the limiter, so a node nobody can hear takes no voice.
+    if (level < SFX_SILENT) return;
+    if (sfxTrackRef.current) {
+      sfxTrackRef.current.play(nodeId, sound, level);
+      return;
+    }
+    if (!sfxLimiterRef.current.allow(nodeId, sound, performance.now() / 1000)) return;
+    playSfxAloud(sound, level);
+    exportAudioRef.current?.playSamples(sfxSamples(sound), level);
+  }
+
+  /** The sound for a new recording: undefined for a silent one (no guide audio
+   * wanted and no node sounds), null if it was wanted but can't be prepared. */
   async function prepareExportAudio(): Promise<ExportAudio | undefined | null> {
     const { sources } = guideAudio.getExportSources();
-    if (!includeAudio || sources.length === 0) return undefined;
+    const guide = includeAudio ? sources : [];
+    if (guide.length === 0 && !hasNodeSounds()) return undefined;
+    if (hasNodeSounds()) await voiceRef.current.prepare(guide);
     try {
-      return await createExportAudio(sources);
+      return await createExportAudio(guide);
     } catch (err) {
       console.error('FluxBoard: preparing the export audio failed', err);
       flashMessage('Could not prepare the audio — turn "Include audio" off to record without it');
@@ -1703,7 +1780,7 @@ export function App() {
       flashMessage('The recording came out empty — please record again');
       return;
     }
-    const missing = audio ? guideAudio.getExportSources().missing : 0;
+    const missing = audio && includeAudio ? guideAudio.getExportSources().missing : 0;
     const note = missing > 0 ? ` — ${missing} audio block${missing === 1 ? '' : 's'} not found, left silent` : '';
     const saved = await saveRecording(recordingNameRef.current, blob, active.ext);
     flashMessage(saved ? `Saved ${saved}${note}` : 'Recording discarded');
@@ -1765,6 +1842,9 @@ export function App() {
       if (!save) return;
       const { sources, missing } = guideAudio.getExportSources();
       const audio = includeAudio ? sources : [];
+      const sfx = hasNodeSounds() ? new SfxTrack() : undefined;
+      sfxTrackRef.current = sfx;
+      if (sfx) await voiceRef.current.prepare(audio);
       fastCancelRef.current = false;
       guideAudio.setMonitorOff(true);
       setFastExport({ frame: 0, total: frameCount(end, exportSettings.fps), phase: 'Preparing' });
@@ -1801,6 +1881,7 @@ export function App() {
         settings: exportSettings,
         durationSec: end,
         audio,
+        sfx,
         save,
         isCancelled: () => fastCancelRef.current,
         onProgress: (frame, total, stats, etaSec) => setFastExport({ frame, total, phase: 'Rendering', stats, etaSec }),
@@ -1830,6 +1911,7 @@ export function App() {
       overlayClock.pause();
       setVirtualNow(null);
       guideAudio.setMonitorOff(false);
+      sfxTrackRef.current = undefined;
       if (offline) canvasApi?.endOffline();
       overlayClock.seekSec(0);
       recordEndRef.current = null;
@@ -1898,6 +1980,7 @@ export function App() {
       overlayClock.seekSec(startSec);
       const project = activeProjectIdRef.current;
       if (preview) {
+        if (hasNodeSounds()) await voiceRef.current.prepare(guideAudio.getExportSources().sources);
         guideAudio.pausePlayback();
         setPresenting(true);
         // The board is resized before the first shot is framed.
@@ -2043,6 +2126,10 @@ export function App() {
       setCanvasBackground(settings.canvasBackground ?? 'white');
       setSecondsPerDay(settings.secondsPerDay ?? 1);
       setShowGrid(settings.showGrid ?? true);
+      setNodeSounds(settings.nodeSounds ?? true);
+      setNodeSoundVolume(settings.nodeSoundVolume ?? 1);
+      setNodeSoundFollowCamera(settings.nodeSoundFollowCamera ?? true);
+      setNodeSoundUnderVoice(settings.nodeSoundUnderVoice ?? NODE_SOUND_UNDER_VOICE);
       fluxCanvasRef.current?.setSimState(data.simState);
       setCameraScenes(normalizeCameraScenes(data.cameraScenes));
       loadCues(data.cues);
@@ -2122,6 +2209,10 @@ export function App() {
     setCanvasBackground(settings.canvasBackground ?? 'white');
       setSecondsPerDay(settings.secondsPerDay ?? 1);
       setShowGrid(settings.showGrid ?? false);
+      setNodeSounds(settings.nodeSounds ?? true);
+      setNodeSoundVolume(settings.nodeSoundVolume ?? 1);
+      setNodeSoundFollowCamera(settings.nodeSoundFollowCamera ?? true);
+      setNodeSoundUnderVoice(settings.nodeSoundUnderVoice ?? NODE_SOUND_UNDER_VOICE);
     fluxCanvasRef.current?.setSimState(undefined);
     setCameraScenes([]);
     loadCues([]);
@@ -2468,6 +2559,8 @@ export function App() {
       // config through a shared reference.
       graph.addNode({ id: newId, kind: node.kind, config: { ...JSON.parse(JSON.stringify(node.config)), ...(node.kind === 'orderbook' ? newListing() : {}) } });
       floorLayout.setNodePosition(newId, pos);
+      skinConfig.setNodeSound(newId, skinConfig.getNodeSound(oldId));
+      skinConfig.setNodeSoundVolume(newId, skinConfig.getNodeSoundVolume(oldId));
       idMap.set(oldId, newId);
       newIds.push(newId);
     }
@@ -4006,6 +4099,14 @@ export function App() {
         isRecordingVideo={isRecordingVideo}
         onToggleRecording={() => void handleToggleRecording()}
         includeAudio={includeAudio}
+        nodeSounds={nodeSounds}
+        onNodeSoundsChange={setNodeSounds}
+        nodeSoundVolume={nodeSoundVolume}
+        onNodeSoundVolumeChange={setNodeSoundVolume}
+        nodeSoundFollowCamera={nodeSoundFollowCamera}
+        onNodeSoundFollowCameraChange={setNodeSoundFollowCamera}
+        nodeSoundUnderVoice={nodeSoundUnderVoice}
+        onNodeSoundUnderVoiceChange={setNodeSoundUnderVoice}
         onIncludeAudioChange={setIncludeAudio}
         hasGuideAudio={exportInfo.hasAudio}
         recordEnd={exportInfo}
@@ -4199,10 +4300,12 @@ export function App() {
             measureArmed={measureArmed}
             canvasBackground={canvasBackground}
             onCursorWorldPositionChange={cursorStore.set}
+            onViewChange={handleViewChange}
             preview={presenting}
             showPathDirection={showPathDirection}
             frameRatio={videoFormatRatio(videoFormat)}
             onFrame={() => frameHandlerRef.current()}
+            onNodeSound={handleNodeSound}
             showNodeWarnings={showNodeWarnings}
           />
         </div>
@@ -4413,6 +4516,7 @@ export function App() {
         instructionText={instructionText}
         isWarning={transientMessage !== null}
         cursorStore={cursorStore}
+        viewStore={viewStore}
         snapToGrid={snapToGrid}
         gridSpacing={gridSpacing}
       />
