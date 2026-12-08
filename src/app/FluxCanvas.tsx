@@ -71,7 +71,7 @@ import { drawShaft, drawStation } from '../skin/stationDraw';
 import { drawIsland, drawPlot, islands } from '../skin/skyDraw';
 import { building, shaftOf, snapPiece, type Piece } from '../skin/building';
 import { DOOR_REACH, FLOOR_INSET, sharedDoors, track } from '../skin/track';
-import { sectorInfo, stationGoods, stationSettings } from '../core/nodes/station';
+import { sectorInfo, stationGoods, stationOutbox, stationSettings, storageSettings } from '../core/nodes/station';
 import { STRIDE_PER_SIZE, isPersonShape, personInk } from '../skin/people';
 import type { Gait } from '../skin/peopleRig';
 import { octagonVertices, isPointInOctagon, octagonPortAnchor, octagonPortDirection } from '../skin/octagon';
@@ -2441,6 +2441,19 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
             drawShaft(ctx!, camera.worldToScreen(wall, viewport), wall.w * camera.zoom, wall.h * camera.zoom, camera.zoom, tone, picked);
           } else if (sector === 'agricultural' && skyCityRef.current) {
             drawPlot(ctx!, screen, STATION_W, STATION_H, camera.zoom, tone, '', picked);
+          } else if (sector === 'storage') {
+            const stock = stationOutbox(state);
+            const { capacity } = storageSettings(node.config);
+            drawStation(ctx!, screen, camera.zoom, {
+              title: 'STORAGE',
+              held: `${stock.length} / ${capacity}`,
+              sector,
+              color: sectorInfo(sector).color,
+              tone,
+              selected: picked,
+              fill: stock.length / capacity,
+              money: !!stock[0]?.value,
+            });
           } else drawStation(ctx!, screen, camera.zoom, {
             title: sectorInfo(sector).label.toUpperCase(),
             held: takes === 'money' ? String(money ?? '') : takes === 'goods' ? `${stationGoods(state)} in stock` : '',

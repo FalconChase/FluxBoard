@@ -192,6 +192,8 @@ export interface NodeTickContext {
    * advancing by the project-wide "seconds per day" setting. 30-day
    * months. Optional like every other ctx member. */
   getDay?: () => number;
+  /** How many items are travelling along a route right now. */
+  itemsOnEdge?: (edgeId: EdgeId) => number;
 }
 
 export interface PerTickResult {

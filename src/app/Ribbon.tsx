@@ -136,8 +136,6 @@ const KEPT_EDGE_STYLES: EdgeStyle[] = ['transparent', 'copper', 'glow', 'trace']
 /** On the ribbon itself; the rest of the sectors are under More. */
 const RIBBON_SECTORS: Sector[] = ['residential', 'commercial', 'industrial', 'office'];
 
-const STORAGE_BUTTON_TITLE = 'Storage chamber: coming soon';
-
 function SectorIcon({ sector, size }: { sector: Sector; size: number }) {
   const { color, label } = sectorInfo(sector);
   return (
@@ -173,7 +171,6 @@ export function PeopleOverflowPanel({
           {SECTORS.map(({ value, label, title }) => (
             <OverflowRowButton key={value} preview={<SectorIcon sector={value} size={24} />} label={label} title={title} active={armedStation === value} onClick={() => onArmStation(value)} />
           ))}
-          <OverflowRowButton preview={<ObjectsIcon />} label="Storage (coming soon)" title={STORAGE_BUTTON_TITLE} active={false} onClick={() => {}} />
           <SceneryButton kind="office" label="Desk scene" title="Drag onto the board: a decorative room of desks, with no routes" />
         </>
       ) : (
@@ -641,7 +638,7 @@ export function Ribbon({
                 <MoreTileButton label="More" title="Show every route style (including Sketch) in the left panel" onClick={onShowMorePaths} />
               </div>
             </RibbonGroup>
-            <RibbonGroup title="Chambers" info="The five sectors. Click one, then click the board. Draw routes to move money and goods, and paths for workers. Agricultural and Payroll are under More; Storage is not built yet.">
+            <RibbonGroup title="Chambers" info="The five sectors. Click one, then click the board. Draw routes to move money and goods, and paths for workers. Agricultural, Payroll, Storage and Elevator are under More.">
               <div style={{ display: 'flex', gap: 4, alignItems: 'flex-start' }}>
                 {RIBBON_SECTORS.map((value) => (
                   <RibbonIconButton key={value} label={sectorInfo(value).label} title={`${sectorInfo(value).title}. Click, then click the board.`} active={armedStation === value} onClick={() => onArmStation(value)} icon={<SectorIcon sector={value} size={22} />} />

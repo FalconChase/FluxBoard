@@ -54,7 +54,7 @@ describe('workers', () => {
 
 describe('sector rules', () => {
   it('gives every sector a rule that can run once supplied', () => {
-    for (const { value } of SECTORS.filter((s) => s.value !== 'elevator')) {
+    for (const { value } of SECTORS.filter((s) => s.value !== 'elevator' && s.value !== 'storage')) {
       expect(runRule({ sector: value }, { balance: 1_000_000, goods: 10 }), value).toBeDefined();
     }
   });

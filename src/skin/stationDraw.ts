@@ -7,7 +7,7 @@ export function drawStation(
   ctx: CanvasRenderingContext2D,
   at: { x: number; y: number },
   zoom: number,
-  view: { title: string; held: string; sector: Sector; color: string; tone: Tone; selected: boolean },
+  view: { title: string; held: string; sector: Sector; color: string; tone: Tone; selected: boolean; fill?: number; money?: boolean },
 ): void {
   const w = STATION_W * zoom;
   const h = STATION_H * zoom;
@@ -37,7 +37,23 @@ export function drawStation(
   // Furniture on the right, leaving the floor on the left to the workers.
   ctx.fillStyle = view.color;
   ctx.globalAlpha *= 0.75;
-  if (view.sector === 'residential') {
+  if (view.sector === 'storage') {
+    const fill = Math.min(1, view.fill ?? 0);
+    // A gauge under the count, and crates piling up from the floor.
+    ctx.globalAlpha *= 0.3;
+    box(13, 29, 84, 5);
+    ctx.globalAlpha /= 0.3;
+    box(13, 29, 84 * fill, 5);
+    const crates = Math.ceil(fill * 24);
+    for (let i = 0; i < crates; i++) {
+      const left = 13 + (i % 6) * 14;
+      const top = 75 - Math.floor(i / 6) * 11;
+      ctx.fillStyle = view.money ? '#16a34a' : '#b08968';
+      box(left, top, 12, 9);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+      box(left + 5, top, 2, 9);
+    }
+  } else if (view.sector === 'residential') {
     box(66, 70, 34, 8);
     box(66, 58, 4, 28);
     box(96, 70, 4, 16);

@@ -10,7 +10,7 @@ import type { NodeBehavior, OnItemArrival, PerTickHook } from './contract';
  * runs once each time one finishes a shift there (see ../people.ts).
  */
 
-export type Sector = 'residential' | 'commercial' | 'industrial' | 'office' | 'agricultural' | 'payroll' | 'elevator';
+export type Sector = 'residential' | 'commercial' | 'industrial' | 'office' | 'agricultural' | 'payroll' | 'storage' | 'elevator';
 export type Flow = 'nothing' | 'money' | 'goods';
 
 export interface StationSettings {
@@ -43,6 +43,7 @@ export const SECTORS: SectorInfo[] = [
   { value: 'office', label: 'Office', color: '#7c3aed', title: 'Workplace: money in, a wage out for each shift', rule: { takes: 'money', takeQty: 100, gives: 'money', giveQty: 100, giveItem: 'box', needsWorker: true } },
   { value: 'agricultural', label: 'Agricultural', color: '#65a30d', title: 'Farm: grows goods from nothing', rule: { takes: 'nothing', takeQty: 1, gives: 'goods', giveQty: 1, giveItem: 'crop', needsWorker: true } },
   { value: 'payroll', label: 'Payroll', color: '#a21caf', title: 'Money in, a wage out for each shift worked', rule: { takes: 'money', takeQty: 100, gives: 'money', giveQty: 100, giveItem: 'box', needsWorker: true } },
+  { value: 'storage', label: 'Storage', color: '#0f766e', title: 'Warehouse: holds surplus and releases it when there is room ahead', rule: { takes: 'nothing', takeQty: 1, gives: 'nothing', giveQty: 1, giveItem: 'box', needsWorker: false } },
   { value: 'elevator', label: 'Elevator', color: '#0891b2', title: 'Lift shaft: place it beside stacked homes', rule: { takes: 'nothing', takeQty: 1, gives: 'nothing', giveQty: 1, giveItem: 'box', needsWorker: false } },
 ];
 
@@ -110,7 +111,13 @@ export function runRule(config: Record<string, unknown>, state: RuntimeState): R
 
 /** Takes only what its rule asks for; anything else waits on the route. */
 const onItemArrival: OnItemArrival = (item, node, state) => {
-  const { takes } = stationSettings(node.config);
+  const { takes, sector } = stationSettings(node.config);
+  if (sector === 'storage') {
+    const { capacity, accepts } = storageSettings(node.config);
+    if (stationOutbox(state).length >= capacity || !stores(accepts, item)) return { newState: state, actions: [], accepted: false };
+    const kept: Output = { type: item.type, ...(item.value ? { value: item.value } : {}), ...(item.currency ? { currency: item.currency } : {}) };
+    return { newState: { ...state, outbox: [...stationOutbox(state), kept] }, actions: [{ type: 'consume', item }] };
+  }
   const valued = typeof item.value === 'number' && item.value > 0;
   if (takes === 'money' && valued) {
     const money: Output = { type: item.type, ...(item.currency ? { currency: item.currency } : {}) };
@@ -122,12 +129,44 @@ const onItemArrival: OnItemArrival = (item, node, state) => {
   return { newState: state, actions: [], accepted: false };
 };
 
+export type Accepts = 'any' | 'goods' | 'crop' | 'product' | 'money';
+const ACCEPTS: Accepts[] = ['any', 'goods', 'crop', 'product', 'money'];
+
+/** What a Storage chamber holds. */
+export function storageSettings(config: Record<string, unknown>): { capacity: number; accepts: Accepts } {
+  return {
+    capacity: Math.max(1, Math.min(500, Math.round(positive(config.capacity, 20)))),
+    accepts: ACCEPTS.includes(config.accepts as Accepts) ? (config.accepts as Accepts) : 'any',
+  };
+}
+
+const isMoney = (item: Item | Output): boolean => typeof item.value === 'number' && item.value > 0;
+
+function stores(accepts: Accepts, item: Item): boolean {
+  if (accepts === 'any') return true;
+  if (accepts === 'money') return isMoney(item);
+  return !isMoney(item) && (accepts === 'goods' || item.type === accepts);
+}
+
 /** Whether a node has any use for this item; only chambers are choosy. */
 function wanted(target: NodeDef | undefined, item: Item): boolean {
   if (target?.kind !== 'station') return true;
-  const { takes } = stationSettings(target.config);
-  const valued = typeof item.value === 'number' && item.value > 0;
-  return takes === (valued ? 'money' : 'goods');
+  if (stationSettings(target.config).sector === 'storage') return stores(storageSettings(target.config).accepts, item);
+  return stationSettings(target.config).takes === (isMoney(item) ? 'money' : 'goods');
+}
+
+/** Room ahead, counting what is already on the way. A warehouse has room until
+ * full. `onDemand` is for a warehouse's own releases: a working chamber is only
+ * topped up to two runs' worth, so the surplus stays in store. */
+function hasSpace(target: NodeDef | undefined, item: Item, ctx: Parameters<PerTickHook>[5], onDemand: boolean): boolean {
+  if (target?.kind !== 'station') return true;
+  const rule = stationSettings(target.config);
+  const state = ctx?.getNodeState(target.id) ?? {};
+  const coming = (ctx?.getInputEdges?.(target.id) ?? []).reduce((sum, e) => sum + (ctx?.itemsOnEdge?.(e.id) ?? 0), 0);
+  if (rule.sector === 'storage') return stationOutbox(state).length + coming < storageSettings(target.config).capacity;
+  if (!onDemand) return true;
+  const held = rule.takes === 'money' ? stationBalance(state) + coming * (item.value ?? 0) : stationGoods(state) + coming;
+  return held < rule.takeQty * 2;
 }
 
 /** Runs a rule that needs nobody, then sends one waiting item a tick. */
@@ -140,7 +179,7 @@ const tryDrain: PerTickHook = (node, state, outputEdges, _dt, makeItemId, ctx) =
   if (!next) return { newState: settled, actions: [] };
   const item: Item = { id: makeItemId(), ...next };
   const route = outputEdges.find(
-    (e) => e.active && e.edgeKind !== 'signal' && wanted(ctx?.getNode(e.target), item) && (ctx?.edgeHasRoom?.(e.id, item.type) ?? true) && !targetCannotAcceptForward(e, item, ctx),
+    (e) => e.active && e.edgeKind !== 'signal' && wanted(ctx?.getNode(e.target), item) && hasSpace(ctx?.getNode(e.target), item, ctx, stationSettings(node.config).sector === 'storage') && (ctx?.edgeHasRoom?.(e.id, item.type) ?? true) && !targetCannotAcceptForward(e, item, ctx),
   );
   if (!route) return { newState: settled, actions: [] };
   return { newState: { ...settled, outbox: rest }, actions: [{ type: 'send', edgeId: route.id, item }] };

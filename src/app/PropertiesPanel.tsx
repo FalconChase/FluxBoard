@@ -1,4 +1,4 @@
-import { SECTORS, sectorInfo, stationSettings, type Flow } from '../core/nodes/station';
+import { SECTORS, sectorInfo, stationSettings, storageSettings, type Flow } from '../core/nodes/station';
 import { MAX_BURST, burstMax, burstSize, variation } from '../core/nodes/burst';
 import { defaultNodeGlyph } from '../skin/nodeGlyphs';
 import { CURRENCIES } from '../core/money';
@@ -3708,7 +3708,7 @@ function StationFields({ node, graph, onChange }: { node: NodeDef; graph: GraphM
     if (n.kind !== 'station') return [];
     const { label, value } = sectorInfo(stationSettings(n.config).sector);
     count.set(label, (count.get(label) ?? 0) + 1);
-    return value === 'residential' || value === 'elevator' ? [] : [{ id: n.id, label: `${label} ${count.get(label)}` }];
+    return value === 'residential' || value === 'elevator' || value === 'storage' ? [] : [{ id: n.id, label: `${label} ${count.get(label)}` }];
   });
   const tasks = Array.isArray(node.config.tasks) ? (node.config.tasks as string[]) : [];
   const amount = (label: string, flow: Flow, text: string, setText: (t: string) => void, key: 'takeQty' | 'giveQty') =>
@@ -3781,7 +3781,25 @@ function StationFields({ node, graph, onChange }: { node: NodeDef; graph: GraphM
           <p style={hintStyle}>{tasks.length > 0 ? 'Then home, and again.' : 'No workplace: the worker stays home.'} A path must connect each stop.</p>
         </div>
       )}
-      {rule.sector !== 'elevator' && (
+      {rule.sector === 'storage' && (
+        <>
+          <div style={rowStyle}>
+            <label style={labelStyle}>Max capacity: {storageSettings(node.config).capacity} units</label>
+            <input type="range" min={5} max={100} step={5} value={storageSettings(node.config).capacity} style={{ width: '100%' }} onChange={(e) => onChange({ capacity: Number(e.target.value) })} />
+          </div>
+          <div style={rowStyle}>
+            <label style={labelStyle}>Accepts</label>
+            <select value={storageSettings(node.config).accepts} style={inputStyle} onChange={(e) => onChange({ accepts: e.target.value })}>
+              <option value="any">Anything</option>
+              <option value="goods">Any goods</option>
+              <option value="crop">Crops</option>
+              <option value="product">Products</option>
+              <option value="money">Money</option>
+            </select>
+          </div>
+        </>
+      )}
+      {rule.sector !== 'elevator' && rule.sector !== 'storage' && (
         <>
       {flow('Takes in (by route)', rule.takes, 'takes')}
       {amount('Input', rule.takes, takeText, setTakeText, 'takeQty')}
@@ -3808,7 +3826,7 @@ function StationFields({ node, graph, onChange }: { node: NodeDef; graph: GraphM
           <option value="swing">Swing</option>
         </select>
       </div>
-      {rule.sector !== 'elevator' && (
+      {rule.sector !== 'elevator' && rule.sector !== 'storage' && (
       <div style={rowStyle}>
         <label style={labelStyle}>
           {home ? 'Time at home' : 'Shift length'}: {rule.workSec} s

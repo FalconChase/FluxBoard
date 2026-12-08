@@ -631,6 +631,7 @@ export class SimEngine {
       getInputEdges: (id) => this.graph.inputEdges(id),
       getOutputEdges: (id) => this.graph.outputEdges(id),
       getDay: () => Math.floor(this.dayProgress - 1e-9) + 1,
+      itemsOnEdge: (edgeId) => [...this.items.values()].filter((i) => i.edgeId === edgeId).length,
       edgeHasRoom: (edgeId, itemType) => (itemSizeOf ? this.edgeHasRoomForItem(edgeId, itemType, itemSizeOf) : true),
     };
   }
