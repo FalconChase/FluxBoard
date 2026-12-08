@@ -75,9 +75,10 @@ export const nodeSkinDefaults: Record<NodeKind, NodeSkinDefaults> = {
   orderbook: { fill: '#0f172a', stroke: '#64748b', icon: nodeIcons.orderbook },
   progress: { fill: '#115e59', stroke: '#5eead4', icon: nodeIcons.progress },
   fx: { fill: '#9d174d', stroke: '#500724', icon: nodeIcons.fx },
+  station: { fill: '#a21caf', stroke: '#701a75', icon: nodeIcons.station },
 };
 
-const KIND_LABELS: Partial<Record<NodeKind, string>> = { orderbook: 'order book', progress: 'progress graph', desk: 'trading desk', fx: 'currency exchange' };
+const KIND_LABELS: Partial<Record<NodeKind, string>> = { orderbook: 'order book', progress: 'progress graph', desk: 'trading desk', fx: 'currency exchange', station: 'chamber node' };
 
 /** A kind's name as the editor shows it. */
 export const nodeKindLabel = (kind: NodeKind): string => KIND_LABELS[kind] ?? kind;
@@ -194,6 +195,12 @@ export function getBadgeCount(node: NodeDef, state: RuntimeState): number | stri
     if (node.kind === 'account' && node.config.showObligations === true) return undefined;
     const balance = typeof state.balance === 'number' ? state.balance : 0;
     return formatPeso(balance, currencySymbol(node.config.currencyLabel));
+  }
+  // Chamber node: the money it holds.
+  if (node.kind === 'station') {
+    const held = state.balance;
+    const money = state.money as { currency?: unknown } | undefined;
+    return formatPeso(typeof held === 'number' ? held : 0, currencySymbol(money?.currency));
   }
   // Debt (2026-10-28): what is still owed (principal + unpaid interest),
   // with a warning mark while behind on the schedule.

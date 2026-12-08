@@ -1,3 +1,4 @@
+import { SECTORS, sectorInfo, stationSettings, type Flow } from '../core/nodes/station';
 import { MAX_BURST, burstMax, burstSize, variation } from '../core/nodes/burst';
 import { defaultNodeGlyph } from '../skin/nodeGlyphs';
 import { CURRENCIES } from '../core/money';
@@ -697,6 +698,7 @@ function NodeProperties({
       {node.kind === 'time' && <TimeFields node={node} graph={graph} onChange={patch} />}
       {node.kind === 'transform' && <TransformFields node={node} onChange={patch} objectRegistry={objectRegistry} />}
       {node.kind === 'operation' && <OperationFields node={node} graph={graph} onChange={patch} />}
+      {node.kind === 'station' && <StationFields key={`station-${node.id}`} node={node} graph={graph} onChange={patch} />}
       {node.kind === 'salary' && <SalaryFields node={node} onChange={patch} objectRegistry={objectRegistry} />}
       {node.kind === 'allocator' && <AllocatorFields node={node} onChange={patch} graph={graph} />}
       {node.kind === 'deductive' && <DeductiveFields node={node} onChange={patch} graph={graph} />}
@@ -1085,7 +1087,7 @@ function MultiProperties({
             </select>
           </div>
           <div style={rowStyle}>
-            <label style={labelStyle}>Path style</label>
+            <label style={labelStyle}>Route style</label>
             <select
               value={sharedStyle}
               style={inputStyle}
@@ -1110,7 +1112,7 @@ function MultiProperties({
         <>
           <div style={sectionTitleStyle}>Convert to path</div>
           <div style={rowStyle}>
-            <label style={labelStyle}>Path style</label>
+            <label style={labelStyle}>Route style</label>
             <select value={batchStyle} style={inputStyle} onChange={(e) => setBatchStyle(e.target.value as EdgeStyle)}>
               <option value="transparent">Transparent</option>
               <option value="conveyor">Conveyor</option>
@@ -3694,6 +3696,124 @@ function AllocatorFields({
 /** Salary (Economics, 2026-10-24) — periodic valued-item source. The
  * amount is typed in pesos and rounded to 2 decimals; the item
  * itself carries it as integer centavos (core/money.ts). */
+function StationFields({ node, graph, onChange }: { node: NodeDef; graph: GraphModel; onChange: (fields: Record<string, unknown>) => void }) {
+  const rule = stationSettings(node.config);
+  const home = rule.sector === 'residential';
+  const shown = (flow: Flow, qty: number): number => (flow === 'money' ? qty / 100 : qty);
+  const [takeText, setTakeText] = useState(String(shown(rule.takes, rule.takeQty)));
+  const [giveText, setGiveText] = useState(String(shown(rule.gives, rule.giveQty)));
+  // Numbered so two of a kind can be told apart.
+  const count = new Map<string, number>();
+  const workplaces = graph.getAllNodes().flatMap((n) => {
+    if (n.kind !== 'station') return [];
+    const { label, value } = sectorInfo(stationSettings(n.config).sector);
+    count.set(label, (count.get(label) ?? 0) + 1);
+    return value === 'residential' ? [] : [{ id: n.id, label: `${label} ${count.get(label)}` }];
+  });
+  const tasks = Array.isArray(node.config.tasks) ? (node.config.tasks as string[]) : [];
+  const amount = (label: string, flow: Flow, text: string, setText: (t: string) => void, key: 'takeQty' | 'giveQty') =>
+    flow !== 'nothing' && (
+      <div style={rowStyle}>
+        <label style={labelStyle}>
+          {label} {flow === 'money' ? 'amount' : 'count'}
+        </label>
+        <input
+          type="text"
+          inputMode="decimal"
+          value={text}
+          style={inputStyle}
+          onChange={(e) => {
+            setText(e.target.value);
+            const v = Number(e.target.value);
+            if (Number.isFinite(v) && v > 0) onChange({ [key]: Math.round(v * 100) / 100 });
+          }}
+        />
+      </div>
+    );
+  const flow = (label: string, value: Flow, key: 'takes' | 'gives') => (
+    <div style={rowStyle}>
+      <label style={labelStyle}>{label}</label>
+      <select value={value} style={inputStyle} onChange={(e) => onChange({ [key]: e.target.value })}>
+        <option value="nothing">Nothing</option>
+        <option value="money">Money</option>
+        <option value="goods">Goods</option>
+      </select>
+    </div>
+  );
+  return (
+    <div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Sector</label>
+        <select
+          value={rule.sector}
+          style={inputStyle}
+          onChange={(e) => onChange({ sector: e.target.value, takes: undefined, takeQty: undefined, gives: undefined, giveQty: undefined, giveItem: undefined, needsWorker: undefined, workSec: undefined })}
+        >
+          {SECTORS.map((s) => (
+            <option key={s.value} value={s.value}>
+              {s.label}
+            </option>
+          ))}
+        </select>
+      </div>
+      <p style={hintStyle}>{sectorInfo(rule.sector).title}</p>
+      {home && (
+        <div style={rowStyle}>
+          <label style={labelStyle}>Works at, in order</label>
+          {tasks.map((task, i) => (
+            <div key={i} style={{ display: 'flex', gap: 4, marginBottom: 4 }}>
+              <select value={task} style={inputStyle} onChange={(e) => onChange({ tasks: tasks.map((t, k) => (k === i ? e.target.value : t)) })}>
+                {!workplaces.some((c) => c.id === task) && <option value={task}>(removed)</option>}
+                {workplaces.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+              <button type="button" title="Remove" onClick={() => onChange({ tasks: tasks.filter((_, k) => k !== i) })}>
+                ✕
+              </button>
+            </div>
+          ))}
+          <button type="button" disabled={workplaces.length === 0} onClick={() => onChange({ tasks: [...tasks, workplaces[0]!.id] })}>
+            + Add workplace
+          </button>
+          <p style={hintStyle}>{tasks.length > 0 ? 'Then home, and again.' : 'No workplace: the worker stays home.'} A path must connect each stop.</p>
+        </div>
+      )}
+      {flow('Takes in (by route)', rule.takes, 'takes')}
+      {amount('Input', rule.takes, takeText, setTakeText, 'takeQty')}
+      {flow('Sends out (by route)', rule.gives, 'gives')}
+      {amount('Output', rule.gives, giveText, setGiveText, 'giveQty')}
+      {rule.gives === 'goods' && (
+        <div style={rowStyle}>
+          <label style={labelStyle}>Goods made</label>
+          <input type="text" value={typeof node.config.giveItem === 'string' ? node.config.giveItem : rule.giveItem} style={inputStyle} onChange={(e) => onChange({ giveItem: e.target.value })} />
+        </div>
+      )}
+      {!home && (
+        <label style={{ ...rowStyle, display: 'flex', gap: 6 }}>
+          <input type="checkbox" checked={rule.needsWorker} onChange={(e) => onChange({ needsWorker: e.target.checked })} />
+          <span style={labelStyle}>Only when a worker finishes a shift</span>
+        </label>
+      )}
+      <div style={rowStyle}>
+        <label style={labelStyle}>Door style</label>
+        <select value={node.config.doorStyle === 'swing' ? 'swing' : 'sliding'} style={inputStyle} onChange={(e) => onChange({ doorStyle: e.target.value })}>
+          <option value="sliding">Sliding</option>
+          <option value="swing">Swing</option>
+        </select>
+      </div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>
+          {home ? 'Time at home' : 'Shift length'}: {rule.workSec} s
+        </label>
+        <input type="range" min={1} max={30} step={1} value={rule.workSec} style={{ width: '100%' }} onChange={(e) => onChange({ workSec: Number(e.target.value) })} />
+      </div>
+    </div>
+  );
+}
+
 function SalaryFields({
   node,
   onChange,
@@ -4123,7 +4243,7 @@ function SketchProperties({
         <>
           <div style={sectionTitleStyle}>Convert to path</div>
           <div style={rowStyle}>
-            <label style={labelStyle}>Path style</label>
+            <label style={labelStyle}>Route style</label>
             <select value={style} style={inputStyle} onChange={(e) => setStyle(e.target.value as EdgeStyle)}>
               <option value="transparent">Transparent</option>
               <option value="conveyor">Conveyor</option>
@@ -4366,11 +4486,11 @@ function AnnotationProperties({
   if (annotation.walkway || annotation.office) {
     return (
       <div>
-        <CrowdFields annotationId={annotationId} annotationLayer={annotationLayer} />
+        <CrowdFields key={`crowd-${annotationId}`} annotationId={annotationId} annotationLayer={annotationLayer} graph={graph} />
         <TimingSection annotationId={annotationId} annotationLayer={annotationLayer} cameraScenes={cameraScenes} overlayClock={overlayClock} />
         <div style={sectionTitleStyle}>Danger zone</div>
         <button type="button" onClick={onDelete} style={{ ...smallButtonStyle, width: '100%', color: theme.danger, borderColor: theme.dangerSoft }}>
-          Delete {annotation.walkway ? 'walkway' : 'office'}
+          Delete {annotation.walkway ? 'path' : 'desk scene'}
         </button>
       </div>
     );
@@ -5175,7 +5295,7 @@ function EdgeProperties({
       <div style={sectionTitleStyle}>Logic (design doc §5.4)</div>
       <EdgeLogicFields key={edge.id} edge={edge} graph={graph} floorLayout={floorLayout} objectRegistry={objectRegistry} />
 
-      <div style={sectionTitleStyle}>Path shape (design doc §5.1)</div>
+      <div style={sectionTitleStyle}>Route shape</div>
       {isMultiSegmentPath ? (
         <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5 }}>
           Multi-segment path — {(interiorPoints?.length ?? 0) + 1} legs, converted from a sketch shape. Per-leg
@@ -5315,7 +5435,7 @@ function PathShapeField({ edgeId, floorLayout }: { edgeId: string; floorLayout: 
       ) : (
         <>
           <div style={rowStyle}>
-            <label style={labelStyle}>Path type</label>
+            <label style={labelStyle}>Route type</label>
             <select
               value={pathType}
               style={inputStyle}
@@ -5667,7 +5787,7 @@ function EdgeSkinFields({ edgeId, skinConfig }: { edgeId: string; skinConfig: Sk
   return (
     <>
       <div style={rowStyle}>
-        <label style={labelStyle}>Path style</label>
+        <label style={labelStyle}>Route style</label>
         <select
           value={style}
           style={inputStyle}

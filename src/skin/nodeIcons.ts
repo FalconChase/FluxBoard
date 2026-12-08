@@ -501,6 +501,23 @@ const progressIcon: IconDrawFn = (ctx, cx, cy, size) => {
   ctx.setLineDash([]);
 };
 
+/** Chamber node: a window with a counter under it. */
+const stationIcon: IconDrawFn = (ctx, cx, cy, size) => {
+  const s = size * 0.5;
+  ctx.lineWidth = Math.max(1.5, size * 0.12);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.rect(cx - s * 0.6, cy - s * 0.8, s * 1.2, s * 1.05);
+  ctx.moveTo(cx - s * 0.9, cy + s * 0.55);
+  ctx.lineTo(cx + s * 0.9, cy + s * 0.55);
+  ctx.moveTo(cx - s * 0.65, cy + s * 0.55);
+  ctx.lineTo(cx - s * 0.65, cy + s * 0.9);
+  ctx.moveTo(cx + s * 0.65, cy + s * 0.55);
+  ctx.lineTo(cx + s * 0.65, cy + s * 0.9);
+  ctx.stroke();
+};
+
 /** Currency Exchange: two arrows swapping places. */
 const fxIcon: IconDrawFn = (ctx, cx, cy, size) => {
   const s = size * 0.5;
@@ -548,4 +565,5 @@ export const nodeIcons = {
   orderbook: orderBookIcon,
   progress: progressIcon,
   fx: fxIcon,
+  station: stationIcon,
 } as const;

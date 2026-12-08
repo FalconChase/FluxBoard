@@ -15,7 +15,9 @@ import { aspectLabel, cloneFromTemplate, saveTemplate, templateData, type Templa
 import { CursorStore, ViewStore } from './cursorStore';
 import { createExportAudio, recordingEnd, type ExportAudio, type RecordingEnd } from './exportAudio';
 import { SFX_SILENT, SfxLimiter, SfxTrack, nodeSfx, sfxDurationSec, sfxSamples } from '../skin/sfx';
-import { newOffice, newWalkway } from '../skin/crowd';
+import { newOffice, newWalkway, type Surface } from '../skin/crowd';
+import type { Sector } from '../core/nodes/station';
+import { snapHome } from '../skin/commute';
 import { NODE_SOUND_UNDER_VOICE, VoiceActivity } from './voiceDuck';
 import { playSfxAloud } from './sfxPlayer';
 import {
@@ -318,6 +320,8 @@ function defaultConfigFor(kind: NodeKind): Record<string, unknown> {
     // The simulator starts off: the chart only moves with real orders.
     case 'orderbook':
       return { symbol: 'ACME', startPrice: 100, candleTicks: 4, simulator: false, chartStyle: 'candles', showDepth: true, cardView: 'both', ladderStyle: 'blocks', ladderLayout: 'vertical', cardSide: 'above', currencyLabel: 'dollar' };
+    case 'station':
+      return { sector: 'commercial' };
     case 'fx':
       return { mode: 'set', base: 'dollar', quote: 'yen', rate: 150, stepPct: 1, reserves: 1000, breakJumpPct: 20, cardSide: 'above', cardWidth: 380, cardHeight: 260 };
     // 'auto' takes the symbol from whatever is tracked.
@@ -582,6 +586,7 @@ const EXPORT_INFO_POLL_MS = 500;
 export function App() {
   const graph = useMemo(() => buildDemoGraph(), []);
   const floorLayout = useMemo(() => buildDemoFloorLayout(), []);
+  floorLayout.isChamber = (id) => graph.getNode(id)?.kind === 'station';
   // 2026-09-10 ("the ports are named according to compass"): the demo
   // graph's edges above are hand-authored with the same pre-migration
   // sourcePort/targetPort (0/1 picked by hand, not by anchor) every
@@ -934,7 +939,9 @@ export function App() {
   // sideward"): LeftPanel shows a full tool list when a "More" (or
   // "Scenes") tile asks for it. 'none' = no rail, the canvas gets the
   // width. Changing ribbon tab closes it, except onto INSERT.
-  const [leftPanelView, setLeftPanelView] = useState<'icons' | 'nodes' | 'paths' | 'modify' | 'cameraScenes' | 'objects' | 'none'>('none');
+  const [leftPanelView, setLeftPanelView] = useState<'icons' | 'nodes' | 'paths' | 'modify' | 'chambers' | 'walks' | 'cameraScenes' | 'objects' | 'none'>('none');
+  /** Which window the next chamber node placed will be. */
+  const [sector, setSector] = useState<Sector>('residential');
   const [armedEdgeStyle, setArmedEdgeStyle] = useState<EdgeStyle | null>(null);
   // Planning sketches (Falcon, 2026-09-03): pure visual scratch lines,
   // no simulation meaning, not tied to any node — sketchArmed mirrors
@@ -2719,8 +2726,11 @@ export function App() {
       return;
     }
     const id = `user-node-${nextIdRef.current++}`;
-    graph.addNode({ id, kind, config: { ...defaultConfigFor(kind), ...(kind === 'orderbook' ? newListing() : {}) } });
-    floorLayout.setNodePosition(id, worldPoint);
+    graph.addNode({ id, kind, config: { ...defaultConfigFor(kind), ...(kind === 'orderbook' ? newListing() : {}), ...(kind === 'station' ? { sector } : {}) } });
+    // A home placed beside another shares its wall.
+    const homes = graph.getAllNodes().flatMap((n) => (n.id !== id && n.kind === 'station' && n.config.sector === 'residential' ? [floorLayout.getNodePosition(n.id)!] : []));
+    const snapped = kind === 'station' && sector === 'residential' ? snapHome(worldPoint, homes) : undefined;
+    floorLayout.setNodePosition(id, snapped ?? worldPoint);
     updateSelection({ type: 'node', id });
     setPlacementKind(null);
   }
@@ -3216,6 +3226,12 @@ export function App() {
   // canvas's pointer state machine never has to decide which one
   // wins (FBP014, 2026-09-05: folded Multi-select/Pan into the same
   // pattern already established for the first three).
+  function handleArmStation(next: Sector): void {
+    const same = placementKind === 'station' && sector === next;
+    setSector(next);
+    handleArmNodeKind(same ? null : 'station');
+  }
+
   function handleArmNodeKind(kind: NodeKind | null): void {
     setArmedEdgeStyle(null);
     setSketchArmed(false);
@@ -3336,7 +3352,7 @@ export function App() {
       | { kind: 'text' }
       | { kind: 'calendar' }
       | { kind: 'callout' }
-      | { kind: 'walkway' }
+      | { kind: 'walkway'; surface?: Surface }
       | { kind: 'office' }
       | { kind: 'custom'; customIconId: string },
     position: Point,
@@ -3371,7 +3387,7 @@ export function App() {
     } else if (payload.kind === 'calendar') {
       annotationLayer.add({ id, position, kind: 'calendar' });
     } else if (payload.kind === 'walkway') {
-      annotationLayer.add({ id, position, kind: 'walkway', walkway: newWalkway() });
+      annotationLayer.add({ id, position, kind: 'walkway', walkway: newWalkway(payload.surface) });
     } else if (payload.kind === 'office') {
       annotationLayer.add({ id, position, kind: 'office', office: newOffice() });
     } else if (payload.kind === 'text') {
@@ -4185,6 +4201,10 @@ export function App() {
         onShowMoreNodes={() => setLeftPanelView('nodes')}
         onShowMorePaths={() => setLeftPanelView('paths')}
         onShowMoreModify={() => setLeftPanelView('modify')}
+        onShowMoreChambers={() => setLeftPanelView('chambers')}
+        onShowMorePeoplePaths={() => setLeftPanelView('walks')}
+        armedStation={placementKind === 'station' ? sector : null}
+        onArmStation={handleArmStation}
         onShowCameraScenes={() => setLeftPanelView('cameraScenes')}
         onShowObjects={toggleObjectsPanel}
         objectsShown={leftPanelView === 'objects'}
@@ -4217,6 +4237,8 @@ export function App() {
             },
           }}
           onClose={() => setLeftPanelView('none')}
+          armedStation={placementKind === 'station' ? sector : null}
+          onArmStation={handleArmStation}
           cameraScenes={cameraScenes}
           activeCameraSceneId={selectedCameraSceneId}
           onSaveCameraScene={handleSaveCameraScene}

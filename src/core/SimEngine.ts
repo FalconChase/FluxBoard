@@ -1,3 +1,4 @@
+import { PEOPLE_KEY, stepPeople, type PeopleMap, type Workers } from './people';
 import { BURST_LAG } from './nodes/burst';
 import { GraphModel } from './GraphModel';
 import { NodeRuntimeStateStore } from './NodeRuntimeState';
@@ -90,6 +91,8 @@ export class SimEngine {
    * project-wide setting so every node agrees what day it is. */
   private dayProgress = 0;
   secondsPerDayProvider: () => number = () => 1;
+  /** Where people can walk, from whoever knows the board. None = nobody. */
+  peopleMapProvider: () => PeopleMap | undefined = () => undefined;
   private itemIdSeq = 0;
   private events: SimEvent[] = [];
   /** Cues the sim fires itself, in tick order, so a take replays exactly. */
@@ -128,7 +131,7 @@ export class SimEngine {
       this.items.set(inFlight.item.id, inFlight);
     }
     for (const [id, st] of Object.entries(snap.nodeStates ?? {})) {
-      if (this.graph.getNode(id) || id.startsWith(ANNOTATION_KEY) || id === SIM_KEY) this.runtime.set(id, st);
+      if (this.graph.getNode(id) || id.startsWith(ANNOTATION_KEY) || id === SIM_KEY || id === PEOPLE_KEY) this.runtime.set(id, st);
     }
   }
 
@@ -186,7 +189,7 @@ export class SimEngine {
     if (!node || !reset) return;
     const state = this.runtime.get(node.id) ?? {};
     const emptied: Record<string, unknown> = { ...state, balance: 0 };
-    for (const field of ['queue', 'returned', 'stuckReturned']) if (Array.isArray(state[field])) emptied[field] = [];
+    for (const field of ['queue', 'returned', 'stuckReturned', 'outbox']) if (Array.isArray(state[field])) emptied[field] = [];
     if (typeof state.pending === 'number') emptied.pending = 0;
     this.runtime.set(node.id, emptied);
   }
@@ -291,9 +294,26 @@ export class SimEngine {
     this.tickArrivals.clear();
     this.advanceItems(dt);
     this.deliverArrivals(itemSizeOf);
+    this.stepPeople();
     this.runPerTickHooks(dt, itemSizeOf);
     if (itemSizeOf) this.enforceItemSpacing(itemSizeOf);
     this.tickCount += 1;
+  }
+
+  getWorkers(): Workers {
+    return (this.runtime.get(PEOPLE_KEY)?.workers as Workers | undefined) ?? {};
+  }
+
+  /** Before the node hooks, so a payment handed over leaves the same tick. */
+  private stepPeople(): void {
+    const map = this.peopleMapProvider();
+    if (!map || (map.workers.length === 0 && !this.runtime.get(PEOPLE_KEY))) return;
+    const world = {
+      getNode: (id: string) => this.graph.getNode(id),
+      getState: (id: string) => this.runtime.get(id) ?? {},
+      setState: (id: string, state: Record<string, unknown>) => this.runtime.set(id, state),
+    };
+    this.runtime.set(PEOPLE_KEY, { workers: stepPeople(map, this.getWorkers(), world, this.tickCount + 1) });
   }
 
   private advanceItems(dt: number): void {

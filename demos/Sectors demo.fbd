@@ -1,0 +1,366 @@
+{
+ "format": "fluxboard-project",
+ "name": "Sectors demo",
+ "saved": {
+  "version": 1,
+  "nodes": [
+   {
+    "id": "farm",
+    "kind": "station",
+    "config": {
+     "sector": "agricultural",
+     "currencyLabel": "dollar",
+     "doorStyle": "swing"
+    }
+   },
+   {
+    "id": "fac",
+    "kind": "station",
+    "config": {
+     "sector": "industrial",
+     "currencyLabel": "dollar",
+     "takeQty": 1
+    }
+   },
+   {
+    "id": "shop",
+    "kind": "station",
+    "config": {
+     "sector": "commercial",
+     "currencyLabel": "dollar",
+     "doorStyle": "swing"
+    }
+   },
+   {
+    "id": "off",
+    "kind": "station",
+    "config": {
+     "sector": "office",
+     "currencyLabel": "dollar"
+    }
+   },
+   {
+    "id": "h1",
+    "kind": "station",
+    "config": {
+     "sector": "residential",
+     "currencyLabel": "dollar",
+     "tasks": [
+      "farm",
+      "fac"
+     ]
+    }
+   },
+   {
+    "id": "h2",
+    "kind": "station",
+    "config": {
+     "sector": "residential",
+     "currencyLabel": "dollar",
+     "tasks": [
+      "shop"
+     ]
+    }
+   },
+   {
+    "id": "h3",
+    "kind": "station",
+    "config": {
+     "sector": "residential",
+     "currencyLabel": "dollar",
+     "tasks": [
+      "off"
+     ]
+    }
+   },
+   {
+    "id": "sal",
+    "kind": "salary",
+    "config": {
+     "periodPreset": "custom",
+     "customDays": 8,
+     "amount": 100,
+     "itemType": "money",
+     "currencyLabel": "dollar"
+    }
+   },
+   {
+    "id": "acc",
+    "kind": "account",
+    "config": {
+     "currencyLabel": "dollar"
+    }
+   }
+  ],
+  "edges": [
+   {
+    "id": "e1",
+    "source": "farm",
+    "target": "fac",
+    "sourcePort": 0,
+    "targetPort": 4,
+    "flowRate": 0.25,
+    "active": true
+   },
+   {
+    "id": "e2",
+    "source": "fac",
+    "target": "shop",
+    "sourcePort": 0,
+    "targetPort": 4,
+    "flowRate": 0.25,
+    "active": true
+   },
+   {
+    "id": "e3",
+    "source": "sal",
+    "target": "off",
+    "sourcePort": 0,
+    "targetPort": 4,
+    "flowRate": 0.25,
+    "active": true
+   },
+   {
+    "id": "e4",
+    "source": "off",
+    "target": "h1",
+    "sourcePort": 0,
+    "targetPort": 4,
+    "flowRate": 0.25,
+    "active": true
+   },
+   {
+    "id": "e5",
+    "source": "shop",
+    "target": "acc",
+    "sourcePort": 0,
+    "targetPort": 4,
+    "flowRate": 0.25,
+    "active": true
+   }
+  ],
+  "nodePositions": {
+   "farm": {
+    "x": -420,
+    "y": -110
+   },
+   "fac": {
+    "x": -150,
+    "y": -110
+   },
+   "shop": {
+    "x": 380,
+    "y": -110
+   },
+   "off": {
+    "x": -250,
+    "y": 170
+   },
+   "h1": {
+    "x": -20,
+    "y": 170
+   },
+   "h2": {
+    "x": 90,
+    "y": 170
+   },
+   "h3": {
+    "x": 200,
+    "y": 170
+   },
+   "sal": {
+    "x": -470,
+    "y": 170
+   },
+   "acc": {
+    "x": 560,
+    "y": -110
+   }
+  },
+  "edgeGeometry": {
+   "e1": {
+    "sourceAnchor": 0,
+    "targetAnchor": 4,
+    "bow": 0
+   },
+   "e2": {
+    "sourceAnchor": 0,
+    "targetAnchor": 4,
+    "bow": 0
+   },
+   "e3": {
+    "sourceAnchor": 0,
+    "targetAnchor": 4,
+    "bow": 0
+   },
+   "e4": {
+    "sourceAnchor": 0,
+    "targetAnchor": 4,
+    "bow": 0
+   },
+   "e5": {
+    "sourceAnchor": 0,
+    "targetAnchor": 4,
+    "bow": 0
+   }
+  },
+  "nodeSkin": {},
+  "edgeSkin": {
+   "e1": {
+    "style": "conveyor"
+   },
+   "e2": {
+    "style": "conveyor"
+   },
+   "e3": {
+    "style": "conveyor"
+   },
+   "e4": {
+    "style": "conveyor"
+   },
+   "e5": {
+    "style": "conveyor"
+   }
+  },
+  "sketches": [],
+  "annotations": [
+   {
+    "id": "a",
+    "kind": "walkway",
+    "position": {
+     "x": 0,
+     "y": 0
+    },
+    "walkway": {
+     "points": [
+      {
+       "x": -20,
+       "y": 170
+      },
+      {
+       "x": -420,
+       "y": -110
+      }
+     ],
+     "people": 1,
+     "style": "picto",
+     "height": 60,
+     "pace": 2,
+     "surface": "standard",
+     "showInVideo": true
+    }
+   },
+   {
+    "id": "b",
+    "kind": "walkway",
+    "position": {
+     "x": 0,
+     "y": 0
+    },
+    "walkway": {
+     "points": [
+      {
+       "x": -420,
+       "y": -110
+      },
+      {
+       "x": -150,
+       "y": -110
+      }
+     ],
+     "people": 1,
+     "style": "picto",
+     "height": 60,
+     "pace": 2,
+     "surface": "standard",
+     "showInVideo": true
+    }
+   },
+   {
+    "id": "c",
+    "kind": "walkway",
+    "position": {
+     "x": 0,
+     "y": 0
+    },
+    "walkway": {
+     "points": [
+      {
+       "x": -150,
+       "y": -110
+      },
+      {
+       "x": -20,
+       "y": 170
+      }
+     ],
+     "people": 1,
+     "style": "picto",
+     "height": 60,
+     "pace": 2,
+     "surface": "standard",
+     "showInVideo": true
+    }
+   },
+   {
+    "id": "d",
+    "kind": "walkway",
+    "position": {
+     "x": 0,
+     "y": 0
+    },
+    "walkway": {
+     "points": [
+      {
+       "x": 90,
+       "y": 170
+      },
+      {
+       "x": 380,
+       "y": -110
+      }
+     ],
+     "people": 1,
+     "style": "picto",
+     "height": 60,
+     "pace": 2,
+     "surface": "standard",
+     "showInVideo": true
+    }
+   },
+   {
+    "id": "e",
+    "kind": "walkway",
+    "position": {
+     "x": 0,
+     "y": 0
+    },
+    "walkway": {
+     "points": [
+      {
+       "x": -250,
+       "y": 170
+      },
+      {
+       "x": -20,
+       "y": 170
+      }
+     ],
+     "people": 1,
+     "style": "picto",
+     "height": 60,
+     "pace": 2,
+     "surface": "standard",
+     "showInVideo": true
+    }
+   }
+  ],
+  "settings": {
+   "gridSpacing": 8,
+   "tickIntervalMs": 400,
+   "canvasBackground": "dark",
+   "secondsPerDay": 1,
+   "showGrid": false
+  }
+ }
+}

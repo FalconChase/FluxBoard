@@ -234,6 +234,8 @@ export const NATURAL_PORT_CAPACITY: Record<NodeKind, PortCapacity> = {
   /** Currency Exchange: money in from either side, one path out per side.
    * Links to a Progress Graph are counted apart. */
   fx: { maxOutputs: 2, maxWireOutputs: 2 },
+  /** Chamber node: money in at a Payroll window, out of a Cashier. */
+  station: {},
   /** Operation (build prompt, 2026-09-17): exactly 2 signal-in ports
    * (Input A, Input B — build prompt's own explicit "no more than two
    * inputs per node" non-goal), no real item port at all. 3 outputs,

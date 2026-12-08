@@ -63,7 +63,8 @@ export function IconLibraryPanel({ onBack }: IconLibraryPanelProps) {
         placeholder="Search icons…"
         style={{ fontSize: 12, padding: '4px 6px', borderRadius: 4, border: `1px solid ${theme.borderStrong}`, background: theme.bgPanel2, color: theme.text1 }}
       />
-      {ANNOTATION_ICON_CATEGORIES.map((cat) => {
+      {/* The marker set is not offered; boards that already hold one still draw it. */}
+      {ANNOTATION_ICON_CATEGORIES.filter((cat) => cat.id !== 'markers').map((cat) => {
         const kinds = cat.kinds.filter((k) => !q || ANNOTATION_ICON_LABEL[k].toLowerCase().includes(q) || cat.label.toLowerCase().includes(q));
         if (kinds.length === 0) return null;
         return (

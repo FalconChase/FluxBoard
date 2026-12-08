@@ -277,6 +277,12 @@ export function working(ms: number): Rig {
   return blend(typing, thought, pondering);
 }
 
+/** Standing, a hand held out to give or take something. */
+export function reaching(ms: number): Rig {
+  const stand = idle(REST.stand, ms);
+  return { ...stand, head: bend(stand.head, 0.12), armFront: REST.sit.armFront };
+}
+
 /** A pose held still, but alive. */
 export function resting(pose: PersonPose, ms: number, keen = 1): Rig {
   if (pose === 'sit') return seated(REST.sit, ms);

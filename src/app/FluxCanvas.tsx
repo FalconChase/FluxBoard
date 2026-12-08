@@ -1,3 +1,4 @@
+import { getBadgeCount } from '../skin/nodeSkin';
 import { nowMs } from './timeSource';
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import { Camera, type Viewport } from '../floor/camera';
@@ -63,8 +64,12 @@ import {
 } from '../skin/pathSkin';
 import { drawGlow } from '../skin/glowStream';
 import { isMiniShape } from '../skin/miniItems';
-import { along, lineLength, officeLayout, walkwayPoints, type Office, type Walkway } from '../skin/crowd';
+import { SURFACES, along, lineLength, officeLayout, walkwayPoints, type Office, type Surface, type Walkway } from '../skin/crowd';
 import { drawCrowd } from '../skin/crowdDraw';
+import { stationRect, STATION_H, STATION_W, chamberWall, commuteActors, commuteLines, peopleMap, snapHome, type Board } from '../skin/commute';
+import { drawStation } from '../skin/stationDraw';
+import { sharedDoors, track } from '../skin/track';
+import { sectorInfo, stationGoods, stationSettings } from '../core/nodes/station';
 import { STRIDE_PER_SIZE, isPersonShape, personInk } from '../skin/people';
 import type { Gait } from '../skin/peopleRig';
 import { octagonVertices, isPointInOctagon, octagonPortAnchor, octagonPortDirection } from '../skin/octagon';
@@ -268,7 +273,7 @@ interface FluxCanvasProps {
       | { kind: 'text' }
       | { kind: 'calendar' }
       | { kind: 'callout' }
-      | { kind: 'walkway' }
+      | { kind: 'walkway'; surface?: Surface }
       | { kind: 'office' }
       | { kind: 'custom'; customIconId: string },
     worldPoint: Point,
@@ -924,6 +929,28 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
 
     const engine = new SimEngine(graph);
     engine.secondsPerDayProvider = () => secondsPerDayRef.current;
+    /** The paths and chamber nodes workers go between. */
+    const commuteBoard = (): Board => ({
+      walkways: annotationLayer.getAll().flatMap((a) => (a.walkway ? [{ ...a.walkway, id: a.id, position: a.position }] : [])),
+      stations: graph.getAllNodes().flatMap((n) => {
+        const position = n.kind === 'station' ? floorLayout.getNodePosition(n.id) : undefined;
+        return position ? [{ id: n.id, position, config: n.config }] : [];
+      }),
+    });
+    /** A path as it is drawn: a track into the middle of each chamber wall. */
+    const trackOf = (walkway: Walkway) => {
+      const rooms = [
+        ...commuteBoard().stations.map(chamberWall),
+        ...annotationLayer.getAll().flatMap((a) => (a.office ? [officeLayout({ ...a.office, id: a.id, position: a.position })] : [])),
+      ];
+      const { points, doors } = track(walkwayPoints(walkway), rooms);
+      return { walkway: { ...walkway, position: { x: 0, y: 0 }, points }, doors };
+    };
+    const tickSec = tickIntervalMs / 1000;
+    engine.peopleMapProvider = () => {
+      const board = commuteBoard();
+      return board.stations.length > 0 ? peopleMap(board, tickSec) : undefined;
+    };
     if (pendingSimRef.current) engine.importState(pendingSimRef.current);
     engineRef.current = engine;
     const driver = new InterpolatedSimDriver(engine, tickIntervalMs);
@@ -1181,7 +1208,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         .filter((e): e is { n: NodeDef; pos: Point } => e.pos !== undefined)
         .sort((a, b) => skinConfig.getNodeZIndex(b.n.id) - skinConfig.getNodeZIndex(a.n.id));
       for (const { n, pos } of candidates) {
-        if (isPointInOctagon(worldPoint, octagonVertices(pos, NODE_RADIUS))) return n.id;
+        if (n.kind === 'station') {
+          if (Math.abs(worldPoint.x - pos.x) <= STATION_W / 2 && Math.abs(worldPoint.y - pos.y) <= STATION_H / 2) return n.id;
+        } else if (isPointInOctagon(worldPoint, octagonVertices(pos, NODE_RADIUS))) return n.id;
       }
       // A chart card is part of its node.
       for (const { n, pos } of candidates) {
@@ -1430,7 +1459,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           continue;
         }
         if (a.walkway) {
-          const points = walkwayPoints(asWalkway(a));
+          const points = trackOf(asWalkway(a)).walkway.points;
           const length = lineLength(points);
           const reach = WALKWAY_HANDLE_PX / camera.zoom;
           for (let d = 0; d <= length; d += reach / 2) {
@@ -2353,21 +2382,34 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
               ? iconAnimator.continuous(elapsedMs)
               : iconAnimator.triggered(node.id, state, elapsedMs)
             : undefined;
-        drawNode(
-          ctx!,
-          node,
-          state,
-          screen,
-          r,
-          camera.zoom,
-          nodeIconSkin,
-          isDimmedSource,
-          !clean && showNodeWarningsRef.current && node.config.showWarning !== false,
-          iconAnim,
-          !clean,
-          nodeCharacterArt(node.id, nodeFrames, screen),
-          { animator: numberAnimator, elapsedMs },
-        );
+        if (node.kind === 'station') {
+          const { sector, takes } = stationSettings(node.config);
+          const money = getBadgeCount(node, state);
+          drawStation(ctx!, screen, camera.zoom, {
+            title: sectorInfo(sector).label.toUpperCase(),
+            held: takes === 'money' ? String(money ?? '') : takes === 'goods' ? `${stationGoods(state)} in stock` : '',
+            sector,
+            color: sectorInfo(sector).color,
+            tone: boardTone(CANVAS_THEMES[canvasBackgroundRef.current].background),
+            selected: !clean && selectionRef.current?.type === 'node' && selectionRef.current.id === node.id,
+          });
+        } else {
+          drawNode(
+            ctx!,
+            node,
+            state,
+            screen,
+            r,
+            camera.zoom,
+            nodeIconSkin,
+            isDimmedSource,
+            !clean && showNodeWarningsRef.current && node.config.showWarning !== false,
+            iconAnim,
+            !clean,
+            nodeCharacterArt(node.id, nodeFrames, screen),
+            { animator: numberAnimator, elapsedMs },
+          );
+        }
         if (!clean && skinConfig.getNodeLocked(node.id)) {
           drawNodeLockBadge(ctx!, screen, r, camera.zoom);
         }
@@ -2504,21 +2546,33 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       const all = annotationLayer.getAll();
       // Scenery people go under the other annotations, as one layer.
       const scenery = all.filter((a) => a.walkway || a.office);
-      if (scenery.length > 0) {
+      const board = commuteBoard();
+      if (scenery.length > 0 || board.stations.length > 0) {
         const shown = new Map(scenery.flatMap((a) => {
           const display = displayOf(a);
           return display ? [[a.id, display.dimmed ? ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA : 1] as const] : [];
         }));
         const visible = scenery.filter((a) => shown.has(a.id));
         const picked = sel?.type === 'annotation' ? sel.id : undefined;
-        drawCrowd(ctx!, visible.filter((a) => a.walkway).map(asWalkway), visible.filter((a) => a.office).map(asOffice), driver.getClockMs() / 1000, {
+        const lines = commuteLines(board);
+        // People are drawn a tick behind, like the items on the routes.
+        const actors = commuteActors(board, engine.getWorkers(), driver.getClockMs() / tickIntervalMs - 1, tickSec);
+        const tracks = visible.filter((a) => a.walkway).map((a) => trackOf(asWalkway(a)));
+        const commute = {
+          actors,
+          doors: [...sharedDoors(board.stations.map(chamberWall)), ...tracks.filter((t) => !clean || t.walkway.showInVideo).flatMap((t) => t.doors)],
+          walls: board.stations.map((s) => stationRect(s.position)),
+          walkwayIds: new Set(lines.map((l) => l.walkway.id)),
+          officeIds: new Set<string>(),
+        };
+        drawCrowd(ctx!, tracks.map((t) => t.walkway), visible.filter((a) => a.office).map(asOffice), driver.getClockMs() / 1000, {
           toScreen: (p) => camera.worldToScreen(p, viewport),
           zoom: camera.zoom,
           tone: boardTone(CANVAS_THEMES[canvasBackgroundRef.current].background),
           clean,
           selectedId: clean ? undefined : picked,
           alphaOf: (id) => shown.get(id) ?? 1,
-        });
+        }, commute);
         const line = visible.find((a) => a.id === picked && a.walkway);
         if (line && !clean) {
           ctx!.save();
@@ -3897,6 +3951,14 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // sketch-move above.
         onSelectRef.current({ type: 'annotation', id: pendingAnnotationHitId });
       } else if (pointerMode === 'move' && pendingNodeHitId) {
+        // A home let go beside another settles against it.
+        const moved = graph.getNode(pendingNodeHitId);
+        const from = floorLayout.getNodePosition(pendingNodeHitId);
+        if (from && moved?.kind === 'station' && stationSettings(moved.config).sector === 'residential') {
+          const homes = commuteBoard().stations.filter((n) => n.id !== moved.id && stationSettings(n.config).sector === 'residential');
+          const at = snapHome(from, homes.map((n) => n.position));
+          if (at) floorLayout.setNodePosition(moved.id, at);
+        }
         // 2026-09-19 (routing/layers/elevator build prompt, mutual
         // route-separation follow-up): a node-drag release is one of
         // Falcon's approved "settle" points -- every pcb-routed edge
@@ -4213,9 +4275,13 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         onDropAnnotationRef.current({ kind: 'calendar' }, worldPoint);
         return;
       }
-      for (const kind of ['walkway', 'office'] as const) {
-        if (!e.dataTransfer?.getData(`application/x-fluxboard-annotation-${kind}`)) continue;
-        onDropAnnotationRef.current({ kind }, worldPoint);
+      const surface = e.dataTransfer?.getData('application/x-fluxboard-annotation-walkway');
+      if (surface) {
+        onDropAnnotationRef.current({ kind: 'walkway', surface: SURFACES.find((s) => s.value === surface)?.value }, worldPoint);
+        return;
+      }
+      if (e.dataTransfer?.getData('application/x-fluxboard-annotation-office')) {
+        onDropAnnotationRef.current({ kind: 'office' }, worldPoint);
         return;
       }
       if (e.dataTransfer?.getData('application/x-fluxboard-annotation-callout')) {

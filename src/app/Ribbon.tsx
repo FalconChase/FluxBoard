@@ -1,3 +1,5 @@
+import { SECTORS, sectorInfo, type Sector } from '../core/nodes/station';
+import { SURFACES, type Surface } from '../skin/crowd';
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { NodeKind } from '../core/types';
@@ -96,7 +98,9 @@ export const MARKET_NODE_KINDS: NodeKind[] = ['orderbook', 'progress', 'agent', 
  * caller that just needs "every node kind" without caring which
  * category it's in (nothing in this file needs that today; the two
  * lists above are what NodesOverflowPanel actually renders). */
-export const NODE_KINDS: NodeKind[] = [...BASIC_NODE_KINDS, ...COMPOUND_NODE_KINDS, ...ECONOMICS_NODE_KINDS, ...MARKET_NODE_KINDS];
+/** Nodes that belong to the people side of the board. */
+export const PEOPLE_NODE_KINDS: NodeKind[] = ['station'];
+export const NODE_KINDS: NodeKind[] = [...BASIC_NODE_KINDS, ...COMPOUND_NODE_KINDS, ...ECONOMICS_NODE_KINDS, ...MARKET_NODE_KINDS, ...PEOPLE_NODE_KINDS];
 /** Falcon, 2026-09-09 ("only show 4 icons... more or all will be
  * shown on the side panel", extended to Nodes/Paths/Modify "for
  * uniformity"): the 4 most-used node kinds shown in the ribbon row
@@ -127,16 +131,72 @@ export const EDGE_STYLES: { style: EdgeStyle; label: string; color: string }[] =
   { style: 'glow', label: 'Glow stream', color: '#ff7056' },
 ];
 
+const KEPT_EDGE_STYLES: EdgeStyle[] = ['transparent', 'copper', 'glow', 'trace'];
+
+/** On the ribbon itself; the rest of the sectors are under More. */
+const RIBBON_SECTORS: Sector[] = ['residential', 'commercial', 'industrial', 'office'];
+
+const STORAGE_BUTTON_TITLE = 'Storage chamber: coming soon';
+
+function SectorIcon({ sector, size }: { sector: Sector; size: number }) {
+  const { color, label } = sectorInfo(sector);
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+      <rect x={2} y={4} width={20} height={16} rx={2} fill={color} />
+      <text x={12} y={16.5} textAnchor="middle" fontSize={12} fontWeight={800} fill="#fff" fontFamily="system-ui, sans-serif">
+        {label[0]}
+      </text>
+    </svg>
+  );
+}
+
+/** "More" for the Chambers and Paths groups. */
+export function PeopleOverflowPanel({
+  show,
+  armedStation,
+  onArmStation,
+  onBack,
+}: {
+  show: 'chambers' | 'walks';
+  armedStation: Sector | null;
+  onArmStation: (mode: Sector) => void;
+  onBack: () => void;
+}) {
+  return (
+    <div style={overflowPanelListStyle}>
+      <button type="button" onClick={onBack} style={overflowBackButtonStyle}>
+        ✕ Close panel
+      </button>
+      <div style={overflowSectionLabelStyle}>{show === 'chambers' ? 'All chambers' : 'All people paths'}</div>
+      {show === 'chambers' ? (
+        <>
+          {SECTORS.map(({ value, label, title }) => (
+            <OverflowRowButton key={value} preview={<SectorIcon sector={value} size={24} />} label={label} title={title} active={armedStation === value} onClick={() => onArmStation(value)} />
+          ))}
+          <OverflowRowButton preview={<ObjectsIcon />} label="Storage (coming soon)" title={STORAGE_BUTTON_TITLE} active={false} onClick={() => {}} />
+          <SceneryButton kind="office" label="Desk scene" title="Drag onto the board: a decorative room of desks, with no routes" />
+        </>
+      ) : (
+        SURFACES.map(({ value, label }) => <SceneryButton key={value} kind="walkway" surface={value} label={label} title={`Drag onto the board: a ${label.toLowerCase()} path for people`} />)
+      )}
+    </div>
+  );
+}
+
 const TABS: { tab: RibbonTab; label: string }[] = [
   { tab: 'home', label: 'Home' },
   { tab: 'insert', label: 'Insert' },
   { tab: 'view', label: 'View' },
   { tab: 'manage', label: 'Manage' },
-  { tab: 'layers', label: 'Layers' },
+  { tab: 'layers', label: 'Design' },
   { tab: 'tools', label: 'Tools' },
 ];
 
 interface RibbonProps {
+  onShowMoreChambers: () => void;
+  onShowMorePeoplePaths: () => void;
+  armedStation: Sector | null;
+  onArmStation: (mode: Sector) => void;
   /** Title-strip project name (Falcon, 2026-09-04, comparing the port
    * against the mockup: "the rest are kind of missing" — the mockup's
    * title strip reads "FluxBoard — <project name>", centered). Null
@@ -459,6 +519,10 @@ export function Ribbon({
   onShowMoreNodes,
   onShowMorePaths,
   onShowMoreModify,
+  onShowMoreChambers,
+  onShowMorePeoplePaths,
+  armedStation,
+  onArmStation,
   onShowCameraScenes,
   onShowObjects,
   objectsShown,
@@ -556,11 +620,11 @@ export function Ribbon({
               </div>
             </RibbonGroup>
             <RibbonGroup
-              title="Paths"
-              info='The plain path styles show here — click "More" for Sketch and the full set.'
+              title="Routes"
+              info='Routes carry money and items between nodes. Click "More" for Sketch and the full set.'
             >
               <div style={{ display: 'flex', gap: 4 }}>
-                {EDGE_STYLES.map(({ style, label, color }) => (
+                {KEPT_EDGE_STYLES.map((kept) => EDGE_STYLES.find((e) => e.style === kept)!).map(({ style, label, color }) => (
                   <PathSwatchButton
                     key={style}
                     edgeStyle={style}
@@ -570,17 +634,23 @@ export function Ribbon({
                     onClick={() => onArmEdgeStyle(armedEdgeStyle === style ? null : style)}
                   />
                 ))}
-                <MoreTileButton label="More" title="Show every path style (including Sketch) in the left panel" onClick={onShowMorePaths} />
+                <MoreTileButton label="More" title="Show every route style (including Sketch) in the left panel" onClick={onShowMorePaths} />
               </div>
             </RibbonGroup>
-            <RibbonGroup title="Objects">
-              <div style={{ display: 'flex', gap: 4 }}>
-                <RibbonIconButton
-                  label="Items"
-                  title="Manage item types — shape, size, color"
-                  onClick={onOpenObjectsManager}
-                  icon={<ObjectsIcon />}
-                />
+            <RibbonGroup title="Chambers" info="The five sectors. Click one, then click the board. Draw routes to move money and goods, and paths for workers. Agricultural and Payroll are under More; Storage is not built yet.">
+              <div style={{ display: 'flex', gap: 4, alignItems: 'flex-start' }}>
+                {RIBBON_SECTORS.map((value) => (
+                  <RibbonIconButton key={value} label={sectorInfo(value).label} title={`${sectorInfo(value).title}. Click, then click the board.`} active={armedStation === value} onClick={() => onArmStation(value)} icon={<SectorIcon sector={value} size={22} />} />
+                ))}
+                <MoreTileButton label="More" title="Show every chamber in the left panel" onClick={onShowMoreChambers} />
+              </div>
+            </RibbonGroup>
+            <RibbonGroup title="Paths" info="Where people walk. Drag a path onto the board, then drag each end into a chamber.">
+              <div style={{ display: 'flex', gap: 4, alignItems: 'flex-start' }}>
+                {SURFACES.map(({ value, label }) => (
+                  <SceneryButton key={value} kind="walkway" surface={value} label={label} title={`Drag onto the board: a ${label.toLowerCase()} path for people`} />
+                ))}
+                <MoreTileButton label="More" title="Show every people path in the left panel" onClick={onShowMorePeoplePaths} />
               </div>
             </RibbonGroup>
             <RibbonGroup
@@ -693,7 +763,7 @@ export function Ribbon({
                 <RibbonToggleButton label="Snap to grid" hint="F8" active={snapToGrid} onClick={onToggleSnapToGrid} />
               </div>
             </RibbonGroup>
-            <RibbonGroup title="Paths">
+            <RibbonGroup title="Routes">
               <RibbonToggleButton
                 label="Show direction"
                 active={showPathDirection}
@@ -755,9 +825,6 @@ export function Ribbon({
               info='Drag an icon onto the canvas to drop a free-floating annotation there (no simulation meaning) — select it afterward to type a label or move it. Click "More" for the full set.'
             >
               <div style={{ display: 'flex', gap: 4 }}>
-                {(['marker', 'warning', 'info', 'arrow'] as const).map((kind) => (
-                  <AnnotationSwatchButton key={kind} kind={kind} />
-                ))}
                 <MoreTileButton label="More" title="Show every built-in icon in the left panel" onClick={onShowMoreIcons} />
               </div>
             </RibbonGroup>
@@ -775,12 +842,6 @@ export function Ribbon({
                   <DefaultSecondsInput label="Image (s)" value={mediaDefaults.imageSec} onCommit={(imageSec) => onMediaDefaultsChange({ ...mediaDefaults, imageSec })} />
                   <DefaultSecondsInput label="GIF/clip (s)" value={mediaDefaults.clipSec} onCommit={(clipSec) => onMediaDefaultsChange({ ...mediaDefaults, clipSec })} />
                 </div>
-              </div>
-            </RibbonGroup>
-            <RibbonGroup title="People world" info="Scenery, not data. Drag an office and a walkway onto the board, then drag the walkway's end into the office. People walk in, work at a desk and leave. They move while the simulation runs.">
-              <div style={{ display: 'flex', gap: 4, alignItems: 'flex-start' }}>
-                <SceneryButton kind="walkway" label="Walkway" title="Drag onto the board: a line that people walk along" />
-                <SceneryButton kind="office" label="Office" title="Drag onto the board: a room of desks for people on a walkway" />
               </div>
             </RibbonGroup>
             <RibbonGroup title="Characters / Figures" info="Drag onto a node to attach it, or onto empty canvas to place it. Its mood follows the money it watches; set it by hand in Properties or with a Sensor → Command wire.">
@@ -1012,7 +1073,9 @@ export function Ribbon({
             <RibbonGroup title="Objects" info="Lists everything on the canvas: maps, nodes, paths, text and sketches. Click a row to select it, the padlock to lock or unlock it, the target to centre it on screen. Also on the status bar.">
               <MoreTileButton label={objectsShown ? 'Hide' : 'Objects'} title="List everything on the canvas" onClick={onShowObjects} />
             </RibbonGroup>
-            <PlaceholderTabContent tab={activeTab} />
+            <RibbonGroup title="Items" info="The kinds of item that travel on routes: shape, size and color.">
+              <RibbonIconButton label="Items" title="Manage item types — shape, size, color" onClick={onOpenObjectsManager} icon={<ObjectsIcon />} />
+            </RibbonGroup>
           </>
         )}
       </div>
@@ -1469,7 +1532,7 @@ export function PathsOverflowPanel({
       <button type="button" onClick={onBack} style={overflowBackButtonStyle}>
         ✕ Close panel
       </button>
-      <div style={overflowSectionLabelStyle}>All paths</div>
+      <div style={overflowSectionLabelStyle}>All routes</div>
       {EDGE_STYLES.map(({ style, label, color }) => (
         <OverflowRowButton
           key={style}
@@ -1819,19 +1882,25 @@ function CalloutSwatchButton() {
 }
 
 /** The two pieces of the people world, dragged onto the board. */
-function SceneryButton({ kind, label, title }: { kind: 'walkway' | 'office'; label: string; title: string }) {
+function SceneryButton({ kind, label, title, surface = 'standard' }: { kind: 'walkway' | 'office'; label: string; title: string; surface?: Surface }) {
   return (
     <div
       draggable
       onDragStart={(e) => {
-        e.dataTransfer.setData(`application/x-fluxboard-annotation-${kind}`, '1');
+        e.dataTransfer.setData(`application/x-fluxboard-annotation-${kind}`, surface);
         e.dataTransfer.effectAllowed = 'copy';
       }}
       title={title}
       style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, padding: '4px 6px', cursor: 'grab', fontFamily: 'system-ui, sans-serif', fontSize: 10, fontWeight: 600, color: theme.text1 }}
     >
       <svg width={28} height={28} viewBox="0 0 28 28" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        {kind === 'walkway' ? (
+        {kind === 'walkway' && surface === 'sidewalk' ? (
+          <path d="M3 10h22M3 19h22M10 10v9M18 10v9" />
+        ) : kind === 'walkway' && surface === 'crosswalk' ? (
+          <path d="M5 7v14M11 7v14M17 7v14M23 7v14" strokeWidth={3} strokeLinecap="butt" />
+        ) : kind === 'walkway' && surface === 'queue' ? (
+          <path d="M5 23V10M14 23V10M23 23V10M5 11q4.5 5 9 0q4.5 5 9 0" />
+        ) : kind === 'walkway' ? (
           <>
             <path d="M3 22C10 22 10 8 17 8h7" strokeDasharray="1 5" />
             <path d="M21 4.5 25 8l-4 3.5" />

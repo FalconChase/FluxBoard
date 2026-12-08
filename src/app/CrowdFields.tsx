@@ -1,5 +1,6 @@
 import { useState, type CSSProperties } from 'react';
-import { MAX_DESKS, MAX_PEOPLE, connection, type Office, type OfficeSettings, type WalkwaySettings } from '../skin/crowd';
+import { MAX_DESKS, MAX_PEOPLE, SURFACES, connection, type Office, type OfficeSettings, type WalkwaySettings } from '../skin/crowd';
+import type { GraphModel } from '../core/GraphModel';
 import type { AnnotationLayer } from './annotationLayer';
 import { theme } from './theme';
 
@@ -38,13 +39,24 @@ function WalkwayFields({ id, layer, onChange }: { id: string; layer: AnnotationL
   const office = connection({ ...w, id, position: a.position }, officesOn(layer))?.office;
   return (
     <>
-      <div style={titleStyle}>Walkway</div>
+      <div style={titleStyle}>Path</div>
       <p style={noteStyle}>
         {office
           ? `Leads to "${office.title ?? 'Office'}": people come in from the other end, work at a desk and leave.`
           : 'People walk from the start to the arrow. Drag an end into an office to send them to work there.'}
       </p>
       <p style={noteStyle}>Drag the round handles to move the ends, or a small one to add a bend.</p>
+      <p style={noteStyle}>To handle money, put one end on a chamber node and the other in an office or on another chamber node.</p>
+      <label style={rowStyle}>
+        <span style={labelStyle}>Surface</span>
+        <select value={w.surface ?? 'standard'} style={inputStyle} onChange={(e) => set({ surface: SURFACES.find((s) => s.value === e.target.value)?.value })}>
+          {SURFACES.map((s) => (
+            <option key={s.value} value={s.value}>
+              {s.label}
+            </option>
+          ))}
+        </select>
+      </label>
       <Slider label="People" value={w.people} min={0} max={MAX_PEOPLE} onChange={(people) => set({ people })} />
       <label style={rowStyle}>
         <span style={labelStyle}>Look</span>
@@ -75,7 +87,7 @@ function OfficeRoomFields({ id, layer, onChange }: { id: string; layer: Annotati
   return (
     <>
       <div style={titleStyle}>Office</div>
-      <p style={noteStyle}>Drag a walkway&rsquo;s end into this room. More people than desks makes a queue at the door.</p>
+      <p style={noteStyle}>Decoration only: drag a path&rsquo;s end into this room.</p>
       <label style={rowStyle}>
         <span style={labelStyle}>Name on the room</span>
         <input type="text" value={o.title ?? ''} style={inputStyle} onChange={(e) => set({ title: e.target.value })} />
@@ -87,7 +99,7 @@ function OfficeRoomFields({ id, layer, onChange }: { id: string; layer: Annotati
   );
 }
 
-export function CrowdFields({ annotationId, annotationLayer }: { annotationId: string; annotationLayer: AnnotationLayer }) {
+export function CrowdFields({ annotationId, annotationLayer, graph }: { annotationId: string; annotationLayer: AnnotationLayer; graph: GraphModel }) {
   const [, setRevision] = useState(0);
   const a = annotationLayer.get(annotationId);
   const onChange = (): void => setRevision((n) => n + 1);

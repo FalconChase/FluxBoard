@@ -1,3 +1,5 @@
+import type { Sector } from '../core/nodes/station';
+import { PeopleOverflowPanel } from './Ribbon';
 import { IconLibraryPanel } from './IconLibraryPanel';
 import { NodesOverflowPanel, PathsOverflowPanel, ModifyOverflowPanel, type QuickSelectKind } from './Ribbon';
 import { CameraScenesPanel } from './CameraScenesPanel';
@@ -15,7 +17,9 @@ interface LeftPanelProps {
    * rail is only mounted while one is open (App.tsx owns the state), so
    * the canvas otherwise reaches the window's left edge. Projects live
    * in ProjectsHub. */
-  view: 'icons' | 'nodes' | 'paths' | 'modify' | 'cameraScenes' | 'objects';
+  view: 'icons' | 'nodes' | 'paths' | 'modify' | 'chambers' | 'walks' | 'cameraScenes' | 'objects';
+  armedStation: Sector | null;
+  onArmStation: (mode: Sector) => void;
   /** The 'objects' view's data/handlers. */
   objects: ObjectsPanelProps;
   onClose: () => void;
@@ -65,6 +69,8 @@ interface LeftPanelProps {
  * the icons to be in the left side pannel never to collapse the ribbon"). */
 export function LeftPanel({
   view,
+  armedStation,
+  onArmStation,
   objects,
   onClose,
   cameraScenes,
@@ -121,6 +127,7 @@ export function LeftPanel({
       }}
     >
       {view === 'icons' && <IconLibraryPanel onBack={onClose} />}
+      {(view === 'chambers' || view === 'walks') && <PeopleOverflowPanel show={view} armedStation={armedStation} onArmStation={onArmStation} onBack={onClose} />}
       {view === 'nodes' && <NodesOverflowPanel armedKind={armedKind} onArmKind={onArmKind} onBack={onClose} />}
       {view === 'paths' && (
         <PathsOverflowPanel

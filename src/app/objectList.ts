@@ -49,7 +49,7 @@ function describeAnnotation(a: Annotation, library: CustomIconLibrary): { name: 
   const picture = a.customIconId ? findPicture(library, a.customIconId)?.name : undefined;
   if (a.backdrop) return { name: `${picture ?? 'Missing picture'} map`, detail: `${Math.round(a.backdrop.width)} wide` };
   if (a.kind === 'text') return { name: a.label?.trim() || 'Empty text box', detail: a.anchorMode === 'screen' ? 'Caption on screen' : 'Text' };
-  if (a.walkway) return { name: 'Walkway', detail: `${a.walkway.people} people` };
+  if (a.walkway) return { name: 'Path', detail: `${a.walkway.people} people` };
   if (a.office) return { name: a.office.title?.trim() || 'Office', detail: `Office · ${a.office.desks} desks` };
   if (a.kind === 'calendar') return { name: 'Calendar', detail: 'Calendar' };
   if (a.kind === 'callout') return { name: 'Circle callout', detail: 'Callout' };

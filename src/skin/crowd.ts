@@ -15,7 +15,17 @@ export interface Point {
   y: number;
 }
 
+/** How the ground under a path looks. */
+export type Surface = 'standard' | 'sidewalk' | 'crosswalk' | 'queue';
+export const SURFACES: { value: Surface; label: string }[] = [
+  { value: 'standard', label: 'Standard' },
+  { value: 'sidewalk', label: 'Sidewalk' },
+  { value: 'crosswalk', label: 'Crosswalk' },
+  { value: 'queue', label: 'Queue line' },
+];
+
 export interface WalkwaySettings {
+  surface?: Surface;
   /** Bends of the line, relative to the walkway's position; at least two. */
   points: Point[];
   people: number;
@@ -37,6 +47,7 @@ export interface OfficeSettings {
   /** How tall a person at a desk is, in world units. */
   height: number;
   title?: string;
+
 }
 
 export interface Walkway extends WalkwaySettings {
@@ -53,8 +64,20 @@ export const DEFAULT_PERSON_HEIGHT = 60;
 export const MAX_PEOPLE = 24;
 export const MAX_DESKS = 9;
 
-export const newWalkway = (): WalkwaySettings => ({ points: [{ x: -150, y: 0 }, { x: 150, y: 0 }], people: 3, style: 'picto', height: DEFAULT_PERSON_HEIGHT, pace: 1 });
+/** A surface worth seeing is shown in videos from the start. */
+export const newWalkway = (surface: Surface = 'standard'): WalkwaySettings => ({
+  points: [{ x: -150, y: 0 }, { x: 150, y: 0 }],
+  people: 3,
+  style: 'picto',
+  height: DEFAULT_PERSON_HEIGHT,
+  pace: 1,
+  showInVideo: true,
+  ...(surface === 'standard' ? {} : { surface }),
+});
 export const newOffice = (): OfficeSettings => ({ desks: 3, workSec: 8, height: DEFAULT_PERSON_HEIGHT, title: 'Office' });
+
+
+export const MAX_JOINED_ROOMS = 4;
 
 /* ----------------------------------------------------------------- the room */
 
@@ -119,13 +142,13 @@ export function along(points: readonly Point[], distance: number): { x: number; 
   return { ...points[0]!, dx: 0 };
 }
 
-const inside = (p: Point, room: OfficeLayout, slack: number): boolean => p.x >= room.x - slack && p.x <= room.x + room.w + slack && p.y >= room.y - slack && p.y <= room.y + room.h + slack;
+export const inside = (p: Point, room: OfficeLayout, slack: number): boolean => p.x >= room.x - slack && p.x <= room.x + room.w + slack && p.y >= room.y - slack && p.y <= room.y + room.h + slack;
 
 /**
  * Cuts a route short where it meets the wall, so a queue waits outside the room
  * and not among the desks, however far in the end was dragged.
  */
-function toTheDoor(route: Point[], room: OfficeLayout, clearance: number): Point[] {
+export function toTheDoor(route: Point[], room: OfficeLayout, clearance: number): Point[] {
   const outside = (p: Point): boolean => !inside(p, room, clearance);
   for (let i = route.length - 1; i > 0; i--) {
     const from = route[i - 1]!;
@@ -190,6 +213,10 @@ export interface Actor {
   alpha: number;
   /** Set while working: the desk they are at. */
   desk?: { officeId: string; index: number };
+  /** On the move, so a door opens for them. */
+  walking?: boolean;
+  /** The money in their hand, as shown. */
+  bill?: string;
 }
 
 /** Seconds over which movement is measured, which also eases starts and stops. */

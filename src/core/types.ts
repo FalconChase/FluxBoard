@@ -183,6 +183,8 @@ export type NodeKind =
   | 'orderbook'
   /** Currency Exchange: converts money between two currencies (nodes/fx.ts). */
   | 'fx'
+  /** Chamber node: money meets people (nodes/station.ts). */
+  | 'station'
   /** Progress / Balance Graph: charts what other nodes hold over time,
    * through observer links that never take from them. See progress.ts. */
   | 'progress';
