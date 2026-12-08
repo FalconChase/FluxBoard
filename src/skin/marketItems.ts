@@ -284,6 +284,16 @@ export const MARKET_ITEMS = {
     line(g, 0.17, [[-0.52, 0.52], [0.52, -0.52]]);
     line(g, 0.17, [[-0.52, -0.52], [0.52, 0.52]]);
   } },
+  gear: { name: 'Gear (product)', group: 'Goods', color: '#47688c', paint: (g: Ctx, bg: string) => {
+    g.save();
+    for (let i = 0; i < 4; i++) {
+      box(g, -0.17, -0.88, 0.34, 1.76, 0.07);
+      g.rotate(Math.PI / 4);
+    }
+    g.restore();
+    oval(g, 0, 0, 0.6, 0.6);
+    cut(g, bg, () => oval(g, 0, 0, 0.26, 0.26));
+  } },
   clothing: { name: 'Clothing', group: 'Goods', color: '#4f5bb5', paint: (g: Ctx) => {
     poly(g, [[-0.3, -0.72], [-0.92, -0.38], [-0.68, 0.06], [-0.46, -0.06], [-0.46, 0.76], [0.46, 0.76], [0.46, -0.06], [0.68, 0.06], [0.92, -0.38], [0.3, -0.72], [0, -0.48]]);
   } },

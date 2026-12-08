@@ -1,5 +1,6 @@
 import { SECTORS, sectorInfo, stationSettings, storageSettings, type Flow } from '../core/nodes/station';
 import { MAX_BURST, burstMax, burstSize, variation } from '../core/nodes/burst';
+import { ItemIconSelect } from './ItemIconSelect';
 import { defaultNodeGlyph } from '../skin/nodeGlyphs';
 import { CURRENCIES } from '../core/money';
 import { FxFields } from './FxFields';
@@ -698,7 +699,7 @@ function NodeProperties({
       {node.kind === 'time' && <TimeFields node={node} graph={graph} onChange={patch} />}
       {node.kind === 'transform' && <TransformFields node={node} onChange={patch} objectRegistry={objectRegistry} />}
       {node.kind === 'operation' && <OperationFields node={node} graph={graph} onChange={patch} />}
-      {node.kind === 'station' && <StationFields key={`station-${node.id}`} node={node} graph={graph} onChange={patch} />}
+      {node.kind === 'station' && <StationFields key={`station-${node.id}`} node={node} graph={graph} onChange={patch} objectRegistry={objectRegistry} />}
       {node.kind === 'salary' && <SalaryFields node={node} onChange={patch} objectRegistry={objectRegistry} />}
       {node.kind === 'allocator' && <AllocatorFields node={node} onChange={patch} graph={graph} />}
       {node.kind === 'deductive' && <DeductiveFields node={node} onChange={patch} graph={graph} />}
@@ -3696,7 +3697,7 @@ function AllocatorFields({
 /** Salary (Economics, 2026-10-24) — periodic valued-item source. The
  * amount is typed in pesos and rounded to 2 decimals; the item
  * itself carries it as integer centavos (core/money.ts). */
-function StationFields({ node, graph, onChange }: { node: NodeDef; graph: GraphModel; onChange: (fields: Record<string, unknown>) => void }) {
+function StationFields({ node, graph, onChange, objectRegistry }: { node: NodeDef; graph: GraphModel; onChange: (fields: Record<string, unknown>) => void; objectRegistry: ObjectRegistry }) {
   const rule = stationSettings(node.config);
   const home = rule.sector === 'residential';
   const shown = (flow: Flow, qty: number): number => (flow === 'money' ? qty / 100 : qty);
@@ -3779,6 +3780,12 @@ function StationFields({ node, graph, onChange }: { node: NodeDef; graph: GraphM
             + Add workplace
           </button>
           <p style={hintStyle}>{tasks.length > 0 ? 'Then home, and again.' : 'No workplace: the worker stays home.'} A path must connect each stop.</p>
+        </div>
+      )}
+      {rule.sector !== 'elevator' && (
+        <div style={rowStyle}>
+          <label style={labelStyle}>Item icon (what it sends out)</label>
+          <ItemIconSelect value={(node.config.itemIcon as string) ?? ''} registry={objectRegistry} style={inputStyle} onChange={(id) => onChange({ itemIcon: id })} />
         </div>
       )}
       {rule.sector === 'storage' && (
@@ -5330,7 +5337,7 @@ function EdgeProperties({
       )}
 
       <div style={sectionTitleStyle}>Skin (design doc §5.2, §5.3)</div>
-      <EdgeSkinFields edgeId={edgeId} skinConfig={skinConfig} />
+      <EdgeSkinFields edgeId={edgeId} skinConfig={skinConfig} objectRegistry={objectRegistry} />
 
         </>
       )}
@@ -5798,7 +5805,8 @@ function EdgeLogicFields({
   );
 }
 
-function EdgeSkinFields({ edgeId, skinConfig }: { edgeId: string; skinConfig: SkinConfig }) {
+function EdgeSkinFields({ edgeId, skinConfig, objectRegistry }: { edgeId: string; skinConfig: SkinConfig; objectRegistry: ObjectRegistry }) {
+  const [itemIcon, setItemIcon] = useState(skinConfig.getEdgeSkin(edgeId).itemIcon ?? '');
   const current = skinConfig.getEdgeSkin(edgeId);
   const [style, setStyle] = useState<EdgeStyle>(current.style);
   const [color, setColor] = useState(current.color);
@@ -5899,6 +5907,18 @@ function EdgeSkinFields({ edgeId, skinConfig }: { edgeId: string; skinConfig: Sk
             }}
           />
         </div>
+      </div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Item icon</label>
+        <ItemIconSelect
+          value={itemIcon}
+          registry={objectRegistry}
+          style={inputStyle}
+          onChange={(id) => {
+            setItemIcon(id ?? '');
+            skinConfig.setEdgeSkin(edgeId, { itemIcon: id });
+          }}
+        />
       </div>
       <div style={rowStyle}>
         <label style={labelStyle}>Item orientation</label>

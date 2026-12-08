@@ -1,0 +1,186 @@
+{
+ "format": "fluxboard-project",
+ "name": "Goods icons demo",
+ "saved": {
+  "version": 1,
+  "nodes": [
+   {
+    "id": "farm",
+    "kind": "station",
+    "config": {
+     "sector": "agricultural",
+     "currencyLabel": "dollar",
+     "needsWorker": false
+    }
+   },
+   {
+    "id": "fac",
+    "kind": "station",
+    "config": {
+     "sector": "industrial",
+     "currencyLabel": "dollar",
+     "needsWorker": false,
+     "takeQty": 1
+    }
+   },
+   {
+    "id": "shop",
+    "kind": "station",
+    "config": {
+     "sector": "commercial",
+     "currencyLabel": "dollar",
+     "needsWorker": false,
+     "takeQty": 1
+    }
+   },
+   {
+    "id": "acc",
+    "kind": "account",
+    "config": {
+     "currencyLabel": "dollar"
+    }
+   },
+   {
+    "id": "sup",
+    "kind": "source",
+    "config": {
+     "itemType": "box",
+     "rate": 0.5
+    }
+   },
+   {
+    "id": "store",
+    "kind": "station",
+    "config": {
+     "sector": "storage",
+     "currencyLabel": "dollar",
+     "needsWorker": false,
+     "capacity": 40
+    }
+   }
+  ],
+  "edges": [
+   {
+    "id": "e1",
+    "source": "farm",
+    "target": "fac",
+    "sourcePort": 6,
+    "targetPort": 2,
+    "flowRate": 0.6,
+    "active": true
+   },
+   {
+    "id": "e2",
+    "source": "fac",
+    "target": "shop",
+    "sourcePort": 6,
+    "targetPort": 2,
+    "flowRate": 0.6,
+    "active": true
+   },
+   {
+    "id": "e3",
+    "source": "shop",
+    "target": "acc",
+    "sourcePort": 6,
+    "targetPort": 4,
+    "flowRate": 0.6,
+    "active": true
+   },
+   {
+    "id": "e4",
+    "source": "sup",
+    "target": "store",
+    "sourcePort": 0,
+    "targetPort": 6,
+    "flowRate": 0.6,
+    "active": true
+   }
+  ],
+  "nodePositions": {
+   "farm": {
+    "x": -330,
+    "y": -100
+   },
+   "fac": {
+    "x": -110,
+    "y": -100
+   },
+   "shop": {
+    "x": 110,
+    "y": -100
+   },
+   "acc": {
+    "x": 350,
+    "y": -100
+   },
+   "sup": {
+    "x": -200,
+    "y": 110
+   },
+   "store": {
+    "x": 150,
+    "y": 110
+   }
+  },
+  "edgeGeometry": {
+   "e1": {
+    "sourceAnchor": 6,
+    "targetAnchor": 2,
+    "bow": 0
+   },
+   "e2": {
+    "sourceAnchor": 6,
+    "targetAnchor": 2,
+    "bow": 0
+   },
+   "e3": {
+    "sourceAnchor": 6,
+    "targetAnchor": 4,
+    "bow": 0
+   },
+   "e4": {
+    "sourceAnchor": 0,
+    "targetAnchor": 6,
+    "bow": 0
+   }
+  },
+  "nodeSkin": {},
+  "edgeSkin": {
+   "e1": {
+    "style": "conveyor"
+   },
+   "e2": {
+    "style": "conveyor"
+   },
+   "e3": {
+    "style": "conveyor"
+   },
+   "e4": {
+    "style": "conveyor"
+   }
+  },
+  "sketches": [],
+  "annotations": [],
+  "settings": {
+   "gridSpacing": 8,
+   "tickIntervalMs": 400,
+   "canvasBackground": "dark",
+   "secondsPerDay": 1,
+   "showGrid": false
+  }
+ },
+ "template": {
+  "camera": {
+   "viewW": 960,
+   "viewH": 540,
+   "x": 0,
+   "y": 0,
+   "zoom": 1
+  },
+  "createdAt": 4,
+  "description": "Crops, products, goods and money on routes",
+  "format": "youtube",
+  "thumbnail": ""
+ }
+}

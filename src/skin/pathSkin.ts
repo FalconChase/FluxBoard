@@ -42,6 +42,8 @@ export interface EdgeSkin {
   /** World-space width of the path's visual band. */
   strokeWidth: number;
   itemOrientation: ItemOrientationMode;
+  /** Icon for whatever travels this route; unset = by the item. */
+  itemIcon?: string;
   /** Radians/sec — only used by 'circling' orientation. */
   spinSpeed: number;
   /** Glow stream only; absent = bright. */

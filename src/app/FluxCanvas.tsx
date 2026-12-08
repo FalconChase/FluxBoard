@@ -71,6 +71,7 @@ import { drawShaft, drawStation } from '../skin/stationDraw';
 import { drawIsland, drawPlot, islands } from '../skin/skyDraw';
 import { building, shaftOf, snapPiece, type Piece } from '../skin/building';
 import { DOOR_REACH, FLOOR_INSET, sharedDoors, track } from '../skin/track';
+import { routeLook } from '../skin/routeLook';
 import { sectorInfo, stationGoods, stationOutbox, stationSettings, storageSettings } from '../core/nodes/station';
 import { STRIDE_PER_SIZE, isPersonShape, personInk } from '../skin/people';
 import type { Gait } from '../skin/peopleRig';
@@ -2203,7 +2204,17 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           drawOrderToken(ctx!, screen, camera.zoom, renderItem.type, elapsedMs);
           continue;
         }
-        const objectType = objectRegistry.resolve(renderItem.type);
+        const route = graph.getEdge(renderItem.edgeId);
+        const from = route && graph.getNode(route.source);
+        const override = skin.itemIcon ?? (from?.kind === 'station' ? (from.config.itemIcon as string | undefined) : undefined);
+        const look = routeLook(objectRegistry, renderItem, {
+          override,
+          chamber: from?.kind === 'station' || (!!route && graph.getNode(route.target)?.kind === 'station'),
+        });
+        const objectType = look ?? objectRegistry.resolve(renderItem.type);
+        // Icons stay upright, and big enough to read when zoomed far out.
+        const radius = look ? Math.max(5, objectType.size * camera.zoom) : objectType.size * camera.zoom;
+        if (look && !isPersonShape(look.shape)) rotation = 0;
         const glows = skin.style === 'glow';
         const mini = isMiniShape(objectType.shape);
         const sign = renderItem.currency ? currencySymbol(renderItem.currency) : '';
@@ -2236,14 +2247,14 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
             crowd: load.get(renderItem.edgeId),
           });
           // A mini item rides its own light, tilted a little by its lane.
-          if (mini && placed) {
-            drawItemToken(ctx!, placed.head, objectType.size * camera.zoom, rotation + placed.lane * 0.18, color, color, objectType.shape, undefined, sign, gait);
+          if ((mini || look) && placed) {
+            drawItemToken(ctx!, placed.head, radius, rotation + placed.lane * 0.18, color, color, objectType.shape, objectType.icon, sign, gait);
           }
         } else {
           drawItemToken(
             ctx!,
             screen,
-            objectType.size * camera.zoom,
+            radius,
             rotation,
             color,
             darkenHex(color, 0.32),
@@ -2265,7 +2276,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           ctx!.lineJoin = 'round';
           ctx!.lineWidth = 3;
           ctx!.strokeStyle = 'rgba(255,255,255,0.9)';
-          const labelY = screen.y - (objectType.size * camera.zoom) / 2 - 2;
+          const labelY = screen.y - (look ? radius : radius / 2) - 2;
           ctx!.strokeText(text, screen.x, labelY);
           ctx!.fillStyle = '#0f172a';
           ctx!.fillText(text, screen.x, labelY);
