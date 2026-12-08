@@ -10,7 +10,7 @@
 import { commandSignals, withMarketCommand } from './market';
 import type { RuntimeState } from './NodeRuntimeState';
 
-export type CueTargetKind = 'orderbook' | 'agent' | 'power' | 'character' | 'sim' | 'emit' | 'node' | 'path' | 'board' | 'number' | 'fx';
+export type CueTargetKind = 'orderbook' | 'agent' | 'power' | 'character' | 'sim' | 'emit' | 'node' | 'path' | 'board' | 'number' | 'fx' | 'tank';
 
 /** What a cue overrides. 'do' is a one-off action and overrides nothing. */
 export type CueGroup = 'view' | 'style' | 'layout' | 'pace' | 'auto' | 'power' | 'mood' | 'gesture' | 'speed' | 'do';
@@ -63,6 +63,7 @@ export const CUE_ACTIONS = [
   { id: 'do:wipe', kind: 'board', heading: 'Clear', label: 'Clear Packets (all paths)', short: 'Wipe all' },
   { id: 'do:rate', kind: 'fx', heading: 'Exchange Rate', label: 'Set Rate to…', short: 'Rate' },
   { id: 'do:break', kind: 'fx', heading: 'Exchange Rate', label: 'Break the Peg', short: 'Break peg' },
+  { id: 'do:level', kind: 'tank', heading: 'Tank', label: 'Set Level to…', short: 'Level' },
 ] as const;
 
 export type CueAction = (typeof CUE_ACTIONS)[number]['id'];
@@ -154,6 +155,8 @@ export function applyCueAction(state: RuntimeState, action: CueAction, value?: n
     // Clearing acts on the items in flight, which the sim holds itself.
     case 'do:wipe':
     case 'do:reset':
+    // Needs the tank's own settings: applied by the engine.
+    case 'do:level':
       return state;
     default:
       return { ...state, cueMood: action.slice('mood:'.length) };

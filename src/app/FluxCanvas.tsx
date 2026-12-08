@@ -72,6 +72,8 @@ import { drawIsland, drawPlot, islands } from '../skin/skyDraw';
 import { building, shaftOf, snapPiece, type Piece } from '../skin/building';
 import { DOOR_REACH, FLOOR_INSET, sharedDoors, track } from '../skin/track';
 import { routeLook } from '../skin/routeLook';
+import { drawTank, TANK_H, TANK_W } from '../skin/tankDraw';
+import { DEFAULT_SEGMENT_COLORS, tankSettings } from '../core/nodes/tank';
 import { sectorInfo, stationGoods, stationOutbox, stationSettings, storageSettings } from '../core/nodes/station';
 import { STRIDE_PER_SIZE, isPersonShape, personInk } from '../skin/people';
 import type { Gait } from '../skin/peopleRig';
@@ -1256,6 +1258,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         if (n.kind === 'station') {
           const wall = wallsOf(commuteBoard().stations).find((w) => w.id === n.id)!;
           if (worldPoint.x >= wall.x && worldPoint.x <= wall.x + wall.w && worldPoint.y >= wall.y && worldPoint.y <= wall.y + wall.h) return n.id;
+        } else if (n.kind === 'tank') {
+          if (Math.abs(worldPoint.x - pos.x) <= TANK_W / 2 && Math.abs(worldPoint.y - pos.y) <= TANK_H / 2) return n.id;
         } else if (isPointInOctagon(worldPoint, octagonVertices(pos, NODE_RADIUS))) return n.id;
       }
       // A chart card is part of its node.
@@ -2219,6 +2223,11 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const mini = isMiniShape(objectType.shape);
         const sign = renderItem.currency ? currencySymbol(renderItem.currency) : '';
         let color = objectType.color;
+        const tank = route && [graph.getNode(route.target), from].find((n) => n?.kind === 'tank' && tankSettings(n.config).mode === 'stacked');
+        if (tank && !look) {
+          const palette = tankSettings(tank.config);
+          color = palette.segmentColors[renderItem.type] ?? DEFAULT_SEGMENT_COLORS[renderItem.type] ?? color;
+        }
         let gait: Gait | undefined;
         if (isPersonShape(objectType.shape)) {
           // Faces the way it travels, whatever the path's item orientation;
@@ -2240,7 +2249,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
             progress: renderItem.progress,
             returning: renderItem.returning,
             split: !!graph.getEdge(renderItem.edgeId)?.exchange,
-            color: objectType.color,
+            color,
             size: objectType.size,
             spread: skin.strokeWidth,
             look: skin.glowLook,
@@ -2442,7 +2451,15 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
               ? iconAnimator.continuous(elapsedMs)
               : iconAnimator.triggered(node.id, state, elapsedMs)
             : undefined;
-        if (node.kind === 'station') {
+        if (node.kind === 'tank') {
+          drawTank(ctx!, node, state, screen, camera.zoom, {
+            light: boardTone(canvasTheme.background).ink !== '#ece7da',
+            background: canvasTheme.background,
+            selected: !clean && selectionRef.current?.type === 'node' && selectionRef.current.id === node.id,
+            animator: numberAnimator,
+            elapsedMs,
+          });
+        } else if (node.kind === 'station') {
           const { sector, takes } = stationSettings(node.config);
           const money = getBadgeCount(node, state);
           const picked = !clean && selectionRef.current?.type === 'node' && selectionRef.current.id === node.id;

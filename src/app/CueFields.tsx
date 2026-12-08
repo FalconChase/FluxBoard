@@ -28,7 +28,7 @@ export function CueFields({
     if (!next) return;
     const allowed = actionsFor(next.kinds);
     const action = allowed.some((a) => a.id === cue.action) ? cue.action : allowed[0]!.id;
-    onChange({ target: key, action, value: action === 'do:rate' ? next.rate : undefined });
+    onChange({ target: key, action, value: action === 'do:rate' ? next.rate : action === 'do:level' ? next.level : undefined });
   }
 
   return (
@@ -46,7 +46,7 @@ export function CueFields({
         </select>
       </Row>
       <Row label="Action / setting change">
-        <select aria-label="Action" value={cue.action} disabled={!target} style={inputStyle} onChange={(e) => isCueAction(e.target.value) && onChange({ action: e.target.value, value: e.target.value === 'do:rate' ? (cue.value ?? target?.rate) : undefined })}>
+        <select aria-label="Action" value={cue.action} disabled={!target} style={inputStyle} onChange={(e) => isCueAction(e.target.value) && onChange({ action: e.target.value, value: e.target.value === 'do:rate' ? (cue.value ?? target?.rate) : e.target.value === 'do:level' ? (cue.value ?? target?.level) : undefined })}>
           {headings.map((heading) => (
             <optgroup key={heading} label={heading}>
               {actions
@@ -61,6 +61,7 @@ export function CueFields({
         </select>
       </Row>
       {cue.action === 'do:rate' && <Num label="New rate (quote units for 1 base)" value={cue.value ?? target?.rate ?? 1} min={0.000001} max={1e9} onCommit={(value) => onChange({ value })} />}
+      {cue.action === 'do:level' && <Num label="New level (tank units)" value={cue.value ?? target?.level ?? 0} min={0} max={1e9} onCommit={(value) => onChange({ value })} />}
       <p style={hintStyle}>
         {cue.action === 'do:emit' || cue.action === 'do:burst'
           ? 'Sends from this node at this time, even while it is held. An Account pays only what its balance covers.'

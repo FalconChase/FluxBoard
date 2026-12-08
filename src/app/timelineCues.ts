@@ -1,5 +1,6 @@
 /** Timeline cues on the app side: what they are saved as, what they can act
  * on, and which are due as the timeline plays. Pure, no DOM. */
+import { tankSettings } from '../core/nodes/tank';
 import { ANNOTATION_KEY, PATH_KEY, SIM_KEY, WIPE_ALL, cueGroup, isCueAction, isOneShot, speedOfAction, type CueAction, type CueGroup, type CueTargetKind, type ScheduledCue } from '../core/cues';
 import type { GraphModel } from '../core/GraphModel';
 import { fxSettings } from '../core/nodes/fx';
@@ -61,6 +62,8 @@ export interface CueTarget {
   kinds: CueTargetKind[];
   /** What a Set Rate cue starts at: the node's own rate. */
   rate?: number;
+  /** What a Set Level cue starts at: the tank's capacity. */
+  level?: number;
 }
 
 export interface CueTargetSources {
@@ -73,7 +76,7 @@ export interface CueTargetSources {
 const SWITCHABLE: readonly NodeKind[] = ['source', 'salary', 'account', 'yield', 'debt'];
 const EMITTERS: readonly NodeKind[] = ['source', 'salary', 'account'];
 /** Nodes that show a number a cue can pop: a badge, a chart card or a readout. */
-const NUMBERED: readonly NodeKind[] = ['counter', 'buffer', 'time', 'operation', 'salary', 'account', 'yield', 'debt', 'progress', 'orderbook', 'agent', 'fx'];
+const NUMBERED: readonly NodeKind[] = ['counter', 'buffer', 'time', 'operation', 'salary', 'account', 'yield', 'debt', 'progress', 'orderbook', 'agent', 'fx', 'tank'];
 
 /** Everything on the board a cue can act on. */
 export function cueTargets(s: CueTargetSources): CueTarget[] {
@@ -85,6 +88,7 @@ export function cueTargets(s: CueTargetSources): CueTarget[] {
     if (node.kind === 'orderbook') kinds.push('orderbook');
     if (node.kind === 'agent') kinds.push('agent');
     if (node.kind === 'fx') kinds.push('fx');
+    if (node.kind === 'tank') kinds.push('tank');
     if (SWITCHABLE.includes(node.kind)) kinds.push('power');
     if (NUMBERED.includes(node.kind)) kinds.push('number');
     if (s.skinConfig.getNodeCharacter(node.id)) kinds.push('character');
@@ -95,7 +99,7 @@ export function cueTargets(s: CueTargetSources): CueTarget[] {
     const kind = nodeKindLabel(node.kind);
     const name = own?.trim() ?? kind.charAt(0).toUpperCase() + kind.slice(1);
     names.set(node.id, name);
-    list.push({ key: node.id, name: `${name} (${node.id})`, kinds, ...(node.kind === 'fx' ? { rate: fxSettings(node.config).rate } : {}) });
+    list.push({ key: node.id, name: `${name} (${node.id})`, kinds, ...(node.kind === 'fx' ? { rate: fxSettings(node.config).rate } : {}), ...(node.kind === 'tank' ? { level: tankSettings(node.config).capacity } : {}) });
   }
   for (const a of s.annotationLayer.getAll()) {
     if (a.kind === 'text') {

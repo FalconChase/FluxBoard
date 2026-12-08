@@ -185,6 +185,8 @@ export type NodeKind =
   | 'fx'
   /** Chamber node: money meets people (nodes/station.ts). */
   | 'station'
+  /** Tank: a liquid or stacked level (nodes/tank.ts). */
+  | 'tank'
   /** Progress / Balance Graph: charts what other nodes hold over time,
    * through observer links that never take from them. See progress.ts. */
   | 'progress';

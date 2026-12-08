@@ -323,6 +323,8 @@ function defaultConfigFor(kind: NodeKind): Record<string, unknown> {
       return { symbol: 'ACME', startPrice: 100, candleTicks: 4, simulator: false, chartStyle: 'candles', showDepth: true, cardView: 'both', ladderStyle: 'blocks', ladderLayout: 'vertical', cardSide: 'above', currencyLabel: 'dollar' };
     case 'station':
       return { sector: 'commercial' };
+    case 'tank':
+      return { tankMode: 'liquid', capacity: 100, initialLevel: 0, fillColor: '#10b981', showRuler: true, unitLabel: 'mL' };
     case 'fx':
       return { mode: 'set', base: 'dollar', quote: 'yen', rate: 150, stepPct: 1, reserves: 1000, breakJumpPct: 20, cardSide: 'above', cardWidth: 380, cardHeight: 260 };
     // 'auto' takes the symbol from whatever is tracked.

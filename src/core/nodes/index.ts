@@ -27,6 +27,7 @@ import { orderBookBehavior } from './orderbook';
 import { progressBehavior } from './progress';
 import { fxBehavior } from './fx';
 import { stationBehavior } from './station';
+import { tankBehavior } from './tank';
 
 export * from './contract';
 export { hasSignalInput } from './gate';
@@ -67,4 +68,5 @@ export const nodeHandlers: Partial<Record<NodeDef['kind'], NodeBehavior>> = {
   progress: progressBehavior,
   fx: fxBehavior,
   station: stationBehavior,
+  tank: tankBehavior,
 };

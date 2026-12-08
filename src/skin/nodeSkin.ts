@@ -76,6 +76,7 @@ export const nodeSkinDefaults: Record<NodeKind, NodeSkinDefaults> = {
   progress: { fill: '#115e59', stroke: '#5eead4', icon: nodeIcons.progress },
   fx: { fill: '#9d174d', stroke: '#500724', icon: nodeIcons.fx },
   station: { fill: '#a21caf', stroke: '#701a75', icon: nodeIcons.station },
+  tank: { fill: '#0f766e', stroke: '#115e59', icon: nodeIcons.buffer },
 };
 
 const KIND_LABELS: Partial<Record<NodeKind, string>> = { orderbook: 'order book', progress: 'progress graph', desk: 'trading desk', fx: 'currency exchange', station: 'chamber node' };

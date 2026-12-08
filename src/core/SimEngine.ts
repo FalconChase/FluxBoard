@@ -1,4 +1,5 @@
 import { PEOPLE_KEY, stepPeople, type PeopleMap, type Workers } from './people';
+import { setTankLevel } from './nodes/tank';
 import { BURST_LAG } from './nodes/burst';
 import { GraphModel } from './GraphModel';
 import { NodeRuntimeStateStore } from './NodeRuntimeState';
@@ -153,6 +154,11 @@ export class SimEngine {
       this.wipe(key, action === 'do:reset');
       return;
     }
+    if (action === 'do:level') {
+      const tank = this.graph.getNode(key);
+      if (tank?.kind === 'tank' && typeof value === 'number') this.runtime.set(key, setTankLevel(tank.config, this.runtime.get(key) ?? {}, value));
+      return;
+    }
     if (key !== SIM_KEY && !key.startsWith(ANNOTATION_KEY) && !this.graph.getNode(key)) return;
     this.runtime.set(key, applyCueAction(this.runtime.get(key) ?? {}, action, value));
   }
@@ -191,6 +197,8 @@ export class SimEngine {
     const emptied: Record<string, unknown> = { ...state, balance: 0 };
     for (const field of ['queue', 'returned', 'stuckReturned', 'outbox']) if (Array.isArray(state[field])) emptied[field] = [];
     if (typeof state.pending === 'number') emptied.pending = 0;
+    // A tank goes back to its starting level.
+    if (node.kind === 'tank') delete emptied.slices;
     this.runtime.set(node.id, emptied);
   }
 

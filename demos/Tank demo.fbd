@@ -1,0 +1,310 @@
+{
+ "format": "fluxboard-project",
+ "name": "Tank demo",
+ "saved": {
+  "version": 1,
+  "nodes": [
+   {
+    "id": "opex",
+    "kind": "source",
+    "config": {
+     "itemType": "opex",
+     "cooldown": 2
+    }
+   },
+   {
+    "id": "transport",
+    "kind": "source",
+    "config": {
+     "itemType": "transport",
+     "cooldown": 3
+    }
+   },
+   {
+    "id": "feeds",
+    "kind": "source",
+    "config": {
+     "itemType": "feeds",
+     "cooldown": 4
+    }
+   },
+   {
+    "id": "vaccines",
+    "kind": "source",
+    "config": {
+     "itemType": "vaccines",
+     "cooldown": 5
+    }
+   },
+   {
+    "id": "wastage",
+    "kind": "source",
+    "config": {
+     "itemType": "wastage",
+     "cooldown": 6
+    }
+   },
+   {
+    "id": "markup",
+    "kind": "source",
+    "config": {
+     "itemType": "markup",
+     "cooldown": 7
+    }
+   },
+   {
+    "id": "cost",
+    "kind": "tank",
+    "config": {
+     "tankMode": "stacked",
+     "title": "COST OF ONE EGG",
+     "capacity": 80,
+     "unitLabel": "\u00a2",
+     "segmentColors": {
+      "opex": "#1e3a8a",
+      "transport": "#06b6d4",
+      "feeds": "#d946ef",
+      "vaccines": "#22c55e",
+      "wastage": "#eab308",
+      "markup": "#ef4444"
+     },
+     "silhouetteIcon": "egg",
+     "showRuler": true
+    }
+   },
+   {
+    "id": "milk",
+    "kind": "tank",
+    "config": {
+     "tankMode": "liquid",
+     "title": "SAVINGS",
+     "capacity": 100,
+     "initialLevel": 80,
+     "unitLabel": "mL",
+     "fillColor": "#10b981",
+     "drainEvery": 4,
+     "drainAmount": 4
+    }
+   },
+   {
+    "id": "out",
+    "kind": "sink",
+    "config": {}
+   }
+  ],
+  "edges": [
+   {
+    "id": "e0",
+    "source": "opex",
+    "target": "cost",
+    "sourcePort": 2,
+    "targetPort": 4,
+    "flowRate": 0.5,
+    "active": true
+   },
+   {
+    "id": "e1",
+    "source": "transport",
+    "target": "cost",
+    "sourcePort": 2,
+    "targetPort": 5,
+    "flowRate": 0.5,
+    "active": true
+   },
+   {
+    "id": "e2",
+    "source": "feeds",
+    "target": "cost",
+    "sourcePort": 2,
+    "targetPort": 6,
+    "flowRate": 0.5,
+    "active": true
+   },
+   {
+    "id": "e3",
+    "source": "vaccines",
+    "target": "cost",
+    "sourcePort": 2,
+    "targetPort": 7,
+    "flowRate": 0.5,
+    "active": true
+   },
+   {
+    "id": "e4",
+    "source": "wastage",
+    "target": "cost",
+    "sourcePort": 2,
+    "targetPort": 0,
+    "flowRate": 0.5,
+    "active": true
+   },
+   {
+    "id": "e5",
+    "source": "markup",
+    "target": "cost",
+    "sourcePort": 2,
+    "targetPort": 3,
+    "flowRate": 0.5,
+    "active": true
+   },
+   {
+    "id": "e6",
+    "source": "milk",
+    "target": "out",
+    "sourcePort": 2,
+    "targetPort": 6,
+    "flowRate": 0.5,
+    "active": true
+   }
+  ],
+  "nodePositions": {
+   "opex": {
+    "x": -340,
+    "y": -150
+   },
+   "transport": {
+    "x": -340,
+    "y": -90
+   },
+   "feeds": {
+    "x": -340,
+    "y": -30
+   },
+   "vaccines": {
+    "x": -340,
+    "y": 30
+   },
+   "wastage": {
+    "x": -340,
+    "y": 90
+   },
+   "markup": {
+    "x": -340,
+    "y": 150
+   },
+   "cost": {
+    "x": 0,
+    "y": 0
+   },
+   "milk": {
+    "x": 230,
+    "y": -30
+   },
+   "out": {
+    "x": 380,
+    "y": 110
+   }
+  },
+  "edgeGeometry": {
+   "e0": {
+    "sourceAnchor": 2,
+    "targetAnchor": 4,
+    "bow": 0
+   },
+   "e1": {
+    "sourceAnchor": 2,
+    "targetAnchor": 5,
+    "bow": 0
+   },
+   "e2": {
+    "sourceAnchor": 2,
+    "targetAnchor": 6,
+    "bow": 0
+   },
+   "e3": {
+    "sourceAnchor": 2,
+    "targetAnchor": 7,
+    "bow": 0
+   },
+   "e4": {
+    "sourceAnchor": 2,
+    "targetAnchor": 0,
+    "bow": 0
+   },
+   "e5": {
+    "sourceAnchor": 2,
+    "targetAnchor": 3,
+    "bow": 0
+   },
+   "e6": {
+    "sourceAnchor": 2,
+    "targetAnchor": 6,
+    "bow": 0
+   }
+  },
+  "nodeSkin": {},
+  "edgeSkin": {
+   "e0": {
+    "style": "trace",
+    "color": "#94a3b8",
+    "strokeWidth": 3,
+    "itemOrientation": "static",
+    "spinSpeed": 1
+   },
+   "e1": {
+    "style": "trace",
+    "color": "#94a3b8",
+    "strokeWidth": 3,
+    "itemOrientation": "static",
+    "spinSpeed": 1
+   },
+   "e2": {
+    "style": "trace",
+    "color": "#94a3b8",
+    "strokeWidth": 3,
+    "itemOrientation": "static",
+    "spinSpeed": 1
+   },
+   "e3": {
+    "style": "trace",
+    "color": "#94a3b8",
+    "strokeWidth": 3,
+    "itemOrientation": "static",
+    "spinSpeed": 1
+   },
+   "e4": {
+    "style": "trace",
+    "color": "#94a3b8",
+    "strokeWidth": 3,
+    "itemOrientation": "static",
+    "spinSpeed": 1
+   },
+   "e5": {
+    "style": "trace",
+    "color": "#94a3b8",
+    "strokeWidth": 3,
+    "itemOrientation": "static",
+    "spinSpeed": 1
+   },
+   "e6": {
+    "style": "trace",
+    "color": "#94a3b8",
+    "strokeWidth": 3,
+    "itemOrientation": "static",
+    "spinSpeed": 1
+   }
+  },
+  "sketches": [],
+  "annotations": [],
+  "settings": {
+   "gridSpacing": 8,
+   "tickIntervalMs": 400,
+   "canvasBackground": "white",
+   "secondsPerDay": 1,
+   "showGrid": false
+  }
+ },
+ "template": {
+  "camera": {
+   "viewW": 960,
+   "viewH": 540,
+   "x": 0,
+   "y": 0,
+   "zoom": 1
+  },
+  "createdAt": 5,
+  "description": "Liquid and stacked cost tanks",
+  "format": "youtube",
+  "thumbnail": ""
+ }
+}
