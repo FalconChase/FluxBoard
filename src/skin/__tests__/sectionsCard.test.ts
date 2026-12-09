@@ -3,7 +3,7 @@ import { GraphModel } from '../../core/GraphModel';
 import { SimEngine } from '../../core/SimEngine';
 import type { NodeDef, NodeKind } from '../../core/types';
 import { marketCardRect } from '../marketSkin';
-import { playheadOf, sectionsCardConfig, sectionsCardData } from '../sectionsCard';
+import { openPeriodOf, playheadOf, sectionsCardConfig, sectionsCardData } from '../sectionsCard';
 import { SECTION_LAYOUT, formatRatio, playheadX, sectionExtent, sectionGripAt, sectionRects, sectionScale, sectionsCardSize, visibleColumns } from '../sectionsLayout';
 import { COLUMN_WIDTH, SECTION_HEIGHT, withColumnWidth, withSectionHeight } from '../../core/nodes/progressSections';
 import { cardThemeOf } from '../../core/nodes/progressSections';
@@ -332,5 +332,14 @@ describe('the now playhead', () => {
     expect(sectionsCardData(graph.getNode('chart')!, state, '', 0).playhead).toEqual(now);
     graph.updateNodeConfig('chart', { showPlayhead: false });
     expect(sectionsCardData(graph.getNode('chart')!, state, '', 0).playhead).toBeUndefined();
+  });
+});
+
+describe('the open period', () => {
+  const axis = { periods: [{ to: 3 }, { to: 6 }] };
+  it('is the last period only while its final day is not reached', () => {
+    expect(openPeriodOf(axis, { days: [1, 2, 3, 4] })).toBe(1);
+    expect(openPeriodOf(axis, { days: [1, 2, 3, 4, 5, 6] })).toBeUndefined();
+    expect(openPeriodOf({ periods: [] }, { days: [] })).toBeUndefined();
   });
 });

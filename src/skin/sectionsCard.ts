@@ -35,6 +35,13 @@ export function sectionsCardConfig(node: NodeDef, state: RuntimeState, projectPe
   return { ...node.config, cardWidth: size.w, cardHeight: size.h, cardUnbounded: true };
 }
 
+/** Index of the last period when its final day has not been reached yet. */
+export function openPeriodOf(axis: { periods: readonly { to: number }[] }, history: { days: readonly number[] }): number | undefined {
+  const day = history.days[history.days.length - 1];
+  const i = axis.periods.length - 1;
+  return day !== undefined && i >= 0 && day < axis.periods[i]!.to ? i : undefined;
+}
+
 /** The "now" playhead: how far along the card it is (card units from its left)
  * and the last day recorded. Undefined before anything is recorded. */
 export function playheadOf(node: NodeDef, state: RuntimeState, projectPeriod = 1): { x: number; day: number } | undefined {
@@ -64,6 +71,7 @@ export function sectionsCardData(node: NodeDef, state: RuntimeState, symbol: str
     symbol,
     elapsedMs,
     theme: cardThemeOf(node.config),
+    ...(openPeriodOf(axis, history) === undefined ? {} : { openPeriod: openPeriodOf(axis, history) }),
     ...(showPlayheadOf(node.config) ? { playhead: playheadOf(node, state, projectPeriod) } : {}),
   };
 }

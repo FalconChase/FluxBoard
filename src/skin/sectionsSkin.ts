@@ -87,6 +87,8 @@ export interface SectionsCardData {
   /** Animation clock; the open period eases toward its figure. */
   elapsedMs: number;
   theme?: CardTheme;
+  /** Index of the period still filling up (its last day not reached yet), drawn lighter. */
+  openPeriod?: number;
   /** The "now" playhead, when shown. */
   playhead?: { x: number; day: number };
 }
@@ -401,10 +403,43 @@ export function drawSectionsCard(
         const bands = stacked
           ? segments.flatMap((s) => (s.values[i] === null || s.values[i] === undefined ? [] : [{ color: s.key === 'ops' ? P.formulaBand : (portColor.get(s.key) ?? P.dim), value: s.values[i]! }]))
           : total[i] === null || total[i] === undefined ? [] : [{ color: accent, value: total[i]! }];
+        const filling = i === data.openPeriod;
+        if (filling) ctx.globalAlpha = 0.5;
         drawColumn({ ctx, edge: P.bandEdge, x: columnX(i, cw), w: cw, scale, bands });
+        ctx.globalAlpha = 1;
+        if (filling && bands.length > 0) {
+          // A dashed outline says it is not finished.
+          const top = Math.min(...bands.map((b) => scale.yOf(Math.max(0, b.value))), scale.zeroY);
+          const bottom = Math.max(...bands.map((b) => scale.yOf(Math.min(0, b.value))), scale.zeroY);
+          ctx.setLineDash([3, 2]);
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(columnX(i, cw) + 1, top, cw - 2, Math.max(1, bottom - top));
+          ctx.setLineDash([]);
+        }
       }
     } else {
-      drawLine(ctx, total, first, last, cw, scale, accent, section.curve, section.warnBelowZero, section.look === 'glow');
+      const open = data.openPeriod;
+      const draw = (): void => drawLine(ctx, total, first, last, cw, scale, accent, section.curve, section.warnBelowZero, section.look === 'glow');
+      if (open === undefined || open < first || open > last) draw();
+      else {
+        // The line up to the open period as it is; its last stretch lighter and dashed.
+        const split = section.curve === 'step' ? columnX(open, cw) : columnX(open - 1, cw) + cw / 2;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(L.gutter, rect.y, split - L.gutter, rect.h);
+        ctx.clip();
+        draw();
+        ctx.restore();
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(split, rect.y, gridRight - split, rect.h);
+        ctx.clip();
+        ctx.globalAlpha = 0.55;
+        ctx.setLineDash([4, 3]);
+        draw();
+        ctx.restore();
+      }
     }
     // A set ratio can leave a figure off the top: mark where it was cut.
     if (section.ratio !== undefined) {
