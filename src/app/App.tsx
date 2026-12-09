@@ -336,7 +336,7 @@ function defaultConfigFor(kind: NodeKind): Record<string, unknown> {
       return { mode: 'set', base: 'dollar', quote: 'yen', rate: 150, stepPct: 1, reserves: 1000, breakJumpPct: 20, cardSide: 'above', cardWidth: 380, cardHeight: 260 };
     // 'auto' takes the symbol from whatever is tracked.
     case 'progress':
-      return { title: 'Account Record', chartStyle: 'passbook', windowDays: 60, currencyLabel: 'auto', goalEnabled: false, goalAmount: 50000, cardSide: 'above', cardWidth: 400, cardHeight: 320 };
+      return { title: 'Account Record', chartStyle: 'passbook', windowDays: 60, currencyLabel: 'dollar', goalEnabled: false, goalAmount: 50000, cardSide: 'above', cardWidth: 400, cardHeight: 320 };
     default:
       return {};
   }

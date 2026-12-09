@@ -7,7 +7,7 @@
  * Each period's column goes through `drawColumn`, so another look (coins, a
  * liquid cylinder, glow) can be added later without touching the layout.
  */
-import type { GraphMarker, GraphPort, GraphSection, PeriodAxis, SectionLook, SectionResult } from '../core/nodes/progressSections';
+import { legendEntries, type GraphMarker, type GraphPort, type GraphSection, type PeriodAxis, type SectionCurve, type SectionLook, type SectionResult } from '../core/nodes/progressSections';
 import type { Point } from '../floor/bezier';
 import { roundRectPath } from './canvasUtil';
 import { fit, formatAxis, text } from './progressSkin';
@@ -87,6 +87,8 @@ export interface SectionsCardData {
   /** Animation clock; the open period eases toward its figure. */
   elapsedMs: number;
   theme?: CardTheme;
+  /** Keep the first column in view while the camera pans along the card. */
+  freezeColumn?: boolean;
   /** Index of the period still filling up (its last day not reached yet), drawn lighter. */
   openPeriod?: number;
   /** The "now" playhead, when shown. */
@@ -289,7 +291,7 @@ export function drawSectionsCard(
   zoom: number,
   w: number,
   h: number,
-  view: { minX: number; maxX: number } = { minX: 0, maxX: w },
+  view: { minX: number; maxX: number; freezeX?: number } = { minX: 0, maxX: w },
 ): void {
   const L = SECTION_LAYOUT;
   const { sections, ports, results, axis, columnWidth: cw, symbol } = data;
@@ -301,6 +303,9 @@ export function drawSectionsCard(
   const gridRight = columnX(totalCols, cw);
   const bottom = rects.length > 0 ? rects[rects.length - 1]!.y + rects[rects.length - 1]!.h : L.header;
   const portColor = new Map(ports.map((p) => [p.id, p.color]));
+  // The first column rides along the left edge of what is on screen.
+  const shift = data.freezeColumn !== false && view.freezeX !== undefined ? Math.max(0, Math.min(view.freezeX, gridRight - L.gutter)) : 0;
+  const gutters: ((dx: number) => void)[] = [];
   const [first, last] = visibleColumns(periods.length, cw, view.minX - cw, view.maxX + cw);
 
   ctx.save();
@@ -339,7 +344,7 @@ export function drawSectionsCard(
     const result = results[section.id];
     if (!result) return;
     const accent = sectionAccent(index, theme);
-    const stacked = section.mode === 'stacked';
+    const stacked = section.mode !== 'line';
     const plotTop = rect.y + 6;
     const plotH = rect.h - 12;
     const extent = sectionExtent(result.total, result.segments, stacked);
@@ -360,27 +365,37 @@ export function drawSectionsCard(
       ctx.moveTo(L.gutter, y);
       ctx.lineTo(gridRight, y);
       ctx.stroke();
-      // The section's name and ratio sit at the top of the gutter: no figure over them.
-      if (y - rect.y > 30) text(ctx, formatAxis(t, symbol), L.gutter - 4, y, 8, P.dim, 'right');
     }
     ctx.strokeStyle = P.zero;
     ctx.beginPath();
     ctx.moveTo(L.gutter, scale.zeroY);
     ctx.lineTo(gridRight, scale.zeroY);
     ctx.stroke();
-    text(ctx, formatAxis(0, symbol), L.gutter - 4, scale.zeroY, 8, P.dim, 'right');
 
-    // Gutter: name, ratio, formula.
-    text(ctx, fit(ctx, section.label.toUpperCase(), L.gutter - L.pad - 8, 10, 800), L.pad, rect.y + 12, 10, accent, 'left', 800);
-    text(ctx, `(${formatRatio(scale.ratio)})`, L.pad, rect.y + 24, 9, P.dim, 'left', 600);
+    // Gutter: scale figures, name, ratio, formula. Drawn again at the screen's
+    // edge when the first column is frozen.
+    const drawGutter = (dx: number): void => {
+    for (const t of scale.ticks) {
+      if (t === 0) continue;
+      const y = scale.yOf(t);
+      if (y <= rect.y + 1 || y >= rect.y + rect.h - 1) continue;
+      // The section's name and ratio sit at the top of the gutter: no figure over them.
+      if (y - rect.y > 30) text(ctx, formatAxis(t, symbol), dx + L.gutter - 4, y, 8, P.dim, 'right');
+    }
+    text(ctx, formatAxis(0, symbol), dx + L.gutter - 4, scale.zeroY, 8, P.dim, 'right');
+    text(ctx, fit(ctx, section.label.toUpperCase(), L.gutter - L.pad - 8, 10, 800), dx + L.pad, rect.y + 12, 10, accent, 'left', 800);
+    text(ctx, `(${formatRatio(scale.ratio)})`, dx + L.pad, rect.y + 24, 9, P.dim, 'left', 600);
     section.ops.forEach((op, k) => {
       const refIndex = sections.findIndex((s) => s.id === op.section);
       const ref = sections[refIndex];
       if (!ref) return;
       // "= SALES", then "− OPEX": the first term needs no plus sign.
       const line = k === 0 ? `= ${op.op === 'subtract' ? '− ' : ''}${ref.label}` : `${op.op === 'subtract' ? '−' : '+'} ${ref.label}`;
-      text(ctx, fit(ctx, line, L.gutter - L.pad - 6, 9, 700), L.pad, rect.y + 37 + k * 11, 9, sectionAccent(refIndex, theme), 'left', 700);
+      text(ctx, fit(ctx, line, L.gutter - L.pad - 6, 9, 700), dx + L.pad, rect.y + 37 + k * 11, 9, sectionAccent(refIndex, theme), 'left', 700);
     });
+    };
+    drawGutter(0);
+    gutters.push(drawGutter);
 
     // Figures of the open period ease toward their value.
     const ease = (key: string, i: number, v: number | null): number | null => (v === null ? null : i === periods.length - 1 ? eased(`${data.nodeId}:${section.id}:${key}`, v, data.elapsedMs) : v);
@@ -396,11 +411,11 @@ export function drawSectionsCard(
     ctx.rect(L.gutter, rect.y, gridRight - L.gutter, rect.h);
     ctx.clip();
     // Coins and liquid are columns, so a line section draws its total as one.
-    const asColumns = stacked || section.look === 'coins' || section.look === 'liquid';
+    const asColumns = section.mode === 'stacked' || (section.mode === 'line' && (section.look === 'coins' || section.look === 'liquid'));
     if (asColumns) {
       const drawColumn = COLUMN_LOOKS[section.look];
       for (let i = first; i <= last; i++) {
-        const bands = stacked
+        const bands = section.mode === 'stacked'
           ? segments.flatMap((s) => (s.values[i] === null || s.values[i] === undefined ? [] : [{ color: s.key === 'ops' ? P.formulaBand : (portColor.get(s.key) ?? P.dim), value: s.values[i]! }]))
           : total[i] === null || total[i] === undefined ? [] : [{ color: accent, value: total[i]! }];
         const filling = i === data.openPeriod;
@@ -420,7 +435,11 @@ export function drawSectionsCard(
       }
     } else {
       const open = data.openPeriod;
-      const draw = (): void => drawLine(ctx, total, first, last, cw, scale, accent, section.curve, section.warnBelowZero, section.look === 'glow');
+      const layers = segments.map((s) => ({ color: s.key === 'ops' ? P.formulaBand : (portColor.get(s.key) ?? P.dim), values: s.values }));
+      const draw = (): void =>
+        section.mode === 'area'
+          ? drawArea(ctx, layers, first, last, cw, scale, section.curve, section.look === 'glow')
+          : drawLine(ctx, total, first, last, cw, scale, accent, section.curve, section.warnBelowZero, section.look === 'glow');
       if (open === undefined || open < first || open > last) draw();
       else {
         // The line up to the open period as it is; its last stretch lighter and dashed.
@@ -534,6 +553,19 @@ export function drawSectionsCard(
     text(ctx, fit(ctx, marker.label, 90, 9, 700), x + 8, L.header - 8, 9, marker.color, 'left', 700);
   }
 
+  // Frozen first column: a backdrop over the scrolled grid, then the gutters again.
+  if (shift > 0.5 && rects.length > 0) {
+    ctx.fillStyle = P.bg;
+    ctx.fillRect(shift, L.header - 4, L.gutter, bottom - L.header + 8);
+    ctx.strokeStyle = P.panelEdge;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(shift + L.gutter, L.header - 4);
+    ctx.lineTo(shift + L.gutter, bottom + 4);
+    ctx.stroke();
+    for (const drawGutter of gutters) drawGutter(shift);
+  }
+
   // The "now" playhead: a bright line down every section, flagged with the day.
   const now = data.playhead;
   if (now && now.x >= columnX(first, cw) - cw && now.x <= columnX(last + 1, cw) + cw) {
@@ -561,16 +593,134 @@ export function drawSectionsCard(
     text(ctx, label, left + 5, L.header - 10.5, 9, light ? '#ffffff' : '#1f2937', 'left', 800);
   }
 
+  // The key: what each coloured layer or band is.
+  const key = legendEntries(sections, ports);
+  if (key.length > 0) {
+    const y = bottom + L.axis + L.legend / 2 - 1;
+    let x = (shift > 0.5 ? shift + 6 : 0) + L.pad;
+    const limit = Math.min(w - L.pad, x + 640);
+    ctx.font = '600 9px system-ui, sans-serif';
+    for (let k = 0; k < key.length; k++) {
+      const entry = key[k]!;
+      const label = fit(ctx, entry.label, 90, 9, 600);
+      const wide = 12 + ctx.measureText(label).width + 12;
+      if (x + wide > limit && k < key.length) {
+        text(ctx, `+${key.length - k} more`, x, y, 9, P.dim, 'left', 600);
+        break;
+      }
+      ctx.fillStyle = entry.color;
+      roundRectPath(ctx, x, y - 4, 8, 8, 2);
+      ctx.fill();
+      text(ctx, label, x + 12, y, 9, P.text, 'left', 600);
+      x += wide;
+    }
+  }
+
   // Period labels along the bottom, thinned to what fits.
   const every = Math.max(1, Math.ceil(46 / cw));
   for (let i = Math.max(first, 0); i <= last; i++) {
     if (i % every !== 0) continue;
     const p = periods[i]!;
-    text(ctx, i === 0 ? `Day ${p.from}` : String(p.from), columnX(i, cw) + cw / 2, bottom + 12, 9, P.dim, 'center');
+    const x = columnX(i, cw) + cw / 2;
+    // Not under the frozen first column.
+    if (shift > 0.5 && x < shift + L.gutter + 6) continue;
+    text(ctx, i === 0 ? `Day ${p.from}` : String(p.from), x, bottom + 12, 9, P.dim, 'center');
   }
   if (periods.length === 0) text(ctx, 'Press Play to record', L.gutter + 14, rects[0] ? rects[0].y + rects[0].h / 2 : 40, 11, P.dim, 'left', 600);
   if (sections.length > 0 && sections.every((s) => s.ports.length === 0 && s.ops.length === 0)) text(ctx, 'Choose ports for a section', L.gutter + 14, rects[0]!.y + rects[0]!.h / 2 + 14, 10, P.dim, 'left', 600);
   ctx.restore();
+}
+
+/** A stacked area: each layer fills between where the layers below it end and
+ * where it ends, joined across the periods; negative layers hang below zero. */
+function drawArea(
+  ctx: CanvasRenderingContext2D,
+  layers: readonly { color: string; values: readonly (number | null)[] }[],
+  first: number,
+  last: number,
+  cw: number,
+  scale: SectionScale,
+  curve: SectionCurve,
+  glow: boolean,
+): void {
+  const from = Math.max(0, first - 1);
+  const count = layers[0]?.values.length ?? 0;
+  const to = Math.min(count - 1, last + 1);
+  // For each period, where every layer starts and ends; undefined where nothing is recorded.
+  const spans: ({ lo: number; hi: number } | undefined)[][] = layers.map(() => []);
+  for (let i = from; i <= to; i++) {
+    const recorded = layers.some((l) => l.values[i] !== null && l.values[i] !== undefined);
+    let up = 0;
+    let down = 0;
+    layers.forEach((layer, k) => {
+      if (!recorded) return;
+      const v = layer.values[i] ?? 0;
+      if (v >= 0) {
+        spans[k]![i] = { lo: up, hi: up + v };
+        up += v;
+      } else {
+        spans[k]![i] = { lo: down + v, hi: down };
+        down += v;
+      }
+    });
+  }
+  const xOf = (i: number): number => columnX(i, cw) + cw / 2;
+  /** The boundary through the periods in `run`, in either direction, joined as the curve says. */
+  const trace = (run: number[], of: (i: number) => number, reverse: boolean, joinFrom: boolean): void => {
+    const order = reverse ? [...run].reverse() : run;
+    order.forEach((i, k) => {
+      const y = scale.yOf(of(i));
+      if (curve === 'step') {
+        const left = columnX(i, cw);
+        const [a, b] = reverse ? [left + cw, left] : [left, left + cw];
+        if (k === 0 && !joinFrom) ctx.moveTo(a, y);
+        else ctx.lineTo(a, y);
+        ctx.lineTo(b, y);
+      } else if (k === 0 && !joinFrom) ctx.moveTo(xOf(i), y);
+      else if (k === 0 || curve === 'straight') ctx.lineTo(xOf(i), y);
+      else {
+        const before = order[k - 1]!;
+        const mid = (xOf(before) + xOf(i)) / 2;
+        ctx.bezierCurveTo(mid, scale.yOf(of(before)), mid, y, xOf(i), y);
+      }
+    });
+  };
+  ctx.lineJoin = 'round';
+  layers.forEach((layer, k) => {
+    // Runs of periods with a record.
+    const runs: number[][] = [];
+    for (let i = from; i <= to; i++) {
+      if (spans[k]![i] === undefined) {
+        runs.push([]);
+        continue;
+      }
+      if (runs.length === 0) runs.push([]);
+      runs[runs.length - 1]!.push(i);
+    }
+    for (const run of runs) {
+      if (run.length === 0) continue;
+      const hi = (i: number): number => spans[k]![i]!.hi;
+      const lo = (i: number): number => spans[k]![i]!.lo;
+      ctx.save();
+      if (glow) {
+        ctx.shadowColor = layer.color;
+        ctx.shadowBlur = 10;
+      }
+      ctx.beginPath();
+      trace(run, hi, false, false);
+      trace(run, lo, true, true);
+      ctx.closePath();
+      ctx.fillStyle = layer.color;
+      ctx.fill();
+      ctx.restore();
+      // A thin light edge along the top of the layer.
+      ctx.beginPath();
+      trace(run, hi, false, false);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+  });
 }
 
 /** A section drawn as one line over the visible columns: smooth through the
@@ -583,7 +733,7 @@ function drawLine(
   cw: number,
   scale: SectionScale,
   color: string,
-  curve: 'smooth' | 'step',
+  curve: SectionCurve,
   warn: boolean,
   glow = false,
 ): void {
@@ -613,6 +763,7 @@ function drawLine(
           else ctx.lineTo(left, y);
           ctx.lineTo(left + cw, y);
         } else if (k === 0) ctx.moveTo(x, y);
+        else if (curve === 'straight') ctx.lineTo(x, y);
         else {
           const before = run[k - 1]!;
           const bx = columnX(before.i, cw) + cw / 2;

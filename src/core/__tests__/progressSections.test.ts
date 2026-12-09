@@ -3,7 +3,7 @@ import { GraphModel } from '../GraphModel';
 import { SimEngine } from '../SimEngine';
 import { SkinConfig } from '../../skin/SkinConfig';
 import { progressSeries } from '../../skin/progressSkin';
-import { MAX_PORTS, type GraphPort, type GraphSection, bindEdgeToPort, computeSections, graphPortsOf, graphSectionsOf, migrateToPorts, periodAxis, periodOf, portLabel, portPeriodValues, portSourceId, portsModeOf, portsOpenOf, withNewPort, withoutPort, wouldCreateCycle } from '../nodes/progressSections';
+import { MAX_PORTS, type GraphPort, type GraphSection, bindEdgeToPort, MAX_COLUMNS, axisOf, legendEntries, computeSections, fitPeriod, graphPortsOf, graphSectionsOf, migrateToPorts, periodAxis, periodOf, portLabel, portPeriodValues, portSourceId, portsModeOf, portsOpenOf, withNewPort, withoutPort, wouldCreateCycle } from '../nodes/progressSections';
 import { progressHistory, progressWiringError, recordReading, type ProgressHistory } from '../nodes/progress';
 import type { EdgeDef, NodeDef, NodeKind } from '../types';
 
@@ -296,5 +296,69 @@ describe('section look', () => {
       [],
     ).map((s) => s.look);
     expect(looks).toEqual(['coins', 'liquid', 'glow', 'plain', 'plain']);
+  });
+});
+
+describe('fitting a long record into 50 columns', () => {
+  it('picks the shortest period from the chosen one that fits', () => {
+    expect(fitPeriod(1, 1, 40)).toBe(1);
+    expect(fitPeriod(1, 1, 50)).toBe(1);
+    expect(fitPeriod(1, 1, 51)).toBe(7);
+    expect(fitPeriod(1, 1, 360)).toBe(30);
+    expect(fitPeriod(1, 1, 3650)).toBe(90);
+    expect(fitPeriod(7, 1, 7 * 60)).toBe(30);
+    expect(fitPeriod(30, 1, 30 * 40)).toBe(30);
+    expect(fitPeriod(1, 1, 365 * 30)).toBe(365);
+  });
+
+  it('counts only the days still on record', () => {
+    expect(fitPeriod(1, 701, 750)).toBe(1);
+  });
+
+  it('merges into longer periods by default, keeping balances and summing flows', () => {
+    const history = recorded(200);
+    const axis = axisOf({ ports: [] }, history);
+    expect(axis.period).toBe(7);
+    expect(axis.periods.length).toBeLessThanOrEqual(MAX_COLUMNS);
+    const sections = [section('s1', { ports: ['p1'] })];
+    const result = computeSections(sections, [port('p1')], history, axis)['s1']!;
+    expect(result.total.at(-1)).toBe(2000);
+    expect(result.total[0]).toBe(70);
+  });
+
+  it('keeps the chosen period while it fits, and follows the project period as the base', () => {
+    expect(axisOf({ ports: [] }, recorded(40)).period).toBe(1);
+    expect(axisOf({ ports: [] }, recorded(40), 7).period).toBe(7);
+    expect(axisOf({ ports: [], followProjectPeriod: false, period: 30 }, recorded(40), 7).period).toBe(30);
+  });
+
+  it('cuts to the latest 50 columns when merging is off, and honours a smaller window', () => {
+    const off = axisOf({ ports: [], autoPeriod: false }, recorded(200));
+    expect(off.period).toBe(1);
+    expect(off.periods).toHaveLength(MAX_COLUMNS);
+    expect(off.periods.at(-1)!.to).toBe(200);
+    expect(axisOf({ ports: [], windowPeriods: 12 }, recorded(200)).periods).toHaveLength(12);
+    expect(axisOf({ ports: [], windowPeriods: 400 }, recorded(200)).periods).toHaveLength(MAX_COLUMNS);
+  });
+});
+
+describe('stacked area sections and the key', () => {
+  const ports: GraphPort[] = [{ ...port('p1'), label: 'Labor', color: '#6366f1' }, { ...port('p2'), color: '#22c55e' }, { ...port('p3'), label: ' ', color: '#ef4444' }];
+
+  it('knows the area shape and the straight join, and falls back to the old ones', () => {
+    const [a, b, c] = graphSectionsOf({ sections: [{ id: 'a', mode: 'area', curve: 'straight' }, { id: 'b', mode: 'stacked' }, { id: 'c', mode: 'bogus', curve: 'bogus' }] }, ports);
+    expect([a!.mode, a!.curve]).toEqual(['area', 'straight']);
+    expect([b!.mode, b!.curve]).toEqual(['stacked', 'smooth']);
+    expect([c!.mode, c!.curve]).toEqual(['line', 'smooth']);
+  });
+
+  it('names every layer and band once, in order, with the default port name when none was given', () => {
+    const sections = [section('s1', { mode: 'area', ports: ['p1', 'p2'] }), section('s2', { mode: 'stacked', ports: ['p2', 'p3'] }), section('s3', { mode: 'line', ports: ['p1'] })];
+    expect(legendEntries(sections, ports)).toEqual([
+      { id: 'p1', label: 'Labor', color: '#6366f1' },
+      { id: 'p2', label: 'Port 2', color: '#22c55e' },
+      { id: 'p3', label: 'Port 3', color: '#ef4444' },
+    ]);
+    expect(legendEntries([section('s3', { mode: 'line', ports: ['p1'] })], ports)).toEqual([]);
   });
 });

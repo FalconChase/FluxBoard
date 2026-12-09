@@ -2237,7 +2237,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           const series = progressSeries(node, graph, skinConfig, (id) => engine.getNodeState(id));
           const tracked = series.map((s) => graph.getNode(s.nodeId ?? s.id)!);
           const symbol = series.some((s) => s.money) ? progressSymbol(node.config, tracked) : '';
-          drawSectionsCard(ctx!, sectionsCardData(node, state, symbol, elapsedMs, graphPeriodRef.current), topLeft, camera.zoom, card.w, card.h, { minX: bounds.minX - card.x, maxX: bounds.maxX - card.x });
+          drawSectionsCard(ctx!, sectionsCardData(node, state, symbol, elapsedMs, graphPeriodRef.current), topLeft, camera.zoom, card.w, card.h, { minX: bounds.minX - card.x, maxX: bounds.maxX - card.x, freezeX: camera.screenToWorld({ x: exportFrame(viewport.width, viewport.height, frameRatioRef.current).x, y: 0 }, viewport).x - card.x });
         } else {
           const series = progressSeries(node, graph, skinConfig, (id) => engine.getNodeState(id));
           const tracked = series.map((s) => graph.getNode(s.nodeId ?? s.id)!);

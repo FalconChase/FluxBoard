@@ -14,17 +14,19 @@ export const SECTION_LAYOUT = {
   /** Bottom strip with the period labels. */
   axis: 22,
   gap: 6,
+  /** A key of the layers' names under the axis, when a section has layers. */
+  legend: 16,
   /** The grid never starts narrower than this many columns. */
   minColumns: 8,
 } as const;
 
 /** The card's size: the gutter plus one column per period, and the sections
  * stacked under the header, each as tall as it was set. */
-export function sectionsCardSize(sections: readonly { height: number }[], columnWidth: number, periodCount: number): { w: number; h: number } {
+export function sectionsCardSize(sections: readonly { height: number }[], columnWidth: number, periodCount: number, legend = false): { w: number; h: number } {
   const L = SECTION_LAYOUT;
   const columns = Math.max(L.minColumns, periodCount);
   const stack = sections.reduce((sum, s) => sum + s.height, 0) + L.gap * Math.max(0, sections.length - 1);
-  return { w: L.gutter + columns * columnWidth + L.pad, h: L.header + stack + L.axis + L.pad / 2 };
+  return { w: L.gutter + columns * columnWidth + L.pad, h: L.header + stack + L.axis + L.pad / 2 + (legend ? L.legend : 0) };
 }
 
 export interface SectionRect {

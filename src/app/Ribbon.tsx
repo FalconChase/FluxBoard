@@ -789,7 +789,7 @@ export function Ribbon({
                 >
                   {[...new Set([...PERIOD_CHOICES, graphPeriod])].map((d) => (
                     <option key={d} value={d}>
-                      {d === 1 ? 'Daily' : d === 7 ? 'Weekly (7 days)' : d === 30 ? 'Monthly (30 days)' : `${d} days`}
+                      {d === 1 ? 'Daily' : d === 7 ? 'Weekly (7 days)' : d === 30 ? 'Monthly (30 days)' : d === 90 ? 'Quarterly (90 days)' : d === 365 ? 'Yearly (365 days)' : `${d} days`}
                     </option>
                   ))}
                 </select>

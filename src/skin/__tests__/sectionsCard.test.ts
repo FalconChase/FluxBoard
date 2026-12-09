@@ -343,3 +343,112 @@ describe('the open period', () => {
     expect(openPeriodOf({ periods: [] }, { days: [] })).toBeUndefined();
   });
 });
+
+describe('the frozen first column', () => {
+  function build() {
+    const graph = new GraphModel();
+    graph.addNode(node('pay', 'salary', { amount: 100, periodPreset: 'custom', customDays: 1 }));
+    graph.addNode(node('save', 'account', { currencyLabel: 'peso' }));
+    graph.addNode(node('chart', 'progress'));
+    graph.addEdge({ id: 'pay-save', source: 'pay', target: 'save', sourcePort: 0, targetPort: 0, flowRate: 1, active: true });
+    graph.addEdge({ id: 'a', source: 'save', target: 'chart', sourcePort: 0, targetPort: 0, flowRate: 1, active: true });
+    graph.setEdgeKind('a', 'signal');
+    graph.updateNodeConfig('chart', { period: 1, followProjectPeriod: false, autoPeriod: false, windowPeriods: 40, ports: [{ id: 'p1', metric: 'value', edgeId: 'a' }], sections: [{ id: 's1', label: 'CASH', ports: ['p1'] }] });
+    const engine = new SimEngine(graph);
+    for (let i = 0; i < 60; i++) engine.tick(1);
+    return { chart: graph.getNode('chart')!, state: engine.getNodeState('chart') ?? {} };
+  }
+  const draw = (frozen: boolean, freezeX: number | undefined) => {
+    const { chart, state } = build();
+    const texts: { text: string; x: number }[] = [];
+    const ctx = new Proxy({} as Record<string, unknown>, {
+      get: (target, prop: string) => (prop === 'measureText' ? (t: string) => ({ width: t.length * 5 }) : prop === 'fillText' ? (t: string, x: number) => texts.push({ text: t, x }) : prop in target ? target[prop] : () => undefined),
+      set: (target, prop: string, value) => {
+        target[prop] = value;
+        return true;
+      },
+    }) as unknown as CanvasRenderingContext2D;
+    const size = sectionsCardConfig(chart, state);
+    const data = { ...sectionsCardData(chart, state, '$', 0), freezeColumn: frozen };
+    drawSectionsCard(ctx, data, { x: 0, y: 0 }, 1, size.cardWidth as number, size.cardHeight as number, freezeX === undefined ? undefined : { minX: freezeX, maxX: freezeX + 300, freezeX });
+    return texts;
+  };
+
+  it('is on unless switched off, and only the data carries the choice', () => {
+    expect(sectionsCardData(build().chart, build().state, '', 0).freezeColumn).toBe(true);
+  });
+
+  it('draws the section name again at the screen edge when the card is scrolled', () => {
+    const still = draw(true, undefined).filter((t) => t.text === 'CASH');
+    const scrolled = draw(true, 400).filter((t) => t.text === 'CASH');
+    expect(still).toHaveLength(1);
+    expect(scrolled).toHaveLength(2);
+    expect(scrolled.map((t) => t.x).sort((a, b) => a - b)[1]).toBeGreaterThan(400);
+  });
+
+  it('does nothing extra when switched off or not scrolled', () => {
+    expect(draw(false, 400).filter((t) => t.text === 'CASH')).toHaveLength(1);
+    expect(draw(true, 0).filter((t) => t.text === 'CASH')).toHaveLength(1);
+  });
+});
+
+describe('the stacked area shape', () => {
+  function build(mode: string, curve: string) {
+    const graph = new GraphModel();
+    graph.addNode(node('pay', 'salary', { amount: 100, periodPreset: 'custom', customDays: 1 }));
+    graph.addNode(node('save', 'account', { currencyLabel: 'peso' }));
+    graph.addNode(node('chart', 'progress'));
+    graph.addEdge({ id: 'pay-save', source: 'pay', target: 'save', sourcePort: 0, targetPort: 0, flowRate: 1, active: true });
+    for (const id of ['a', 'b']) {
+      graph.addEdge({ id, source: 'save', target: 'chart', sourcePort: 0, targetPort: 0, flowRate: 1, active: true });
+      graph.setEdgeKind(id, 'signal');
+    }
+    graph.updateNodeConfig('chart', {
+      period: 3,
+      followProjectPeriod: false,
+      ports: [{ id: 'p1', metric: 'value', edgeId: 'a', label: 'Labor' }, { id: 'p2', metric: 'inflow', edgeId: 'b', label: 'Rent' }],
+      sections: [{ id: 's1', label: 'OPEX', ports: ['p1', 'p2'], mode, curve }],
+    });
+    const engine = new SimEngine(graph);
+    for (let i = 0; i < 24; i++) engine.tick(1);
+    return { chart: graph.getNode('chart')!, state: engine.getNodeState('chart') ?? {} };
+  }
+  const recorder = () => {
+    const calls: string[] = [];
+    const texts: string[] = [];
+    const ctx = new Proxy({} as Record<string, unknown>, {
+      get: (target, prop: string) => (prop === 'measureText' ? (t: string) => ({ width: t.length * 5 }) : prop === 'fillText' ? (t: string) => texts.push(t) : prop in target ? target[prop] : () => { calls.push(prop); }),
+      set: (target, prop: string, value) => {
+        target[prop] = value;
+        return true;
+      },
+    }) as unknown as CanvasRenderingContext2D;
+    return { ctx, calls, texts };
+  };
+  const drawn = (mode: string, curve: string) => {
+    const { chart, state } = build(mode, curve);
+    const size = sectionsCardConfig(chart, state);
+    const rec = recorder();
+    drawSectionsCard(rec.ctx, sectionsCardData(chart, state, '$', 0), { x: 0, y: 0 }, 1, size.cardWidth as number, size.cardHeight as number);
+    return { ...rec, size, chart, state };
+  };
+
+  it('draws each curve as joined layers, not columns', () => {
+    const smooth = drawn('area', 'smooth');
+    const straight = drawn('area', 'straight');
+    const step = drawn('area', 'step');
+    expect(smooth.calls).toContain('bezierCurveTo');
+    expect(straight.calls).not.toContain('bezierCurveTo');
+    expect(straight.calls.filter((c) => c === 'lineTo').length).toBeGreaterThan(smooth.calls.filter((c) => c === 'lineTo').length);
+    expect(step.calls).toContain('closePath');
+    expect(drawn('stacked', 'smooth').calls).not.toContain('bezierCurveTo');
+  });
+
+  it('names the layers in a key under the card, and makes room for it', () => {
+    const area = drawn('area', 'straight');
+    expect(area.texts).toEqual(expect.arrayContaining(['Labor', 'Rent']));
+    const line = drawn('line', 'smooth');
+    expect(line.texts).not.toContain('Labor');
+    expect((area.size.cardHeight as number) - (line.size.cardHeight as number)).toBe(SECTION_LAYOUT.legend);
+  });
+});

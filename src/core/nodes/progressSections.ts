@@ -23,7 +23,7 @@ import type { ProgressHistory } from './progress';
 
 export const MAX_PORTS = 24;
 export const MAX_SECTIONS = 8;
-export const PERIOD_CHOICES = [1, 7, 30] as const;
+export const PERIOD_CHOICES = [1, 7, 30, 90, 365] as const;
 export const MAX_PERIOD = 365;
 /** A section's drawn height in world units, adjustable per section. */
 export const SECTION_HEIGHT = { min: 40, max: 600, default: 96 } as const;
@@ -50,13 +50,15 @@ export interface GraphPort {
   via?: string;
 }
 
-export type SectionMode = 'line' | 'stacked';
+/** line: one figure per period; stacked: coloured bands per period in columns;
+ * area: the same bands as layers joined across periods (a stacked area). */
+export type SectionMode = 'line' | 'stacked' | 'area';
 
 /** How a section's figures are drawn: flat, as stacks of coins, as liquid in a
  * glass cylinder per period, or as neon light. */
 export const SECTION_LOOKS = ['plain', 'coins', 'liquid', 'glow'] as const;
 export type SectionLook = (typeof SECTION_LOOKS)[number];
-export type SectionCurve = 'smooth' | 'step';
+export type SectionCurve = 'smooth' | 'step' | 'straight';
 
 export interface SectionOp {
   op: 'add' | 'subtract';
@@ -126,6 +128,24 @@ export function graphPortsOf(config: Record<string, unknown>): GraphPort[] {
 
 /** "Port 3", or the name typed for it. */
 export const portLabel = (port: GraphPort, index: number): string => port.label?.trim() || `Port ${index + 1}`;
+
+/** What the key under the card names: every port that is a band or a layer of
+ * a stacked or area section, once, in the order they are first used. */
+export function legendEntries(sections: readonly GraphSection[], ports: readonly GraphPort[]): { id: string; label: string; color: string }[] {
+  const seen = new Set<string>();
+  const out: { id: string; label: string; color: string }[] = [];
+  for (const section of sections) {
+    if (section.mode === 'line') continue;
+    for (const id of section.ports) {
+      const index = ports.findIndex((p) => p.id === id);
+      const port = ports[index];
+      if (!port || seen.has(id)) continue;
+      seen.add(id);
+      out.push({ id, label: portLabel(port, index), color: port.color });
+    }
+  }
+  return out;
+}
 
 /** The list with one more port, or null when it is full. */
 export function withNewPort(ports: GraphPort[]): GraphPort[] | null {
@@ -227,8 +247,8 @@ export function graphSectionsOf(config: Record<string, unknown>, ports: readonly
       id: raw.id,
       label: text(raw.label, 'Section'),
       ...(typeof raw.ratio === 'number' && Number.isFinite(raw.ratio) && raw.ratio > 0 ? { ratio: raw.ratio } : {}),
-      mode: raw.mode === 'stacked' ? 'stacked' : 'line',
-      curve: raw.curve === 'step' ? 'step' : 'smooth',
+      mode: raw.mode === 'stacked' ? 'stacked' : raw.mode === 'area' ? 'area' : 'line',
+      curve: raw.curve === 'step' ? 'step' : raw.curve === 'straight' ? 'straight' : 'smooth',
       look: SECTION_LOOKS.find((l) => l === raw.look) ?? 'plain',
       height: Math.min(SECTION_HEIGHT.max, Math.max(SECTION_HEIGHT.min, height)),
       ports: Array.isArray(raw.ports) ? [...new Set(raw.ports.filter((p): p is string => typeof p === 'string' && portIds.has(p)))] : [],
@@ -319,6 +339,38 @@ export interface PeriodAxis {
 /** The shared time grid: the recorded days grouped into periods counted from
  * Day 1, the last `windowPeriods` of them (0 = all). The last period may still
  * be filling up. */
+/** No more columns than this are drawn at once. */
+export const MAX_COLUMNS = 50;
+
+/** The period lengths, in days, a long record is merged into: week, month,
+ * quarter, year and on. */
+export const PERIOD_STEPS = [1, 7, 30, 90, 365, 730, 1825, 3650] as const;
+
+/** Past the column limit the card merges into longer periods, unless switched off. */
+export const autoPeriodOf = (config: Record<string, unknown>): boolean => config.autoPeriod !== false;
+
+/** The first column (names, ratio, scale) stays in view while the camera pans. */
+export const freezeColumnOf = (config: Record<string, unknown>): boolean => config.freezeColumn !== false;
+
+/** The shortest period, from `base` up, that keeps the record from `firstDay`
+ * to `lastDay` within `maxColumns` columns. */
+export function fitPeriod(base: number, firstDay: number, lastDay: number, maxColumns = MAX_COLUMNS): number {
+  const sizes = [base, ...PERIOD_STEPS.filter((s) => s > base)];
+  const columns = (size: number): number => Math.floor((Math.max(1, lastDay) - 1) / size) - Math.floor((Math.max(1, firstDay) - 1) / size) + 1;
+  return sizes.find((size) => columns(size) <= maxColumns) ?? sizes[sizes.length - 1]!;
+}
+
+/** The grid a graph draws: its chosen period, merged into longer ones past
+ * the column limit (or cut to the latest columns when merging is off or a
+ * window is set), never more than MAX_COLUMNS wide. */
+export function axisOf(config: Record<string, unknown>, history: ProgressHistory, projectPeriod = 1): PeriodAxis {
+  const base = periodOf(config, projectPeriod);
+  const window = windowPeriodsOf(config);
+  if (window > 0) return periodAxis(history, base, Math.min(window, MAX_COLUMNS));
+  if (autoPeriodOf(config)) return periodAxis(history, fitPeriod(base, history.days[0] ?? 1, history.days[history.days.length - 1] ?? 1), 0);
+  return periodAxis(history, base, MAX_COLUMNS);
+}
+
 export function periodAxis(history: ProgressHistory, period: number, windowPeriods = 0): PeriodAxis {
   const size = Math.max(1, Math.round(period));
   const periods: AxisPeriod[] = [];

@@ -12,7 +12,9 @@ import {
   graphMarkersOf,
   graphPortsOf,
   graphSectionsOf,
-  periodAxis,
+  legendEntries,
+  axisOf,
+  freezeColumnOf,
   portsModeOf,
   portsOpenOf,
   showPlayheadOf,
@@ -30,8 +32,9 @@ import { SECTION_LAYOUT, playheadX, sectionsCardSize } from './sectionsLayout';
  * mode; any other config comes back as it is. */
 export function sectionsCardConfig(node: NodeDef, state: RuntimeState, projectPeriod = 1): Record<string, unknown> {
   if (!sectionsModeOf(node.config)) return node.config;
-  const axis = periodAxis(progressHistory(state), periodOf(node.config, projectPeriod), windowPeriodsOf(node.config));
-  const size = sectionsCardSize(graphSectionsOf(node.config), columnWidthOf(node.config), axis.periods.length);
+  const axis = axisOf(node.config, progressHistory(state), projectPeriod);
+  const sections = graphSectionsOf(node.config);
+  const size = sectionsCardSize(sections, columnWidthOf(node.config), axis.periods.length, legendEntries(sections, graphPortsOf(node.config)).length > 0);
   return { ...node.config, cardWidth: size.w, cardHeight: size.h, cardUnbounded: true };
 }
 
@@ -48,7 +51,7 @@ export function playheadOf(node: NodeDef, state: RuntimeState, projectPeriod = 1
   if (!sectionsModeOf(node.config)) return undefined;
   const history = progressHistory(state);
   const day = history.days[history.days.length - 1];
-  const axis = periodAxis(history, periodOf(node.config, projectPeriod), windowPeriodsOf(node.config));
+  const axis = axisOf(node.config, history, projectPeriod);
   const x = day === undefined ? undefined : playheadX(axis.periods, day, columnWidthOf(node.config));
   return x === undefined || day === undefined ? undefined : { x, day };
 }
@@ -58,7 +61,7 @@ export function sectionsCardData(node: NodeDef, state: RuntimeState, symbol: str
   const ports = graphPortsOf(node.config);
   const sections = graphSectionsOf(node.config, ports);
   const history = progressHistory(state);
-  const axis = periodAxis(history, periodOf(node.config, projectPeriod), windowPeriodsOf(node.config));
+  const axis = axisOf(node.config, history, projectPeriod);
   return {
     nodeId: node.id,
     title: typeof node.config.title === 'string' && node.config.title.trim() ? node.config.title.trim() : 'Progress',
@@ -71,6 +74,7 @@ export function sectionsCardData(node: NodeDef, state: RuntimeState, symbol: str
     symbol,
     elapsedMs,
     theme: cardThemeOf(node.config),
+    freezeColumn: freezeColumnOf(node.config),
     ...(openPeriodOf(axis, history) === undefined ? {} : { openPeriod: openPeriodOf(axis, history) }),
     ...(showPlayheadOf(node.config) ? { playhead: playheadOf(node, state, projectPeriod) } : {}),
   };

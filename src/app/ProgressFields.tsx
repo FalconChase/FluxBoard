@@ -3,7 +3,7 @@ import type { GraphModel } from '../core/GraphModel';
 import { MARKET_UNITS } from '../core/market';
 import { collectorStrands } from '../core/nodes/collector';
 import { MAX_DAYS, MAX_TRACKED } from '../core/nodes/progress';
-import { COLUMN_WIDTH, cardThemeOf, MAX_MARKERS, MAX_PORTS, MAX_SECTIONS, PORT_METRICS, SECTION_HEIGHT, SECTION_LOOKS, columnWidthOf, graphMarkersOf, graphPortsOf, graphSectionsOf, migrateToPorts, portLabel, portsModeOf, portsOpenOf, sectionsModeOf, showPlayheadOf, windowPeriodsOf, withNewPort, withNewSection, withoutPort, wouldCreateCycle, type GraphMarker, type GraphPort, type GraphSection, type PortMetric } from '../core/nodes/progressSections';
+import { COLUMN_WIDTH, MAX_COLUMNS, autoPeriodOf, cardThemeOf, freezeColumnOf, MAX_MARKERS, MAX_PORTS, MAX_SECTIONS, PORT_METRICS, SECTION_HEIGHT, SECTION_LOOKS, columnWidthOf, graphMarkersOf, graphPortsOf, graphSectionsOf, migrateToPorts, portLabel, portsModeOf, portsOpenOf, sectionsModeOf, showPlayheadOf, windowPeriodsOf, withNewPort, withNewSection, withoutPort, wouldCreateCycle, type GraphMarker, type GraphPort, type GraphSection, type PortMetric } from '../core/nodes/progressSections';
 import type { RuntimeState } from '../core/NodeRuntimeState';
 import type { NodeDef, NodeId } from '../core/types';
 import { CARD_LIMITS, cardSideOf } from '../skin/marketSkin';
@@ -286,13 +286,15 @@ export function ProgressFields({
                 </button>
               </div>
               <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-                <select aria-label={`Shape of ${section.label}`} value={section.mode} style={inputStyle} onChange={(e) => setSection(section.id, { mode: e.target.value === 'stacked' ? 'stacked' : 'line' })}>
+                <select aria-label={`Shape of ${section.label}`} value={section.mode} style={inputStyle} onChange={(e) => setSection(section.id, e.target.value === 'area' ? { mode: 'area', ...(section.curve === 'smooth' ? { curve: 'straight' as const } : {}) } : { mode: e.target.value === 'stacked' ? 'stacked' : 'line' })}>
                   <option value="line">Line</option>
                   <option value="stacked">Color-stacked bands</option>
+                  <option value="area">Stacked area (layers over time)</option>
                 </select>
-                {section.mode === 'line' && (
-                  <select aria-label={`Curve of ${section.label}`} value={section.curve} style={inputStyle} onChange={(e) => setSection(section.id, { curve: e.target.value === 'step' ? 'step' : 'smooth' })}>
+                {section.mode !== 'stacked' && (
+                  <select aria-label={`Curve of ${section.label}`} value={section.curve} style={inputStyle} onChange={(e) => setSection(section.id, { curve: e.target.value === 'step' ? 'step' : e.target.value === 'straight' ? 'straight' : 'smooth' })}>
                     <option value="smooth">Smooth</option>
+                    <option value="straight">Straight</option>
                     <option value="step">Stepped</option>
                   </select>
                 )}
@@ -305,6 +307,7 @@ export function ProgressFields({
                   <option value="glow">Look: neon glow</option>
                 </select>
               </div>
+              {section.mode === 'area' && <p style={hintStyle}>Each port of this section is a layer, stacked from zero, so you can see how each cost changes. Their names show in a key under the card.</p>}
               {section.mode === 'line' && (section.look === 'coins' || section.look === 'liquid') && <p style={hintStyle}>Coins and liquid draw one column per period, from this section's total.</p>}
               <div style={{ ...pairStyle, marginTop: 6 }}>
                 <Num label="Height" value={section.height} min={SECTION_HEIGHT.min} max={SECTION_HEIGHT.max} onCommit={(v) => setSection(section.id, { height: Math.round(v) })} />
@@ -364,7 +367,7 @@ export function ProgressFields({
               <div style={headingStyle}>Grid</div>
               <div style={pairStyle}>
                 <Num label="Column width" value={columnWidthOf(config)} min={COLUMN_WIDTH.min} max={COLUMN_WIDTH.max} onCommit={(v) => onChange({ columnWidth: Math.round(v) })} />
-                <Num label="Latest periods shown (0 = all)" value={windowPeriodsOf(config)} min={0} onCommit={(v) => onChange({ windowPeriods: Math.round(v) })} />
+                <Num label="Latest periods shown (0 = auto)" value={windowPeriodsOf(config)} min={0} onCommit={(v) => onChange({ windowPeriods: Math.round(v) })} />
               </div>
               <Row label="Card look">
                 <select aria-label="Card look" value={cardThemeOf(config)} style={inputStyle} onChange={(e) => onChange({ cardTheme: e.target.value === 'light' ? 'light' : 'dark' })}>
@@ -383,9 +386,13 @@ export function ProgressFields({
                   <option value="1">1 day</option>
                   <option value="7">7 days</option>
                   <option value="30">Month (30 days)</option>
+                  <option value="90">Quarter (90 days)</option>
+                  <option value="365">Year (365 days)</option>
                 </select>
               </Row>
-              <p style={hintStyle}>Every section shares this period and column width, so the grid lines up. A period still filling up shows its latest figure.</p>
+              <Check label={`Merge into longer periods past ${MAX_COLUMNS} columns`} checked={autoPeriodOf(config)} onChange={(on) => onChange({ autoPeriod: on })} />
+              <p style={hintStyle}>Every section shares this period and column width, so the grid lines up. A period still filling up shows its latest figure. At most {MAX_COLUMNS} columns show: a long run merges week by week, then month, quarter and year; with merging off, only the latest {MAX_COLUMNS} columns show.</p>
+              <Check label="Freeze the first column (names and scale) while the camera pans" checked={freezeColumnOf(config)} onChange={(on) => onChange({ freezeColumn: on })} />
               <Check label={'Show the "now" playhead'} checked={showPlayheadOf(config)} onChange={(on) => onChange({ showPlayhead: on })} />
               <p style={hintStyle}>A bright line at the day reached. In a camera scene set to Follow, pick this graph's playhead and the camera rides along it as the card grows.</p>
               <div style={{ ...headingStyle, display: 'flex', alignItems: 'center', gap: 8 }}>

@@ -3,7 +3,7 @@ import { SkinConfig } from '../../skin/SkinConfig';
 import { formatAmount, formatAxis, goalProgress, niceTicks, progressHeading, progressSeries, progressSymbol, type ProgressSeries } from '../../skin/progressSkin';
 import { GraphModel } from '../GraphModel';
 import { SimEngine } from '../SimEngine';
-import { MAX_DAYS, MAX_ENTRIES, flowBuckets, progressHistory, progressWiringError, recordReading, trackedValue, windowStart, type ProgressHistory } from '../nodes/progress';
+import { MAX_DAYS, MAX_DAYS_SECTIONS, MAX_ENTRIES, flowBuckets, progressHistory, progressWiringError, recordReading, trackedValue, windowStart, type ProgressHistory } from '../nodes/progress';
 import type { NodeDef, NodeKind } from '../types';
 
 const node = (id: string, kind: NodeKind, config: Record<string, unknown> = {}): NodeDef => ({ id, kind, config });
@@ -188,5 +188,28 @@ describe('progress graph total', () => {
     expect(progressHeading({ title: 'Total' }, series, '$')).toBe('Total');
     expect(progressHeading({ title: 'Total', showTotal: true }, series, '$')).toBe('Total: $10,000');
     expect(progressHeading({ title: 'Total', showTotal: true }, [], '$')).toBe('Total');
+  });
+});
+
+describe('how long the record is kept', () => {
+  const run = (maxDays: number | undefined, days: number): ProgressHistory => {
+    let history = progressHistory({});
+    for (let day = 1; day <= days; day++) history = recordReading(history, day, new Map([['a', { value: day, money: false }]]), maxDays);
+    return history;
+  };
+
+  it('keeps 720 days by default and ten years for a graph with numbered ports', () => {
+    expect(run(undefined, MAX_DAYS + 100).days).toHaveLength(MAX_DAYS);
+    const long = run(MAX_DAYS_SECTIONS, MAX_DAYS + 100);
+    expect(long.days).toHaveLength(MAX_DAYS + 100);
+    expect(long.days[0]).toBe(1);
+    expect(long.series.a).toHaveLength(MAX_DAYS + 100);
+  });
+
+  it('still lets the oldest days go past the longer limit', () => {
+    const history = run(MAX_DAYS_SECTIONS, MAX_DAYS_SECTIONS + 20);
+    expect(history.days).toHaveLength(MAX_DAYS_SECTIONS);
+    expect(history.days[0]).toBe(21);
+    expect(history.series.a![0]).toBe(21);
   });
 });

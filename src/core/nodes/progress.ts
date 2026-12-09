@@ -22,6 +22,8 @@ import { COLLECTOR_KIND, portReader } from './collector';
 
 export const MAX_TRACKED = 3;
 export const MAX_DAYS = 720;
+/** A graph with numbered ports keeps ten years of daily figures. */
+export const MAX_DAYS_SECTIONS = 3650;
 export const MAX_ENTRIES = 120;
 
 export const TRACKABLE_KINDS: readonly NodeKind[] = ['account', 'yield', 'debt', 'buffer', 'allocator', 'counter', 'sink', 'operation', 'fx'];
@@ -136,10 +138,10 @@ function movement(before: TrackedValue, now: TrackedValue): { into: number; out:
 }
 
 /** The history with the latest reading of each tracked node on it. */
-export function recordReading(history: ProgressHistory, day: number, values: Map<NodeId, TrackedValue>): ProgressHistory {
+export function recordReading(history: ProgressHistory, day: number, values: Map<NodeId, TrackedValue>, maxDays = MAX_DAYS): ProgressHistory {
   const newDay = history.days[history.days.length - 1] !== day;
   const days = newDay ? [...history.days, day] : history.days;
-  const drop = Math.max(0, days.length - MAX_DAYS);
+  const drop = Math.max(0, days.length - maxDays);
   /** A node's row for the new `days`, its last cell set by `last`. */
   const row = <T,>(old: T[] | undefined, empty: T, last: (current: T | undefined) => T): T[] => {
     const cells = old ? [...old] : Array<T>(history.days.length).fill(empty);
@@ -243,7 +245,7 @@ const observe: PerTickHook = (node, state, _outputEdges, _dt, _makeItemId, ctx) 
   }
   // Nothing linked and nothing recorded: there is no history to keep.
   if (values.size === 0 && history.days.length === 0) return { newState: state, actions: [] };
-  return { newState: { ...state, history: recordReading(history, ctx?.getDay?.() ?? 1, values), ...(portsModeOf(node.config) ? { readers } : {}) }, actions: [] };
+  return { newState: { ...state, history: recordReading(history, ctx?.getDay?.() ?? 1, values, portsModeOf(node.config) ? MAX_DAYS_SECTIONS : MAX_DAYS), ...(portsModeOf(node.config) ? { readers } : {}) }, actions: [] };
 };
 
 export const progressBehavior: NodeBehavior = { observe };
