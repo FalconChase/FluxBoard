@@ -4,6 +4,7 @@
  * drawing itself is sectionsSkin.ts.
  */
 import { progressHistory } from '../core/nodes/progress';
+import { marketCardRect, type CardRect } from './marketSkin';
 import {
   cardThemeOf,
   columnWidthOf,
@@ -12,14 +13,17 @@ import {
   graphPortsOf,
   graphSectionsOf,
   periodAxis,
+  portsModeOf,
+  portsOpenOf,
   periodOf,
   sectionsModeOf,
   windowPeriodsOf,
 } from '../core/nodes/progressSections';
 import type { RuntimeState } from '../core/NodeRuntimeState';
 import type { NodeDef } from '../core/types';
+import type { Point } from '../floor/bezier';
 import type { SectionsCardData } from './sectionsSkin';
-import { sectionsCardSize } from './sectionsLayout';
+import { SECTION_LAYOUT, sectionsCardSize } from './sectionsLayout';
 
 /** The node's config with its card's size filled in, for a graph in sections
  * mode; any other config comes back as it is. */
@@ -49,4 +53,29 @@ export function sectionsCardData(node: NodeDef, state: RuntimeState, symbol: str
     elapsedMs,
     theme: cardThemeOf(node.config),
   };
+}
+
+/** Where a graph's numbered-port wiring dots sit. */
+export interface PortDots {
+  /** The card's rectangle on the board. */
+  rect: CardRect;
+  /** One dot per port, on the card's left edge; all on `toggle` when folded. */
+  points: Point[];
+  open: boolean;
+  /** The + / − button that folds the dots away. */
+  toggle: Point;
+}
+
+/** The dots of a graph with numbered ports, or undefined for any other node.
+ * They depend only on the card's top-left and height, never on its width. */
+export function portDotsOf(node: NodeDef, center: Point): PortDots | undefined {
+  if (node.kind !== 'progress' || !portsModeOf(node.config)) return undefined;
+  const rect = marketCardRect(center, sectionsCardConfig(node, {}));
+  const open = portsOpenOf(node.config);
+  const toggle = { x: rect.x, y: rect.y + 15 };
+  const count = graphPortsOf(node.config).length;
+  const first = rect.y + SECTION_LAYOUT.header + 10;
+  const step = Math.min(18, Math.max(9, (rect.h - SECTION_LAYOUT.header - 22) / Math.max(1, count)));
+  const points = Array.from({ length: count }, (_, k) => (open ? { x: rect.x, y: first + k * step } : toggle));
+  return { rect, points, open, toggle };
 }

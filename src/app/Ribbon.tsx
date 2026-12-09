@@ -31,6 +31,7 @@ import type { CustomIconDef, CustomIconLibrary } from '../skin/customIconLibrary
 import { InfoTooltip } from './InfoTooltip';
 import { overflowRowStyle, overflowRowLabelStyle, overflowPanelListStyle, overflowBackButtonStyle, overflowSectionLabelStyle } from './overflowRowStyle';
 import type { MediaDefaults } from './overlayEffects';
+import { PERIOD_CHOICES } from '../core/nodes/progressSections';
 import {
   theme,
   CANVAS_BACKGROUND_LABELS,
@@ -323,6 +324,9 @@ interface RibbonProps {
   showGrid: boolean;
   skyCity: boolean;
   onSkyCityChange: (on: boolean) => void;
+  /** Days per column for sections graphs that follow the project. */
+  graphPeriod: number;
+  onGraphPeriodChange: (days: number) => void;
   onShowGridChange: (v: boolean) => void;
   onSecondsPerDayChange: (s: number) => void;
 
@@ -504,6 +508,8 @@ export function Ribbon({
   showGrid,
   skyCity,
   onSkyCityChange,
+  graphPeriod,
+  onGraphPeriodChange,
   onShowGridChange,
   onSecondsPerDayChange,
   showPathDirection,
@@ -771,6 +777,23 @@ export function Ribbon({
                 active={showPathDirection}
                 onClick={onToggleShowPathDirection}
               />
+            </RibbonGroup>
+            <RibbonGroup title="Graphs">
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }} title="One column of every sections graph that follows the project, counted from Day 1">
+                <span style={{ fontSize: 10, fontWeight: 600, color: theme.text2 }}>Period (days per column)</span>
+                <select
+                  aria-label="Graph period"
+                  value={graphPeriod}
+                  onChange={(e) => onGraphPeriodChange(Number(e.target.value))}
+                  style={{ fontSize: 12, padding: '5px 7px', borderRadius: 5, border: `1px solid ${theme.borderStrong}`, color: theme.text1, background: theme.bgPanel }}
+                >
+                  {[...new Set([...PERIOD_CHOICES, graphPeriod])].map((d) => (
+                    <option key={d} value={d}>
+                      {d === 1 ? 'Daily' : d === 7 ? 'Weekly (7 days)' : d === 30 ? 'Monthly (30 days)' : `${d} days`}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </RibbonGroup>
             <RibbonGroup title="Warnings">
               <RibbonToggleButton

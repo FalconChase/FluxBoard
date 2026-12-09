@@ -129,3 +129,31 @@ export function sectionExtent(total: readonly (number | null)[], segments: reado
   }
   return { min, max };
 }
+
+/** What a drag on the card would resize. */
+export type SectionGrip = { kind: 'height'; sectionId: string } | { kind: 'width'; column: number };
+
+/** The grip under `local` (card units, origin at the card's top-left), or
+ * undefined. A section's height is dragged by the strip along its lower edge;
+ * the column width by the period-label row, grabbed at the column edge nearest
+ * the pointer. `tolerance` is how far from a line still counts. */
+export function sectionGripAt(
+  local: { x: number; y: number },
+  sections: readonly { id: string; height: number }[],
+  cardWidth: number,
+  cardHeight: number,
+  columnWidth: number,
+  tolerance: number,
+): SectionGrip | undefined {
+  const L = SECTION_LAYOUT;
+  if (local.x < 0 || local.x > cardWidth || local.y < 0 || local.y > cardHeight || sections.length === 0) return undefined;
+  const rects = sectionRects(sections);
+  for (const r of rects) {
+    if (Math.abs(local.y - (r.y + r.h + L.gap / 2)) <= tolerance) return { kind: 'height', sectionId: r.id };
+  }
+  const last = rects[rects.length - 1]!;
+  if (local.x >= L.gutter && local.y > last.y + last.h + L.gap / 2 + tolerance) {
+    return { kind: 'width', column: Math.max(1, Math.round((local.x - L.gutter) / columnWidth)) };
+  }
+  return undefined;
+}

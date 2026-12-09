@@ -67,6 +67,8 @@ interface PropertiesPanelProps {
   selection: Selection | null;
   graph: GraphModel;
   skinConfig: SkinConfig;
+  /** Days per column for sections graphs that follow the project (View tab). */
+  graphPeriod?: number;
   floorLayout: FloorLayout;
   sketchLayer: SketchLayer;
   /** Canvas annotations (INSERT tab, 2026-09-09) — free-floating
@@ -240,6 +242,7 @@ export function PropertiesPanel({
   recordingBusy,
   onMarketCommand,
   getNodeState,
+  graphPeriod,
   onImportCustomIcon,
   cueEditor,
 }: PropertiesPanelProps) {
@@ -321,6 +324,7 @@ export function PropertiesPanel({
             onDuplicate={onDuplicate}
             onMarketCommand={onMarketCommand}
             getNodeState={getNodeState}
+            graphPeriod={graphPeriod}
             customIconLibrary={customIconLibrary}
             onImportCustomIcon={onImportCustomIcon}
           />
@@ -619,6 +623,7 @@ function NodeProperties({
   onDuplicate,
   onMarketCommand,
   getNodeState,
+  graphPeriod,
   customIconLibrary,
   onImportCustomIcon,
 }: {
@@ -633,6 +638,7 @@ function NodeProperties({
   onDuplicate: () => void;
   onMarketCommand: (nodeId: string, verb: MarketVerb | PaceVerb) => void;
   getNodeState: (nodeId: string) => Record<string, unknown> | undefined;
+  graphPeriod?: number;
 }) {
   // The graph is mutated in place, so a config edit has to ask for a redraw
   // or the controls below keep showing the old value.
@@ -714,7 +720,7 @@ function NodeProperties({
       {node.kind === 'agent' && <AgentFields node={node} onChange={patch} graph={graph} getNodeState={getNodeState} onCommand={(verb) => onMarketCommand(nodeId, verb)} />}
       {node.kind === 'orderbook' && <OrderBookFields node={node} onChange={patch} graph={graph} onCommand={(verb) => onMarketCommand(nodeId, verb)} />}
 
-      {node.kind === 'progress' && <ProgressFields node={node} graph={graph} skinConfig={skinConfig} getNodeState={getNodeState} onChange={patch} />}
+      {node.kind === 'progress' && <ProgressFields node={node} graph={graph} skinConfig={skinConfig} getNodeState={getNodeState} projectPeriod={graphPeriod} onChange={patch} />}
 
       <SingleOutputSidePicker nodeId={nodeId} kind={node.kind} graph={graph} floorLayout={floorLayout} />
 

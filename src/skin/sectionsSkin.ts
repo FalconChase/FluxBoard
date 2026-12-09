@@ -445,3 +445,92 @@ function drawLine(
     ctx.fill();
   }
 }
+
+/** The wiring dots of a graph with numbered ports, and the + / − button that
+ * folds them. Drawn in screen space; `toScreen` maps a board point. A dot is
+ * filled in its port's color once a wire is plugged in, and a ring until then. */
+export function drawPortDots(
+  ctx: CanvasRenderingContext2D,
+  dots: { points: readonly Point[]; open: boolean; toggle: Point },
+  ports: readonly GraphPort[],
+  liveEdgeIds: ReadonlySet<string>,
+  toScreen: (p: Point) => Point,
+  zoom: number,
+): void {
+  ctx.save();
+  if (dots.open) {
+    const r = Math.max(2.5, 4.5 * zoom);
+    dots.points.forEach((p, k) => {
+      const port = ports[k];
+      if (!port) return;
+      const s = toScreen(p);
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
+      ctx.fillStyle = port.edgeId && liveEdgeIds.has(port.edgeId) ? port.color : '#0b1220';
+      ctx.fill();
+      ctx.lineWidth = Math.max(1.2, 1.6 * zoom);
+      ctx.strokeStyle = port.color;
+      ctx.stroke();
+    });
+  }
+  const t = toScreen(dots.toggle);
+  const tr = Math.max(5, 7.5 * zoom);
+  ctx.beginPath();
+  ctx.arc(t.x, t.y, tr, 0, Math.PI * 2);
+  ctx.fillStyle = '#0f172a';
+  ctx.fill();
+  ctx.lineWidth = Math.max(1, 1.4 * zoom);
+  ctx.strokeStyle = '#94a3b8';
+  ctx.stroke();
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.lineWidth = Math.max(1.2, 1.6 * zoom);
+  ctx.beginPath();
+  ctx.moveTo(t.x - tr * 0.5, t.y);
+  ctx.lineTo(t.x + tr * 0.5, t.y);
+  if (!dots.open) {
+    ctx.moveTo(t.x, t.y - tr * 0.5);
+    ctx.lineTo(t.x, t.y + tr * 0.5);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** The drag grips of a selected graph: a pill on each section's lower edge
+ * (its height) and a double arrow on the period-label row (the column width).
+ * `topLeft` is the card's top-left on screen. */
+export function drawSectionGrips(ctx: CanvasRenderingContext2D, sections: readonly { id: string; height: number }[], topLeft: Point, zoom: number, theme: CardTheme = 'dark'): void {
+  const L = SECTION_LAYOUT;
+  const P = PALETTES[theme];
+  const rects = sectionRects(sections);
+  ctx.save();
+  ctx.fillStyle = P.dim;
+  rects.forEach((r) => {
+    const cx = topLeft.x + (L.gutter / 2) * zoom;
+    const cy = topLeft.y + (r.y + r.h + L.gap / 2) * zoom;
+    const half = Math.max(8, 14 * zoom);
+    const thick = Math.max(2.5, 3.5 * zoom);
+    ctx.beginPath();
+    ctx.roundRect(cx - half, cy - thick / 2, half * 2, thick, thick / 2);
+    ctx.fill();
+  });
+  const last = rects[rects.length - 1];
+  if (last) {
+    const cx = topLeft.x + (L.gutter / 2) * zoom;
+    const cy = topLeft.y + (last.y + last.h + L.gap + L.axis / 2) * zoom;
+    const half = Math.max(8, 14 * zoom);
+    const head = Math.max(3, 4 * zoom);
+    ctx.strokeStyle = P.dim;
+    ctx.lineWidth = Math.max(1.2, 1.6 * zoom);
+    ctx.beginPath();
+    ctx.moveTo(cx - half, cy);
+    ctx.lineTo(cx + half, cy);
+    ctx.moveTo(cx - half + head, cy - head);
+    ctx.lineTo(cx - half, cy);
+    ctx.lineTo(cx - half + head, cy + head);
+    ctx.moveTo(cx + half - head, cy - head);
+    ctx.lineTo(cx + half, cy);
+    ctx.lineTo(cx + half - head, cy + head);
+    ctx.stroke();
+  }
+  ctx.restore();
+}

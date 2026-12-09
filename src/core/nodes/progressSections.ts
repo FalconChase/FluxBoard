@@ -129,13 +129,16 @@ export function withNewPort(ports: GraphPort[]): GraphPort[] | null {
 /** Whether the port list is unfolded (on the board and in the panel). */
 export const portsOpenOf = (config: Record<string, unknown>): boolean => config.portsOpen !== false;
 
-/** Plugs a new wire into the first port with no live wire, or into a new port
+/** Plugs a new wire into the first port with no live wire (or into `preferIndex`, the port whose dot it was dropped on), or into a new port
  * when every one is taken. `liveEdgeIds` are the observer wires now into the
  * graph, so a port whose wire was deleted counts as free. The list comes back
  * unchanged when the wire already has a port or there is no room. */
-export function bindEdgeToPort(ports: GraphPort[], edgeId: string, liveEdgeIds: ReadonlySet<string>): GraphPort[] {
+export function bindEdgeToPort(ports: GraphPort[], edgeId: string, liveEdgeIds: ReadonlySet<string>, preferIndex?: number): GraphPort[] {
   if (ports.some((p) => p.edgeId === edgeId)) return ports;
-  const free = ports.find((p) => !p.edgeId || !liveEdgeIds.has(p.edgeId));
+  const isFree = (p: GraphPort): boolean => !p.edgeId || !liveEdgeIds.has(p.edgeId);
+  // A wire dropped on one port's dot plugs into that port, when it is free.
+  const aimed = preferIndex === undefined ? undefined : ports[preferIndex];
+  const free = aimed && isFree(aimed) ? aimed : ports.find(isFree);
   if (free) return ports.map((p) => (p === free ? { ...p, edgeId } : p));
   const grown = withNewPort(ports);
   return grown ? grown.map((p, i) => (i === grown.length - 1 ? { ...p, edgeId } : p)) : ports;
@@ -416,3 +419,15 @@ export function computeSections(
   for (const section of sections) all[section.id] = compute(section);
   return all;
 }
+
+/** The config patch that sets one section's height, kept within its limits. */
+export function withSectionHeight(config: Record<string, unknown>, sectionId: string, height: number): Record<string, unknown> {
+  const h = Math.round(Math.min(SECTION_HEIGHT.max, Math.max(SECTION_HEIGHT.min, height)));
+  const sections = Array.isArray(config.sections) ? config.sections.map((s) => (isRecord(s) && s.id === sectionId ? { ...s, height: h } : s)) : config.sections;
+  return { sections };
+}
+
+/** The config patch that sets the shared column width, kept within its limits. */
+export const withColumnWidth = (width: number): Record<string, unknown> => ({
+  columnWidth: Math.round(Math.min(COLUMN_WIDTH.max, Math.max(COLUMN_WIDTH.min, width))),
+});

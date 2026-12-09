@@ -28,6 +28,10 @@ const CHAMBER_PORT_X: Record<number, number> = { 3: -45, 5: -27, 6: -9, 2: 9, 7:
 const CHAMBER_STUB = 18;
 const SKY_STUB = 34;
 
+/** Which way a route leaves a dot. The extra dots (numbered from 8) sit on a
+ * card's left edge, so routes come out of them to the west. */
+const anchorDirection = (index: number): Point => octagonPortDirection(index >= OCTAGON_PORT_COUNT ? 4 : index);
+
 interface EdgeAnchors {
   sourceNodeId: NodeId;
   sourceAnchor: number;
@@ -180,7 +184,17 @@ export class FloorLayout {
    * (Falcon, 2026-09-03: max 8 connections per node, one per side). */
   hasFreeAnchorSlot(nodeId: NodeId): boolean {
     const used = this.nodeAnchorUsage.get(nodeId);
-    return !used || used.size < (this.isChamber(nodeId) ? OCTAGON_PORT_COUNT - 2 : OCTAGON_PORT_COUNT);
+    return !used || used.size < (this.isChamber(nodeId) ? OCTAGON_PORT_COUNT - 2 : OCTAGON_PORT_COUNT) + this.extraDots(nodeId).length;
+  }
+
+  /** Wiring dots a node has beyond its eight (a graph with numbered ports has
+   * one per port), numbered from 8. `open` false means they are folded away:
+   * every dot sits on one spot and cannot be aimed at. */
+  extraAnchors: (nodeId: NodeId, center: Point) => { points: Point[]; open: boolean } | undefined = () => undefined;
+
+  private extraDots(nodeId: NodeId): Point[] {
+    const center = this.nodePositions.get(nodeId);
+    return (center && this.extraAnchors(nodeId, center)?.points) || [];
   }
 
   /** Says which nodes are chambers: rectangles whose routes use only the
@@ -191,10 +205,12 @@ export class FloorLayout {
 
   /** East and west (ports 0 and 4) are a chamber's side walls. */
   private portAllowed(nodeId: NodeId, index: number): boolean {
+    if (index >= OCTAGON_PORT_COUNT) return index - OCTAGON_PORT_COUNT < this.extraDots(nodeId).length;
     return !this.isChamber(nodeId) || index % 4 !== 0;
   }
 
   private portPoint(nodeId: NodeId, center: Point, index: number): Point {
+    if (index >= OCTAGON_PORT_COUNT) return this.extraAnchors(nodeId, center)?.points[index - OCTAGON_PORT_COUNT] ?? center;
     if (!this.isChamber(nodeId)) return octagonPortAnchor(center, NODE_RADIUS, index);
     return { x: center.x + (CHAMBER_PORT_X[index] ?? 0), y: center.y - CHAMBER_HALF_HEIGHT };
   }
@@ -268,11 +284,16 @@ export class FloorLayout {
    * falls through to the next-closest DIRECTION, never an arbitrary
    * free index (see floorLayout.test.ts's "approach-angle audit"
    * describe block). No change was needed here for Phase 3. */
-  private nearestFreeAnchor(nodeId: NodeId, towardPoint: Point): number | undefined {
+  private nearestFreeAnchor(nodeId: NodeId, towardPoint: Point, octagonOnly = false): number | undefined {
     const center = this.nodePositions.get(nodeId);
     if (!center) return undefined;
     if (this.isChamber(nodeId)) return this.chamberPort(nodeId, towardPoint);
     const used = this.nodeAnchorUsage.get(nodeId);
+    // A graph with numbered ports takes its wires on those dots first.
+    if (!octagonOnly) {
+      const extras = this.extraDots(nodeId).length;
+      for (let i = 0; i < extras; i++) if (!used?.has(OCTAGON_PORT_COUNT + i)) return OCTAGON_PORT_COUNT + i;
+    }
     let best: number | undefined;
     let bestDist = Infinity;
     for (let i = 0; i < OCTAGON_PORT_COUNT; i++) {
@@ -353,7 +374,9 @@ export class FloorLayout {
     if (!center) return undefined;
     let best: Omit<AnchorHit, 'nodeId'> | undefined;
     let bestDist = maxDistance;
-    for (let i = 0; i < OCTAGON_PORT_COUNT; i++) {
+    const extras = this.extraAnchors(nodeId, center);
+    const count = OCTAGON_PORT_COUNT + (extras?.open ? extras.points.length : 0);
+    for (let i = 0; i < count; i++) {
       if (!this.portAllowed(nodeId, i)) continue;
       const anchorPoint = this.portPoint(nodeId, center, i);
       const dist = Math.hypot(anchorPoint.x - point.x, anchorPoint.y - point.y);
@@ -482,9 +505,9 @@ export class FloorLayout {
     return computeRouteWaypoints({
       edgeId,
       sourceNodeId: anchors.sourceNodeId,
-      sourceAnchor: { point: fromPoint, direction: octagonPortDirection(anchors.sourceAnchor) },
+      sourceAnchor: { point: fromPoint, direction: anchorDirection(anchors.sourceAnchor) },
       targetNodeId: anchors.targetNodeId,
-      targetAnchor: { point: toPoint, direction: octagonPortDirection(anchors.targetAnchor) },
+      targetAnchor: { point: toPoint, direction: anchorDirection(anchors.targetAnchor) },
       siblingEdges: this.pcbSiblingEdges(edgeId),
       obstacles: this.pcbObstacles(anchors.sourceNodeId, anchors.targetNodeId),
       breakoutStubLength: DEFAULT_BREAKOUT_STUB_LENGTH,
@@ -692,6 +715,41 @@ export class FloorLayout {
     const anchors = this.edgeAnchors.get(edgeId);
     if (!anchors) return undefined;
     return { sourceAnchor: anchors.sourceAnchor, targetAnchor: anchors.targetAnchor };
+  }
+
+  /** Seats each wire that ends on one of `nodeId`'s numbered-port dots on the
+   * dot it belongs to (`wanted`: wire to dot index), and redraws them. Wires
+   * of the node left on a dot that no longer exists move to a free octagon
+   * side. Run after ports are added, removed, folded or the card is resized. */
+  placeExtraAnchors(nodeId: NodeId, wanted: ReadonlyMap<EdgeId, number>): void {
+    const used = this.nodeAnchorUsage.get(nodeId);
+    if (used) for (const index of [...used]) if (index >= OCTAGON_PORT_COUNT) used.delete(index);
+    const touched: EdgeId[] = [];
+    for (const [edgeId, anchors] of this.edgeAnchors) {
+      const end = anchors.targetNodeId === nodeId ? 'target' : anchors.sourceNodeId === nodeId ? 'source' : undefined;
+      if (!end) continue;
+      const current = end === 'target' ? anchors.targetAnchor : anchors.sourceAnchor;
+      const index = wanted.get(edgeId) ?? (current >= OCTAGON_PORT_COUNT ? undefined : current);
+      let next = index;
+      if (next === undefined) {
+        const other = this.nodePositions.get(end === 'target' ? anchors.sourceNodeId : anchors.targetNodeId);
+        next = other ? this.nearestFreeAnchor(nodeId, other, true) : 0;
+      }
+      if (next === undefined) next = 0;
+      if (next === current) {
+        this.occupyAnchor(nodeId, next);
+        if (wanted.has(edgeId)) touched.push(edgeId);
+        continue;
+      }
+      if (end === 'target') anchors.targetAnchor = next;
+      else anchors.sourceAnchor = next;
+      this.occupyAnchor(nodeId, next);
+      touched.push(edgeId);
+    }
+    for (const edgeId of touched) {
+      const a = this.edgeAnchors.get(edgeId)!;
+      this.recomputeEdgeCurve(edgeId, a.sourceNodeId, a.targetNodeId);
+    }
   }
 
   /** Moves one end of an already-wired edge to a specific anchor

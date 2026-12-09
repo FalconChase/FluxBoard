@@ -80,6 +80,8 @@ export interface CanvasSettings {
   showGrid?: boolean;
   /** SkyCity look and rules (View tab); undefined = off. */
   skyCity?: boolean;
+  /** Days per column on every sections graph that follows the project; undefined = 1. */
+  graphPeriod?: number;
   /** Node sound effects (Manage/View tab); undefined = on. */
   nodeSounds?: boolean;
   /** Loudness of all node sounds, 0..1; undefined = 1. */

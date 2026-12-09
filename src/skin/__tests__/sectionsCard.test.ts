@@ -4,7 +4,8 @@ import { SimEngine } from '../../core/SimEngine';
 import type { NodeDef, NodeKind } from '../../core/types';
 import { marketCardRect } from '../marketSkin';
 import { sectionsCardConfig, sectionsCardData } from '../sectionsCard';
-import { SECTION_LAYOUT, formatRatio, sectionExtent, sectionRects, sectionScale, sectionsCardSize, visibleColumns } from '../sectionsLayout';
+import { SECTION_LAYOUT, formatRatio, sectionExtent, sectionGripAt, sectionRects, sectionScale, sectionsCardSize, visibleColumns } from '../sectionsLayout';
+import { COLUMN_WIDTH, SECTION_HEIGHT, withColumnWidth, withSectionHeight } from '../../core/nodes/progressSections';
 import { cardThemeOf } from '../../core/nodes/progressSections';
 import { PALETTES, drawSectionsCard, sectionAccent } from '../sectionsSkin';
 
@@ -190,5 +191,53 @@ describe('the sections card', () => {
     // Accents are darker on white so names and lines still read.
     expect(sectionAccent(0, 'light')).not.toBe(sectionAccent(0, 'dark'));
     expect(sectionAccent(8, 'light')).toBe(sectionAccent(0, 'light'));
+  });
+});
+
+describe('sections card grips and placement', () => {
+  const sections = [{ id: 'a', height: 100 }, { id: 'b', height: 60 }];
+  const L = SECTION_LAYOUT;
+  const size = sectionsCardSize(sections, 28, 20);
+  const at = (x: number, y: number) => sectionGripAt({ x, y }, sections, size.w, size.h, 28, 4);
+
+  it('finds a section height grip on its lower edge, in the gutter or the plot', () => {
+    const edge = L.header + 100 + L.gap / 2;
+    expect(at(10, edge)).toEqual({ kind: 'height', sectionId: 'a' });
+    expect(at(300, edge + 3)).toEqual({ kind: 'height', sectionId: 'a' });
+    expect(at(300, L.header + 100 + L.gap + 60 + L.gap / 2)).toEqual({ kind: 'height', sectionId: 'b' });
+    expect(at(300, L.header + 50)).toBeUndefined();
+  });
+
+  it('finds the column-width grip on the period-label row, counting columns from the grab', () => {
+    const y = size.h - 6;
+    expect(at(L.gutter + 28 * 5 + 3, y)).toEqual({ kind: 'width', column: 5 });
+    expect(at(L.gutter + 2, y)).toEqual({ kind: 'width', column: 1 });
+    expect(at(20, y)).toBeUndefined();
+  });
+
+  it('finds nothing outside the card or on a card with no sections', () => {
+    expect(at(-5, 40)).toBeUndefined();
+    expect(at(size.w + 5, 40)).toBeUndefined();
+    expect(sectionGripAt({ x: 50, y: 40 }, [], 300, 100, 28, 4)).toBeUndefined();
+  });
+
+  it('keeps a dragged height and column width within their limits', () => {
+    const config = { sections: [{ id: 'a', label: 'A', height: 96 }, { id: 'b', label: 'B', height: 96 }] };
+    const grown = withSectionHeight(config, 'a', 140.4).sections as { id: string; height: number }[];
+    expect(grown.map((s) => s.height)).toEqual([140, 96]);
+    expect((withSectionHeight(config, 'b', -50).sections as { height: number }[])[1]!.height).toBe(SECTION_HEIGHT.min);
+    expect((withSectionHeight(config, 'b', 9999).sections as { height: number }[])[1]!.height).toBe(SECTION_HEIGHT.max);
+    expect(withColumnWidth(31.6)).toEqual({ columnWidth: 32 });
+    expect(withColumnWidth(0)).toEqual({ columnWidth: COLUMN_WIDTH.min });
+    expect(withColumnWidth(1e6)).toEqual({ columnWidth: COLUMN_WIDTH.max });
+  });
+
+  it('hangs a sections card under its node by its top-left, whatever side is set, so it grows right and down', () => {
+    const config = { cardUnbounded: true, cardWidth: 600, cardHeight: 300, cardSide: 'above' };
+    const a = marketCardRect({ x: 100, y: 50 }, config);
+    const b = marketCardRect({ x: 100, y: 50 }, { ...config, cardWidth: 1200, cardHeight: 500, cardSide: 'left' });
+    expect([b.x, b.y]).toEqual([a.x, a.y]);
+    expect(a.y).toBeGreaterThan(50);
+    expect(a.x).toBeLessThan(100);
   });
 });

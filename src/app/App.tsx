@@ -40,6 +40,8 @@ import { SkinConfig } from '../skin/SkinConfig';
 import { getPortCapacity, isDockCompatible, applicableOutputCap, relevantOutputEdges } from '../core/nodes/portCapacity';
 import { progressWiringError } from '../core/nodes/progress';
 import { bindEdgeToPort, graphPortsOf, portsModeOf } from '../core/nodes/progressSections';
+import { FIRST_PORT_DOT } from './portDotsSync';
+import { portDotsOf } from '../skin/sectionsCard';
 import { isSideEdge, isSideLink } from '../core/nodes/margin';
 import { isMoodOnlyTarget } from '../core/nodes/command';
 import { freeCharacterSize, isMultiState } from '../skin/reactiveCharacter';
@@ -595,6 +597,12 @@ export function App() {
   const graph = useMemo(() => buildDemoGraph(), []);
   const floorLayout = useMemo(() => buildDemoFloorLayout(), []);
   floorLayout.isChamber = (id) => graph.getNode(id)?.kind === 'station';
+  // A graph with numbered ports has a wiring dot per port, past the eight.
+  floorLayout.extraAnchors = (id, center) => {
+    const node = graph.getNode(id);
+    const dots = node && portDotsOf(node, center);
+    return dots && { points: dots.points, open: dots.open };
+  };
   // 2026-09-10 ("the ports are named according to compass"): the demo
   // graph's edges above are hand-authored with the same pre-migration
   // sourcePort/targetPort (0/1 picked by hand, not by anchor) every
@@ -1002,6 +1010,10 @@ export function App() {
   const [skyCity, setSkyCity] = useState(false);
   const skyCityRef = useRef(skyCity);
   skyCityRef.current = skyCity;
+  // Days per column for sections graphs that follow the project.
+  const [graphPeriod, setGraphPeriod] = useState(1);
+  const graphPeriodRef = useRef(graphPeriod);
+  graphPeriodRef.current = graphPeriod;
   floorLayout.isSky = () => skyCityRef.current;
   floorLayout.laneProvider = (id) => {
     const primary = graph.getEdge(id)?.laneOf;
@@ -1267,6 +1279,7 @@ export function App() {
           secondsPerDay: secondsPerDayRef.current,
           showGrid: showGridRef.current,
           skyCity: skyCityRef.current,
+          graphPeriod: graphPeriodRef.current,
           nodeSounds: nodeSoundsRef.current,
           nodeSoundVolume: nodeSoundVolumeRef.current,
           nodeSoundFollowCamera: nodeSoundFollowCameraRef.current,
@@ -1294,6 +1307,7 @@ export function App() {
       setSecondsPerDay(settings.secondsPerDay ?? 1);
       setShowGrid(settings.showGrid ?? true);
       setSkyCity(settings.skyCity ?? false);
+      setGraphPeriod(settings.graphPeriod ?? 1);
       setNodeSounds(settings.nodeSounds ?? true);
       setNodeSoundVolume(settings.nodeSoundVolume ?? 1);
       setNodeSoundFollowCamera(settings.nodeSoundFollowCamera ?? true);
@@ -1357,7 +1371,7 @@ export function App() {
   // goes into the project file is watched here.
   useEffect(() => {
     if (activeProjectIdRef.current) autosave.markDirty();
-  }, [autosave, cameraScenes, cues, gridSpacing, tickIntervalMs, canvasBackground, secondsPerDay, showGrid, skyCity, nodeSounds, nodeSoundVolume, nodeSoundFollowCamera, nodeSoundUnderVoice, isRunning]);
+  }, [autosave, cameraScenes, cues, gridSpacing, tickIntervalMs, canvasBackground, secondsPerDay, showGrid, skyCity, graphPeriod, nodeSounds, nodeSoundVolume, nodeSoundFollowCamera, nodeSoundUnderVoice, isRunning]);
 
   useEffect(() => {
     let guideVersion = guideAudio.getVersion();
@@ -1403,6 +1417,7 @@ export function App() {
           secondsPerDay: secondsPerDayRef.current,
           showGrid: showGridRef.current,
           skyCity: skyCityRef.current,
+          graphPeriod: graphPeriodRef.current,
           nodeSounds: nodeSoundsRef.current,
           nodeSoundVolume: nodeSoundVolumeRef.current,
           nodeSoundFollowCamera: nodeSoundFollowCameraRef.current,
@@ -1588,6 +1603,7 @@ export function App() {
           secondsPerDay: secondsPerDayRef.current,
           showGrid: showGridRef.current,
           skyCity: skyCityRef.current,
+          graphPeriod: graphPeriodRef.current,
           nodeSounds: nodeSoundsRef.current,
           nodeSoundVolume: nodeSoundVolumeRef.current,
           nodeSoundFollowCamera: nodeSoundFollowCameraRef.current,
@@ -2162,6 +2178,7 @@ export function App() {
       setSecondsPerDay(settings.secondsPerDay ?? 1);
       setShowGrid(settings.showGrid ?? true);
       setSkyCity(settings.skyCity ?? false);
+      setGraphPeriod(settings.graphPeriod ?? 1);
       setNodeSounds(settings.nodeSounds ?? true);
       setNodeSoundVolume(settings.nodeSoundVolume ?? 1);
       setNodeSoundFollowCamera(settings.nodeSoundFollowCamera ?? true);
@@ -2246,6 +2263,7 @@ export function App() {
       setSecondsPerDay(settings.secondsPerDay ?? 1);
       setShowGrid(settings.showGrid ?? false);
       setSkyCity(settings.skyCity ?? false);
+      setGraphPeriod(settings.graphPeriod ?? 1);
       setNodeSounds(settings.nodeSounds ?? true);
       setNodeSoundVolume(settings.nodeSoundVolume ?? 1);
       setNodeSoundFollowCamera(settings.nodeSoundFollowCamera ?? true);
@@ -2929,7 +2947,8 @@ export function App() {
       // A wire into a graph with numbered ports plugs into its first free port.
       if (isObserver && portsModeOf(targetNode.config)) {
         const live = new Set(graph.inputEdges(targetNodeId).map((e) => e.id));
-        graph.updateNodeConfig(targetNodeId, { ports: bindEdgeToPort(graphPortsOf(targetNode.config), id, live) });
+        const aimed = pickedAnchors && pickedAnchors.targetAnchor >= FIRST_PORT_DOT ? pickedAnchors.targetAnchor - FIRST_PORT_DOT : undefined;
+        graph.updateNodeConfig(targetNodeId, { ports: bindEdgeToPort(graphPortsOf(targetNode.config), id, live, aimed) });
       }
       skinConfig.setEdgeSkin(id, { style: 'copper' });
       if (style) setArmedEdgeStyle(null);
@@ -4241,6 +4260,8 @@ export function App() {
         secondsPerDay={secondsPerDay}
         showGrid={showGrid}
         skyCity={skyCity}
+        graphPeriod={graphPeriod}
+        onGraphPeriodChange={setGraphPeriod}
         onShowGridChange={setShowGrid}
         onSkyCityChange={setSkyCity}
         onSecondsPerDayChange={setSecondsPerDay}
@@ -4358,6 +4379,7 @@ export function App() {
             secondsPerDay={secondsPerDay}
             showGrid={showGrid}
             skyCity={skyCity}
+            graphPeriod={graphPeriod}
             selection={selection}
             onSelect={handleSelect}
             placementKind={placementKind}
@@ -4433,6 +4455,7 @@ export function App() {
           recordingBusy={isRecordingVideo}
           onMarketCommand={handleMarketCommand}
           getNodeState={(nodeId) => fluxCanvasRef.current?.getNodeState(nodeId)}
+          graphPeriod={graphPeriod}
           cueEditor={(() => {
             const cue = cues.find((c) => c.id === selectedCueId);
             if (!cue) return undefined;

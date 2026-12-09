@@ -26,12 +26,15 @@ export function ProgressFields({
   graph,
   skinConfig,
   getNodeState,
+  projectPeriod = 1,
   onChange,
 }: {
   node: NodeDef;
   graph: GraphModel;
   skinConfig: SkinConfig;
   getNodeState: (id: NodeId) => RuntimeState | undefined;
+  /** The project's days per column (View tab). */
+  projectPeriod?: number;
   onChange: (fields: Record<string, unknown>) => void;
 }) {
   // The current figures keep up with a running simulation.
@@ -344,7 +347,7 @@ export function ProgressFields({
                   style={inputStyle}
                   onChange={(e) => (e.target.value === 'project' ? onChange({ followProjectPeriod: true }) : onChange({ followProjectPeriod: false, period: Number(e.target.value) }))}
                 >
-                  <option value="project">Follow the project (1 day)</option>
+                  <option value="project">Follow the project ({projectPeriod === 1 ? '1 day' : `${projectPeriod} days`})</option>
                   <option value="1">1 day</option>
                   <option value="7">7 days</option>
                   <option value="30">Month (30 days)</option>
@@ -419,6 +422,7 @@ export function ProgressFields({
       )}
 
       <div style={headingStyle}>Card</div>
+      {!sectionsMode && (
       <Row label="Card position">
         <select aria-label="Card position" value={cardSideOf(config)} style={inputStyle} onChange={(e) => onChange({ cardSide: e.target.value })}>
           <option value="above">Above the node</option>
@@ -427,8 +431,9 @@ export function ProgressFields({
           <option value="right">Right of the node</option>
         </select>
       </Row>
+      )}
       {sectionsMode ? (
-        <p style={hintStyle}>The card is as wide as its periods and as tall as its sections: set their heights and the column width above.</p>
+        <p style={hintStyle}>The card hangs under its node, as wide as its periods and as tall as its sections. Select the node, then drag the grips on the card: a section's lower edge sets its height, the bottom row sets the column width. Or type them above.</p>
       ) : (<>
       <div style={pairStyle}>
         <Num label="Width" value={width} min={CARD_LIMITS.minW} max={CARD_LIMITS.maxW} onCommit={(v) => onChange({ cardWidth: Math.round(v) })} />
