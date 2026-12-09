@@ -31,7 +31,7 @@ import type { CustomIconDef, CustomIconLibrary } from '../skin/customIconLibrary
 import { InfoTooltip } from './InfoTooltip';
 import { overflowRowStyle, overflowRowLabelStyle, overflowPanelListStyle, overflowBackButtonStyle, overflowSectionLabelStyle } from './overflowRowStyle';
 import type { MediaDefaults } from './overlayEffects';
-import { PERIOD_CHOICES } from '../core/nodes/progressSections';
+import { AXIS_UNITS, PERIOD_CHOICES, startDateOf, type ProjectAxis } from '../core/nodes/progressSections';
 import {
   theme,
   CANVAS_BACKGROUND_LABELS,
@@ -327,6 +327,9 @@ interface RibbonProps {
   /** Days per column for sections graphs that follow the project. */
   graphPeriod: number;
   onGraphPeriodChange: (days: number) => void;
+  /** How graphs that follow the project label their columns. */
+  graphAxis: ProjectAxis;
+  onGraphAxisChange: (axis: ProjectAxis) => void;
   onShowGridChange: (v: boolean) => void;
   onSecondsPerDayChange: (s: number) => void;
 
@@ -510,6 +513,8 @@ export function Ribbon({
   onSkyCityChange,
   graphPeriod,
   onGraphPeriodChange,
+  graphAxis,
+  onGraphAxisChange,
   onShowGridChange,
   onSecondsPerDayChange,
   showPathDirection,
@@ -794,6 +799,33 @@ export function Ribbon({
                   ))}
                 </select>
               </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }} title="What the columns of every sections graph that follows the project are labelled with">
+                <span style={{ fontSize: 10, fontWeight: 600, color: theme.text2 }}>Axis labels</span>
+                <select
+                  aria-label="Graph axis labels"
+                  value={graphAxis.unit ?? 'day'}
+                  onChange={(e) => onGraphAxisChange({ ...graphAxis, unit: AXIS_UNITS.find((u) => u === e.target.value) ?? 'day' })}
+                  style={{ fontSize: 12, padding: '5px 7px', borderRadius: 5, border: `1px solid ${theme.borderStrong}`, color: theme.text1, background: theme.bgPanel }}
+                >
+                  {AXIS_UNITS.map((u) => (
+                    <option key={u} value={u}>
+                      {{ day: 'Days', week: 'Weeks', month: 'Months', year: 'Years', date: 'Dates' }[u]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {graphAxis.unit === 'date' && (
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }} title="The calendar day Day 1 falls on">
+                  <span style={{ fontSize: 10, fontWeight: 600, color: theme.text2 }}>Day 1 is on</span>
+                  <input
+                    aria-label="Graph start date"
+                    type="date"
+                    value={startDateOf({}, graphAxis).toISOString().slice(0, 10)}
+                    onChange={(e) => e.target.value && onGraphAxisChange({ ...graphAxis, startDate: e.target.value })}
+                    style={{ fontSize: 12, padding: '4px 7px', borderRadius: 5, border: `1px solid ${theme.borderStrong}`, color: theme.text1, background: theme.bgPanel }}
+                  />
+                </label>
+              )}
             </RibbonGroup>
             <RibbonGroup title="Warnings">
               <RibbonToggleButton

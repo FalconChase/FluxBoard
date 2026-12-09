@@ -45,7 +45,7 @@ import {
 import { CORNERS, backdropBox, backdropPicture, cornerAt, cornerPoint, inBox, pictureAspect, resizeFromCorner, type Box, type Corner } from '../skin/backdrop';
 import { LadderAnimator } from '../skin/orderBlocks';
 import { drawProgressCard, progressSeries, progressSymbol } from '../skin/progressSkin';
-import { cardThemeOf, columnWidthOf, graphPortsOf, graphSectionsOf, portsModeOf, portsOpenOf, sectionsModeOf, withColumnWidth, withSectionHeight } from '../core/nodes/progressSections';
+import { cardThemeOf, columnWidthOf, graphPortsOf, graphSectionsOf, portsModeOf, portsOpenOf, sectionsModeOf, withColumnWidth, withSectionHeight, type ProjectAxis } from '../core/nodes/progressSections';
 import { sectionGripAt, type SectionGrip } from '../skin/sectionsLayout';
 import { playheadOf, portDotsOf, sectionsCardConfig, sectionsCardData } from '../skin/sectionsCard';
 import { syncPortDots, type PortDotSignatures } from './portDotsSync';
@@ -362,6 +362,8 @@ interface FluxCanvasProps {
   skyCity?: boolean;
   /** Days per column for sections graphs that follow the project. */
   graphPeriod?: number;
+  /** How graphs that follow the project label their columns. */
+  graphAxis?: ProjectAxis;
   /** While paused, also draw timed items that are off their window, dimmed.
    * Off by default: they are hidden unless selected. */
   showGhosts?: boolean;
@@ -682,6 +684,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     showGrid = true,
     skyCity = false,
     graphPeriod = 1,
+    graphAxis,
     showGhosts = false,
     onCursorWorldPositionChange,
     showPathDirection = true,
@@ -776,6 +779,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
   skyCityRef.current = skyCity;
   const graphPeriodRef = useRef(graphPeriod);
   graphPeriodRef.current = graphPeriod;
+  const graphAxisRef = useRef(graphAxis);
+  graphAxisRef.current = graphAxis;
   const showGhostsRef = useRef(showGhosts);
   showGhostsRef.current = showGhosts;
   const onCursorWorldPositionChangeRef = useRef(onCursorWorldPositionChange);
@@ -1883,24 +1888,6 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
 
     let lastZoomFrameMs = nowMs();
     const portDotSignatures: PortDotSignatures = new Map();
-    /** The last stop request seen from each graph, so only a new one holds the simulation. */
-    const stopSeen = new Map<string, number>();
-    /** A graph section told to stop the simulation has fallen to its limit: hold it. */
-    function holdForStopRequests(): void {
-      for (const node of graph.getAllNodes()) {
-        if (node.kind !== 'progress') continue;
-        const request = engine.getNodeState(node.id)?.stopRequest as { seq: number; day: number; labels: string[] } | undefined;
-        const seq = request?.seq ?? 0;
-        const before = stopSeen.get(node.id);
-        stopSeen.set(node.id, seq);
-        if (before === undefined || seq <= before || !request) continue;
-        if (driver.isRunning()) {
-          driver.pause();
-          onRunningChangeRef.current?.(false);
-        }
-        onConnectionRejectedRef.current?.(`Stopped on day ${request.day}: ${request.labels.join(', ')} hit the limit. Press Run to continue.`);
-      }
-    }
     function frame(nowMs: number): void {
       const profileStart = performance.now();
       onFrameRef.current?.();
@@ -1911,7 +1898,6 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       zoomEaseRef.current.step(camera, currentViewport(), sinceLastMs);
       lastZoomFrameMs = nowMs;
       driver.update(nowMs, itemSizeOf);
-      holdForStopRequests();
       reportView();
 
       if (lastFrameMs !== null) {
@@ -2256,7 +2242,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           const series = progressSeries(node, graph, skinConfig, (id) => engine.getNodeState(id));
           const tracked = series.map((s) => graph.getNode(s.nodeId ?? s.id)!);
           const symbol = series.some((s) => s.money) ? progressSymbol(node.config, tracked) : '';
-          drawSectionsCard(ctx!, sectionsCardData(node, state, symbol, elapsedMs, graphPeriodRef.current), topLeft, camera.zoom, card.w, card.h, { minX: bounds.minX - card.x, maxX: bounds.maxX - card.x, freezeX: camera.screenToWorld({ x: exportFrame(viewport.width, viewport.height, frameRatioRef.current).x, y: 0 }, viewport).x - card.x });
+          drawSectionsCard(ctx!, sectionsCardData(node, state, symbol, elapsedMs, graphPeriodRef.current, graphAxisRef.current), topLeft, camera.zoom, card.w, card.h, { minX: bounds.minX - card.x, maxX: bounds.maxX - card.x, freezeX: camera.screenToWorld({ x: exportFrame(viewport.width, viewport.height, frameRatioRef.current).x, y: 0 }, viewport).x - card.x });
         } else {
           const series = progressSeries(node, graph, skinConfig, (id) => engine.getNodeState(id));
           const tracked = series.map((s) => graph.getNode(s.nodeId ?? s.id)!);

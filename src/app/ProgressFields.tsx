@@ -3,7 +3,7 @@ import type { GraphModel } from '../core/GraphModel';
 import { MARKET_UNITS } from '../core/market';
 import { collectorStrands } from '../core/nodes/collector';
 import { MAX_DAYS, MAX_TRACKED, progressHistory } from '../core/nodes/progress';
-import { AXIS_UNITS, COLUMN_WIDTH, MAX_COLUMNS, axisUnitOf, periodOf, startDateOf, viewUntilOf, autoPeriodOf, cardThemeOf, freezeColumnOf, MAX_MARKERS, MAX_PORTS, MAX_SECTIONS, PORT_METRICS, SECTION_HEIGHT, SECTION_LOOKS, columnWidthOf, graphMarkersOf, graphPortsOf, graphSectionsOf, migrateToPorts, portLabel, portsModeOf, portsOpenOf, sectionsModeOf, showPlayheadOf, windowPeriodsOf, withNewPort, withNewSection, withoutPort, wouldCreateCycle, type GraphMarker, type GraphPort, type GraphSection, type PortMetric } from '../core/nodes/progressSections';
+import { AXIS_UNITS, COLUMN_WIDTH, MAX_COLUMNS, axisUnitOf, periodOf, startDateOf, viewUntilOf, autoPeriodOf, cardThemeOf, freezeColumnOf, MAX_MARKERS, MAX_PORTS, MAX_SECTIONS, PORT_METRICS, SECTION_HEIGHT, SECTION_LOOKS, columnWidthOf, graphMarkersOf, graphPortsOf, graphSectionsOf, migrateToPorts, portLabel, portsModeOf, portsOpenOf, sectionsModeOf, showPlayheadOf, windowPeriodsOf, withNewPort, withNewSection, withoutPort, wouldCreateCycle, type GraphMarker, type GraphPort, type ProjectAxis, type GraphSection, type PortMetric } from '../core/nodes/progressSections';
 import type { RuntimeState } from '../core/NodeRuntimeState';
 import type { NodeDef, NodeId } from '../core/types';
 import { CARD_LIMITS, cardSideOf } from '../skin/marketSkin';
@@ -11,6 +11,7 @@ import { nodeKindLabel } from '../skin/nodeSkin';
 import { FLOW_PERIODS, PROGRESS_STYLES, WINDOW_CHOICES, formatAmount, progressStyleOf, progressSeries, progressSymbol, windowDaysOf, type SeriesStyle } from '../skin/progressSkin';
 import { numberStyleOf } from '../skin/numberAnimator';
 import type { SkinConfig } from '../skin/SkinConfig';
+import { InfoTip } from './InfoTip';
 import { Check, Num, NumberStyleFields, Row, buttonStyle, headingStyle, hintStyle, inputStyle, pairStyle } from './MarketFields';
 import { theme } from './theme';
 
@@ -28,6 +29,7 @@ export function ProgressFields({
   skinConfig,
   getNodeState,
   projectPeriod = 1,
+  projectAxis = {},
   onChange,
 }: {
   node: NodeDef;
@@ -36,6 +38,8 @@ export function ProgressFields({
   getNodeState: (id: NodeId) => RuntimeState | undefined;
   /** The project's days per column (View tab). */
   projectPeriod?: number;
+  /** The project's default axis labels (View tab). */
+  projectAxis?: ProjectAxis;
   onChange: (fields: Record<string, unknown>) => void;
 }) {
   // The current figures keep up with a running simulation.
@@ -133,7 +137,7 @@ export function ProgressFields({
           </select>
         </Row>
       )}
-      <p style={hintStyle}>A balance only rises while money comes in and nothing leaves: give the account payouts to see it spent.</p>
+      <InfoTip>A balance only rises while money comes in and nothing leaves: give the account payouts to see it spent.</InfoTip>
       </>)}
       <Row label="Currency / unit symbol">
         <select aria-label="Currency / unit symbol" value={unit} style={inputStyle} onChange={(e) => onChange({ currencyLabel: e.target.value })}>
@@ -158,7 +162,7 @@ export function ProgressFields({
       {goalEnabled && (
         <>
           <Num label="Target amount" value={goalAmount} min={-Number.MAX_SAFE_INTEGER} onCommit={(v) => onChange({ goalAmount: v })} />
-          <p style={hintStyle}>For a debt payoff, set 0. The header's % follows the first tracked series.</p>
+          <InfoTip>For a debt payoff, set 0. The header's % follows the first tracked series.</InfoTip>
         </>
       )}
       </>)}
@@ -258,8 +262,8 @@ export function ProgressFields({
                 </div>
               );
             })}
-          {ports.length === 0 && <p style={hintStyle}>No ports yet: press Add Port, or draw a link from a node into this graph and it plugs into a port.</p>}
-          <p style={hintStyle}>A port only reads: nothing is taken from the node. Draw a link from a node into this graph and it plugs into the first free port; the same node can fill several ports with different readings.</p>
+          {ports.length === 0 && <InfoTip>No ports yet: press Add Port, or draw a link from a node into this graph and it plugs into a port.</InfoTip>}
+          <InfoTip>A port only reads: nothing is taken from the node. Draw a link from a node into this graph and it plugs into the first free port; the same node can fill several ports with different readings.</InfoTip>
           <div style={{ ...headingStyle, display: 'flex', alignItems: 'center', gap: 8 }}>
             <span style={{ flex: 1 }}>
               Sections ({sections.length}/{MAX_SECTIONS})
@@ -276,7 +280,7 @@ export function ProgressFields({
               Add section
             </button>
           </div>
-          {sections.length === 0 && <p style={hintStyle}>Add a section to draw this graph as bands on one shared time grid, each listening to the ports you choose, like CASH, SALES and OPEX.</p>}
+          {sections.length === 0 && <InfoTip>Add a section to draw this graph as bands on one shared time grid, each listening to the ports you choose, like CASH, SALES and OPEX.</InfoTip>}
           {sections.map((section) => (
             <div key={section.id} style={{ border: `1px solid ${theme.borderStrong}`, borderRadius: 6, padding: 8, marginBottom: 10 }}>
               <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
@@ -286,7 +290,7 @@ export function ProgressFields({
                 </button>
               </div>
               <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-                <select aria-label={`Shape of ${section.label}`} value={section.mode} style={inputStyle} onChange={(e) => setSection(section.id, e.target.value === 'area' ? { mode: 'area', ...(section.curve === 'smooth' ? { curve: 'straight' as const } : {}) } : { mode: e.target.value === 'stacked' ? 'stacked' : 'line' })}>
+                <select aria-label={`Shape of ${section.label}`} value={section.mode} style={inputStyle} onChange={(e) => setSection(section.id, e.target.value === 'area' ? { mode: 'area', ...(section.curve === 'smooth' ? { curve: 'straight' as const } : {}), ...(section.look === 'coins' || section.look === 'liquid' ? { look: 'plain' as const } : {}) } : { mode: e.target.value === 'stacked' ? 'stacked' : 'line' })}>
                   <option value="line">Line</option>
                   <option value="stacked">Color-stacked bands</option>
                   <option value="area">Stacked area (layers over time)</option>
@@ -300,15 +304,15 @@ export function ProgressFields({
                 )}
               </div>
               <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-                <select aria-label={`Look of ${section.label}`} value={section.look} style={inputStyle} onChange={(e) => setSection(section.id, { look: SECTION_LOOKS.find((l) => l === e.target.value) ?? 'plain' })}>
+                <select aria-label={`Look of ${section.label}`} value={section.mode === 'area' && (section.look === 'coins' || section.look === 'liquid') ? 'plain' : section.look} style={inputStyle} onChange={(e) => setSection(section.id, { look: SECTION_LOOKS.find((l) => l === e.target.value) ?? 'plain' })}>
                   <option value="plain">Look: plain</option>
-                  <option value="coins">Look: coin stacks</option>
-                  <option value="liquid">Look: liquid cylinders</option>
+                  {section.mode !== 'area' && <option value="coins">Look: coin stacks</option>}
+                  {section.mode !== 'area' && <option value="liquid">Look: liquid cylinders</option>}
                   <option value="glow">Look: neon glow</option>
                 </select>
               </div>
-              {section.mode === 'area' && <p style={hintStyle}>Each port of this section is a layer, stacked from zero, so you can see how each cost changes. Their names show in a key under the card.</p>}
-              {section.mode === 'line' && (section.look === 'coins' || section.look === 'liquid') && <p style={hintStyle}>Coins and liquid draw one column per period, from this section's total.</p>}
+              {section.mode === 'area' && <InfoTip>Each port of this section is a layer, stacked from zero, so you can see how each cost changes. Their names show in a key under the card.</InfoTip>}
+              {section.mode === 'line' && (section.look === 'coins' || section.look === 'liquid') && <InfoTip>Coins and liquid draw one column per period, from this section's total.</InfoTip>}
               <div style={{ ...pairStyle, marginTop: 6 }}>
                 <Num label="Height" value={section.height} min={SECTION_HEIGHT.min} max={SECTION_HEIGHT.max} onCommit={(v) => setSection(section.id, { height: Math.round(v) })} />
                 <div style={{ flex: 1, minWidth: 0, marginBottom: 10 }}>
@@ -322,11 +326,11 @@ export function ProgressFields({
               {section.ratio !== undefined && <Num label="1 : N, N money units per unit of height" value={section.ratio} min={0.01} onCommit={(v) => setSection(section.id, { ratio: v })} />}
               <Check label="Running total (a balance built up from each period)" checked={section.accumulate} onChange={(on) => setSection(section.id, { accumulate: on, warnBelowZero: on })} />
               <Check label="Shade below zero and flag when it first happens" checked={section.warnBelowZero} onChange={(on) => setSection(section.id, { warnBelowZero: on })} />
-              <Check label="Stop the simulation when it falls to a limit" checked={section.stopAt !== undefined} onChange={(on) => setSection(section.id, { stopAt: on ? 0 : undefined })} />
+              <Check label="Flatline when it falls to a limit" checked={section.stopAt !== undefined} onChange={(on) => setSection(section.id, { stopAt: on ? 0 : undefined })} />
               {section.stopAt !== undefined && (
                 <>
-                  <Num label="Stop when it falls to (0 = runs out)" value={section.stopAt} min={-Number.MAX_SAFE_INTEGER} onCommit={(v) => setSection(section.id, { stopAt: v })} />
-                  <p style={hintStyle}>It holds the simulation the first time this section's figure falls to the limit, after having been above it, and flags that day red on the card. Press Run to carry on.</p>
+                  <Num label="Limit (0 = runs out)" value={section.stopAt} min={-Number.MAX_SAFE_INTEGER} onCommit={(v) => setSection(section.id, { stopAt: v })} />
+                  <InfoTip>The first time this section's figure falls to the limit (after having been above it), it holds there as a flat line for the rest of the run and that day is flagged red. The simulation and the other sections carry on.</InfoTip>
                 </>
               )}
               <div style={{ fontSize: 11, color: theme.text3, margin: '4px 0 2px' }}>Listens to</div>
@@ -398,7 +402,8 @@ export function ProgressFields({
                 </select>
               </Row>
               <Row label="Axis labels">
-                <select aria-label="Axis labels" value={axisUnitOf(config)} style={inputStyle} onChange={(e) => onChange({ axisUnit: e.target.value })}>
+                <select aria-label="Axis labels" value={AXIS_UNITS.some((u) => u === config.axisUnit) ? String(config.axisUnit) : 'project'} style={inputStyle} onChange={(e) => onChange({ axisUnit: e.target.value === 'project' ? undefined : e.target.value })}>
+                  <option value="project">Follow the project ({{ day: 'Days', week: 'Weeks', month: 'Months', year: 'Years', date: 'Dates' }[axisUnitOf({}, projectAxis)]})</option>
                   {AXIS_UNITS.map((u) => (
                     <option key={u} value={u}>
                       {{ day: 'Days (1, 2, 3 …)', week: 'Weeks (W1, W2 …)', month: 'Months (M1, M2 …)', year: 'Years (Y1, Y2 …)', date: 'Dates (from a start date)' }[u]}
@@ -406,9 +411,9 @@ export function ProgressFields({
                   ))}
                 </select>
               </Row>
-              {axisUnitOf(config) === 'date' && (
+              {axisUnitOf(config, projectAxis) === 'date' && (
                 <Row label="Day 1 is on (start date)">
-                  <input aria-label="Start date" type="date" style={inputStyle} value={startDateOf(config).toISOString().slice(0, 10)} onChange={(e) => e.target.value && onChange({ startDate: e.target.value })} />
+                  <input aria-label="Start date" type="date" style={inputStyle} value={startDateOf(config, projectAxis).toISOString().slice(0, 10)} onChange={(e) => e.target.value && onChange({ startDate: e.target.value })} />
                 </Row>
               )}
               {(() => {
@@ -423,15 +428,15 @@ export function ProgressFields({
                       <button type="button" style={buttonStyle} disabled={until === 0} onClick={() => onChange({ viewUntil: until + step >= lastDay ? 0 : until + step })}>Later ▶</button>
                       <button type="button" style={buttonStyle} disabled={until === 0} onClick={() => onChange({ viewUntil: 0 })}>Back to now</button>
                     </div>
-                    <p style={hintStyle}>The card shows only the record up to that day, so you can see what happened earlier. The simulation keeps running; the record is kept.</p>
+                    <InfoTip>The card shows only the record up to that day, so you can see what happened earlier. The simulation keeps running; the record is kept.</InfoTip>
                   </>
                 );
               })()}
               <Check label={`Merge into longer periods past ${MAX_COLUMNS} columns`} checked={autoPeriodOf(config)} onChange={(on) => onChange({ autoPeriod: on })} />
-              <p style={hintStyle}>Every section shares this period and column width, so the grid lines up. A period still filling up shows its latest figure. At most {MAX_COLUMNS} columns show: a long run merges week by week, then month, quarter and year; with merging off, only the latest {MAX_COLUMNS} columns show.</p>
+              <InfoTip>Every section shares this period and column width, so the grid lines up. A period still filling up shows its latest figure. At most {MAX_COLUMNS} columns show: a long run merges week by week, then month, quarter and year; with merging off, only the latest {MAX_COLUMNS} columns show.</InfoTip>
               <Check label="Freeze the first column (names and scale) while the camera pans" checked={freezeColumnOf(config)} onChange={(on) => onChange({ freezeColumn: on })} />
               <Check label={'Show the "now" playhead'} checked={showPlayheadOf(config)} onChange={(on) => onChange({ showPlayhead: on })} />
-              <p style={hintStyle}>A bright line at the day reached. In a camera scene set to Follow, pick this graph's playhead and the camera rides along it as the card grows.</p>
+              <InfoTip>A bright line at the day reached. In a camera scene set to Follow, pick this graph's playhead and the camera rides along it as the card grows.</InfoTip>
               <div style={{ ...headingStyle, display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span style={{ flex: 1 }}>
                   Event flags ({markers.length}/{MAX_MARKERS})
@@ -450,7 +455,7 @@ export function ProgressFields({
                   </button>
                 </div>
               ))}
-              {markers.length > 0 && <p style={hintStyle}>A flag marks the period containing that calendar day, across every section.</p>}
+              {markers.length > 0 && <InfoTip>A flag marks the period containing that calendar day, across every section.</InfoTip>}
             </>
           )}
         </>
@@ -458,7 +463,7 @@ export function ProgressFields({
       {!portsMode && (
         <>
           <div style={headingStyle}>Numbered ports</div>
-          <p style={hintStyle}>Switch this graph to Port 1..N: more than three nodes, and a choice of reading per node (balance, money in, money out or net). The nodes it tracks now become Port 1, 2, 3 with their colors and names.</p>
+          <InfoTip>Switch this graph to Port 1..N: more than three nodes, and a choice of reading per node (balance, money in, money out or net). The nodes it tracks now become Port 1, 2, 3 with their colors and names.</InfoTip>
           <button type="button" style={buttonStyle} onClick={() => onChange({ ports: graphPortsOf(migrateToPorts(config, links)) })}>
             Use numbered ports
           </button>
@@ -495,7 +500,7 @@ export function ProgressFields({
           <Check label="Hide its link on the board" checked={s.hideLink === true} onChange={(on) => setSeries(s.id, { hideLink: on })} />
         </div>
       ))}
-      <p style={hintStyle}>Tracking only reads: nothing is taken from the node. To stop, select its dashed link and delete it.</p>
+      <InfoTip>Tracking only reads: nothing is taken from the node. To stop, select its dashed link and delete it.</InfoTip>
         </>
       )}
 
@@ -511,13 +516,13 @@ export function ProgressFields({
       </Row>
       )}
       {sectionsMode ? (
-        <p style={hintStyle}>The card hangs under its node, as wide as its periods and as tall as its sections. Select the node, then drag the grips on the card: a section's lower edge sets its height, the bottom row sets the column width. Or type them above.</p>
+        <InfoTip>The card hangs under its node, as wide as its periods and as tall as its sections. Select the node, then drag the grips on the card: a section's lower edge sets its height, the bottom row sets the column width. Or type them above.</InfoTip>
       ) : (<>
       <div style={pairStyle}>
         <Num label="Width" value={width} min={CARD_LIMITS.minW} max={CARD_LIMITS.maxW} onCommit={(v) => onChange({ cardWidth: Math.round(v) })} />
         <Num label="Height" value={height} min={CARD_LIMITS.minH} max={CARD_LIMITS.maxH} onCommit={(v) => onChange({ cardHeight: Math.round(v) })} />
       </div>
-      <p style={hintStyle}>Or drag the square at the card's outer corner while the node is selected.</p>
+      <InfoTip>Or drag the square at the card's outer corner while the node is selected.</InfoTip>
       </>)}
       <NumberStyleFields value={numberStyleOf(node.config.numberStyle)} onChange={(numberStyle) => onChange({ numberStyle })} />
     </div>

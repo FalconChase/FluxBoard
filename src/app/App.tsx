@@ -41,7 +41,7 @@ import { getPortCapacity, isDockCompatible, applicableOutputCap, relevantOutputE
 import { isTrackableKind, progressWiringError } from '../core/nodes/progress';
 import { collectorWiringError } from '../core/nodes/collector';
 import { collectorDots } from '../skin/collectorDraw';
-import { bindEdgeToPort, graphPortsOf, portsModeOf } from '../core/nodes/progressSections';
+import { bindEdgeToPort, graphPortsOf, portsModeOf, type ProjectAxis } from '../core/nodes/progressSections';
 import { FIRST_PORT_DOT } from './portDotsSync';
 import { portDotsOf } from '../skin/sectionsCard';
 import { isSideEdge, isSideLink } from '../core/nodes/margin';
@@ -1019,6 +1019,9 @@ export function App() {
   const [graphPeriod, setGraphPeriod] = useState(1);
   const graphPeriodRef = useRef(graphPeriod);
   graphPeriodRef.current = graphPeriod;
+  const [graphAxis, setGraphAxis] = useState<ProjectAxis>({});
+  const graphAxisRef = useRef(graphAxis);
+  graphAxisRef.current = graphAxis;
   floorLayout.isSky = () => skyCityRef.current;
   floorLayout.laneProvider = (id) => {
     const primary = graph.getEdge(id)?.laneOf;
@@ -1285,6 +1288,7 @@ export function App() {
           showGrid: showGridRef.current,
           skyCity: skyCityRef.current,
           graphPeriod: graphPeriodRef.current,
+          graphAxis: graphAxisRef.current,
           nodeSounds: nodeSoundsRef.current,
           nodeSoundVolume: nodeSoundVolumeRef.current,
           nodeSoundFollowCamera: nodeSoundFollowCameraRef.current,
@@ -1313,6 +1317,7 @@ export function App() {
       setShowGrid(settings.showGrid ?? true);
       setSkyCity(settings.skyCity ?? false);
       setGraphPeriod(settings.graphPeriod ?? 1);
+      setGraphAxis(settings.graphAxis ?? {});
       setNodeSounds(settings.nodeSounds ?? true);
       setNodeSoundVolume(settings.nodeSoundVolume ?? 1);
       setNodeSoundFollowCamera(settings.nodeSoundFollowCamera ?? true);
@@ -1376,7 +1381,7 @@ export function App() {
   // goes into the project file is watched here.
   useEffect(() => {
     if (activeProjectIdRef.current) autosave.markDirty();
-  }, [autosave, cameraScenes, cues, gridSpacing, tickIntervalMs, canvasBackground, secondsPerDay, showGrid, skyCity, graphPeriod, nodeSounds, nodeSoundVolume, nodeSoundFollowCamera, nodeSoundUnderVoice, isRunning]);
+  }, [autosave, cameraScenes, cues, gridSpacing, tickIntervalMs, canvasBackground, secondsPerDay, showGrid, skyCity, graphPeriod, graphAxis, nodeSounds, nodeSoundVolume, nodeSoundFollowCamera, nodeSoundUnderVoice, isRunning]);
 
   useEffect(() => {
     let guideVersion = guideAudio.getVersion();
@@ -1423,6 +1428,7 @@ export function App() {
           showGrid: showGridRef.current,
           skyCity: skyCityRef.current,
           graphPeriod: graphPeriodRef.current,
+          graphAxis: graphAxisRef.current,
           nodeSounds: nodeSoundsRef.current,
           nodeSoundVolume: nodeSoundVolumeRef.current,
           nodeSoundFollowCamera: nodeSoundFollowCameraRef.current,
@@ -1609,6 +1615,7 @@ export function App() {
           showGrid: showGridRef.current,
           skyCity: skyCityRef.current,
           graphPeriod: graphPeriodRef.current,
+          graphAxis: graphAxisRef.current,
           nodeSounds: nodeSoundsRef.current,
           nodeSoundVolume: nodeSoundVolumeRef.current,
           nodeSoundFollowCamera: nodeSoundFollowCameraRef.current,
@@ -2184,6 +2191,7 @@ export function App() {
       setShowGrid(settings.showGrid ?? true);
       setSkyCity(settings.skyCity ?? false);
       setGraphPeriod(settings.graphPeriod ?? 1);
+      setGraphAxis(settings.graphAxis ?? {});
       setNodeSounds(settings.nodeSounds ?? true);
       setNodeSoundVolume(settings.nodeSoundVolume ?? 1);
       setNodeSoundFollowCamera(settings.nodeSoundFollowCamera ?? true);
@@ -2269,6 +2277,7 @@ export function App() {
       setShowGrid(settings.showGrid ?? false);
       setSkyCity(settings.skyCity ?? false);
       setGraphPeriod(settings.graphPeriod ?? 1);
+      setGraphAxis(settings.graphAxis ?? {});
       setNodeSounds(settings.nodeSounds ?? true);
       setNodeSoundVolume(settings.nodeSoundVolume ?? 1);
       setNodeSoundFollowCamera(settings.nodeSoundFollowCamera ?? true);
@@ -4280,6 +4289,8 @@ export function App() {
         skyCity={skyCity}
         graphPeriod={graphPeriod}
         onGraphPeriodChange={setGraphPeriod}
+        graphAxis={graphAxis}
+        onGraphAxisChange={setGraphAxis}
         onShowGridChange={setShowGrid}
         onSkyCityChange={setSkyCity}
         onSecondsPerDayChange={setSecondsPerDay}
@@ -4398,6 +4409,7 @@ export function App() {
             showGrid={showGrid}
             skyCity={skyCity}
             graphPeriod={graphPeriod}
+            graphAxis={graphAxis}
             selection={selection}
             onSelect={handleSelect}
             placementKind={placementKind}
@@ -4474,6 +4486,7 @@ export function App() {
           onMarketCommand={handleMarketCommand}
           getNodeState={(nodeId) => fluxCanvasRef.current?.getNodeState(nodeId)}
           graphPeriod={graphPeriod}
+          graphAxis={graphAxis}
           cueEditor={(() => {
             const cue = cues.find((c) => c.id === selectedCueId);
             if (!cue) return undefined;

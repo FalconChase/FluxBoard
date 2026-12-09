@@ -3,7 +3,7 @@ import type { EdgeDef, NodeDef, NodeId, NodeKind } from '../types';
 import { debtOwed } from './debt';
 import { fxRate } from './fx';
 import type { NodeBehavior, PerTickHook } from './contract';
-import { MAX_PORTS, graphPortsOf, graphSectionsOf, portsModeOf, stopCheck } from './progressSections';
+import { MAX_PORTS, graphPortsOf, frozenOf, graphSectionsOf, portsModeOf, stopCheck } from './progressSections';
 import { COLLECTOR_KIND, portReader } from './collector';
 
 /**
@@ -249,16 +249,15 @@ const observe: PerTickHook = (node, state, _outputEdges, _dt, _makeItemId, ctx) 
   const recorded = recordReading(history, day, values, portsModeOf(node.config) ? MAX_DAYS_SECTIONS : MAX_DAYS);
   let stop: Record<string, unknown> = {};
   if (portsModeOf(node.config)) {
-    // Sections told to stop the simulation: note the day one falls to its limit.
+    // Sections with a limit: note the day one first falls to it; the card flatlines it from then on.
     const sections = graphSectionsOf(node.config);
     if (sections.some((s) => s.stopAt !== undefined)) {
-      const checked = stopCheck(sections, graphPortsOf(node.config), recorded, (state.stopArmed as Record<string, boolean> | undefined) ?? {});
+      const prior = (state.stops as { day: number; label: string; section: string }[] | undefined) ?? [];
+      const checked = stopCheck(sections, graphPortsOf(node.config), recorded, (state.stopArmed as Record<string, boolean> | undefined) ?? {}, frozenOf(prior));
       stop = { stopArmed: checked.armed };
       if (checked.hit.length > 0) {
-        const labels = checked.hit.map((id) => sections.find((s) => s.id === id)?.label ?? id);
-        const prior = (state.stops as { day: number; label: string }[] | undefined) ?? [];
-        const request = ((state.stopRequest as { seq: number } | undefined)?.seq ?? 0) + 1;
-        stop = { ...stop, stops: [...prior, ...labels.map((label) => ({ day, label }))].slice(-50), stopRequest: { seq: request, day, labels } };
+        const hits = checked.hit.map((id) => ({ day, section: id, label: sections.find((s) => s.id === id)?.label ?? id }));
+        stop = { ...stop, stops: [...prior, ...hits] };
       }
     } else if (state.stopArmed) stop = { stopArmed: {} };
   }

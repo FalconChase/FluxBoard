@@ -1,4 +1,5 @@
 import { GraphModel } from '../core/GraphModel';
+import type { ProjectAxis } from '../core/nodes/progressSections';
 import { FloorLayout } from '../floor/floorLayout';
 import type { SimSnapshot } from '../core/SimEngine';
 import { SkinConfig, type NodeIconSkin } from '../skin/SkinConfig';
@@ -82,6 +83,8 @@ export interface CanvasSettings {
   skyCity?: boolean;
   /** Days per column on every sections graph that follows the project; undefined = 1. */
   graphPeriod?: number;
+  /** How graphs that follow the project label their columns (days, weeks, dates…); undefined = days. */
+  graphAxis?: ProjectAxis;
   /** Node sound effects (Manage/View tab); undefined = on. */
   nodeSounds?: boolean;
   /** Loudness of all node sounds, 0..1; undefined = 1. */

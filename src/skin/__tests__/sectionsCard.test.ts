@@ -455,10 +455,10 @@ describe('the stacked area shape', () => {
 });
 
 describe('axis labels, look-back and stop flags on the card', () => {
-  const chart = (config: Record<string, unknown>): NodeDef => ({ id: 'chart', kind: 'progress', config: { ports: [{ id: 'p1', metric: 'value' }], sections: [{ id: 's1', ports: ['p1'] }], period: 7, followProjectPeriod: false, ...config } });
+  const chart = (config: Record<string, unknown>): NodeDef => ({ id: 'chart', kind: 'progress', config: { ports: [{ id: 'p1', metric: 'value' }], sections: [{ id: 's1', ports: ['p1'], stopAt: 0 }], period: 7, followProjectPeriod: false, ...config } });
   let history = progressHistory({});
   for (let day = 1; day <= 30; day++) history = recordReading(history, day, new Map([['p1', { value: day, money: true }]]));
-  const state = { history, stops: [{ day: 12, label: 'CASH' }] };
+  const state = { history, stops: [{ day: 12, label: 'CASH', section: 's1' }] };
 
   it('labels each column and captions the axis', () => {
     const data = sectionsCardData(chart({ axisUnit: 'week' }), state, '', 0);
@@ -472,10 +472,33 @@ describe('axis labels, look-back and stop flags on the card', () => {
     expect(sectionsCardData(chart({ viewUntil: 7 }), state, '', 0).markers).toEqual([]);
   });
 
+  it('flatlines a section from the day it hit its limit, and only while it has one', () => {
+    const totals = (config: Record<string, unknown>) => sectionsCardData(chart(config), state, '', 0).results['s1']!.total;
+    const held = totals({ period: 1 });
+    expect(held[10]).toBe(11);
+    expect(held.slice(11)).toEqual(Array(19).fill(12));
+    const noLimit = totals({ period: 1, sections: [{ id: 's1', ports: ['p1'] }] });
+    expect(noLimit[29]).toBe(30);
+  });
+
   it('shows the past without the playhead or the open period', () => {
     const past = sectionsCardData(chart({ viewUntil: 14, showPlayhead: true }), state, '', 0);
     expect(past.axis.periods.at(-1)!.to).toBe(14);
     expect(past.playhead).toBeUndefined();
     expect(past.openPeriod).toBeUndefined();
+  });
+});
+
+describe('the project axis on the card', () => {
+  let history = progressHistory({});
+  for (let day = 1; day <= 14; day++) history = recordReading(history, day, new Map([['p1', { value: day, money: true }]]));
+  const base = { ports: [{ id: 'p1', metric: 'value' }], sections: [{ id: 's1', ports: ['p1'] }], period: 7, followProjectPeriod: false };
+  it('labels a graph that follows the project, and leaves one that chose its own', () => {
+    const project = { unit: 'week' } as const;
+    const follows = sectionsCardData({ id: 'c', kind: 'progress', config: base }, { history }, '', 0, 1, project);
+    expect(follows.labels).toEqual(['W1', 'W2']);
+    expect(follows.caption).toBe('Week');
+    const own = sectionsCardData({ id: 'c', kind: 'progress', config: { ...base, axisUnit: 'day' } }, { history }, '', 0, 1, project);
+    expect(own.labels).toEqual(['1', '8']);
   });
 });

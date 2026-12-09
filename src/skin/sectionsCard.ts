@@ -16,6 +16,7 @@ import {
   axisCaptionOf,
   axisOf,
   freezeColumnOf,
+  frozenOf,
   periodLabel,
   viewUntilOf,
   portsModeOf,
@@ -29,7 +30,7 @@ import type { RuntimeState } from '../core/NodeRuntimeState';
 import type { NodeDef } from '../core/types';
 import type { Point } from '../floor/bezier';
 import type { SectionsCardData } from './sectionsSkin';
-import type { GraphMarker } from '../core/nodes/progressSections';
+import type { GraphMarker, GraphSection, ProjectAxis } from '../core/nodes/progressSections';
 import { SECTION_LAYOUT, playheadX, sectionsCardSize } from './sectionsLayout';
 
 /** The node's config with its card's size filled in, for a graph in sections
@@ -61,15 +62,18 @@ export function playheadOf(node: NodeDef, state: RuntimeState, projectPeriod = 1
 }
 
 /** A red flag on each day a section stopped the simulation (while that day is on the card). */
-function stopFlags(state: RuntimeState, axis: { periods: readonly { from: number; to: number }[] }): GraphMarker[] {
-  const stops = (state.stops as { day: number; label: string }[] | undefined) ?? [];
+function stopFlags(state: RuntimeState, sections: readonly GraphSection[], axis: { periods: readonly { from: number; to: number }[] }): GraphMarker[] {
+  const stops = ((state.stops as { day: number; label: string; section: string }[] | undefined) ?? []).filter((s) => limitedIds(sections).has(s.section));
   const last = axis.periods[axis.periods.length - 1]?.to ?? 0;
   const first = axis.periods[0]?.from ?? 1;
   return stops.filter((s) => s.day >= first && s.day <= last).map((s) => ({ day: s.day, label: `${s.label} hit its limit`, color: '#ef4444' }));
 }
 
+/** The sections that still have a limit set: hits recorded for one whose limit was removed no longer count. */
+const limitedIds = (sections: readonly GraphSection[]): Set<string> => new Set(sections.filter((s) => s.stopAt !== undefined).map((s) => s.id));
+
 /** Everything drawSectionsCard needs, from the node and its runtime state. */
-export function sectionsCardData(node: NodeDef, state: RuntimeState, symbol: string, elapsedMs: number, projectPeriod = 1): SectionsCardData {
+export function sectionsCardData(node: NodeDef, state: RuntimeState, symbol: string, elapsedMs: number, projectPeriod = 1, projectAxis: ProjectAxis = {}): SectionsCardData {
   const ports = graphPortsOf(node.config);
   const sections = graphSectionsOf(node.config, ports);
   const history = progressHistory(state);
@@ -79,12 +83,12 @@ export function sectionsCardData(node: NodeDef, state: RuntimeState, symbol: str
     title: typeof node.config.title === 'string' && node.config.title.trim() ? node.config.title.trim() : 'Progress',
     sections,
     ports,
-    results: computeSections(sections, ports, history, axis),
+    results: computeSections(sections, ports, history, axis, Object.fromEntries(Object.entries(frozenOf(state.stops)).filter(([id]) => limitedIds(sections).has(id)))),
     axis,
     columnWidth: columnWidthOf(node.config),
-    markers: [...graphMarkersOf(node.config), ...stopFlags(state, axis)],
-    labels: axis.periods.map((p) => periodLabel(node.config, p.from, axis.period)),
-    caption: axisCaptionOf(node.config),
+    markers: [...graphMarkersOf(node.config), ...stopFlags(state, sections, axis)],
+    labels: axis.periods.map((p) => periodLabel(node.config, p.from, axis.period, projectAxis)),
+    caption: axisCaptionOf(node.config, projectAxis),
     symbol,
     elapsedMs,
     theme: cardThemeOf(node.config),

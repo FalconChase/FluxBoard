@@ -3,7 +3,7 @@ import { GraphModel } from '../GraphModel';
 import { SimEngine } from '../SimEngine';
 import { SkinConfig } from '../../skin/SkinConfig';
 import { progressSeries } from '../../skin/progressSkin';
-import { MAX_PORTS, type GraphPort, type GraphSection, bindEdgeToPort, MAX_COLUMNS, axisOf, legendEntries, periodLabel, stopCheck, axisCaptionOf, viewUntilOf, computeSections, fitPeriod, graphPortsOf, graphSectionsOf, migrateToPorts, periodAxis, periodOf, portLabel, portPeriodValues, portSourceId, portsModeOf, portsOpenOf, withNewPort, withoutPort, wouldCreateCycle } from '../nodes/progressSections';
+import { MAX_PORTS, type GraphPort, type GraphSection, bindEdgeToPort, MAX_COLUMNS, axisOf, axisUnitOf, frozenOf, legendEntries, periodLabel, stopCheck, axisCaptionOf, viewUntilOf, computeSections, fitPeriod, graphPortsOf, graphSectionsOf, migrateToPorts, periodAxis, periodOf, portLabel, portPeriodValues, portSourceId, portsModeOf, portsOpenOf, withNewPort, withoutPort, wouldCreateCycle } from '../nodes/progressSections';
 import { progressHistory, progressWiringError, recordReading, type ProgressHistory } from '../nodes/progress';
 import type { EdgeDef, NodeDef, NodeKind } from '../types';
 
@@ -435,5 +435,42 @@ describe('stopping at a limit', () => {
   it('keeps the limit when sections are read back', () => {
     expect(graphSectionsOf({ ports: [port('p1')], sections: [{ id: 'a', stopAt: 50 }, { id: 'b', stopAt: 'x' }] })[0]!.stopAt).toBe(50);
     expect(graphSectionsOf({ ports: [port('p1')], sections: [{ id: 'a', stopAt: 'x' }] })[0]!.stopAt).toBeUndefined();
+  });
+});
+
+describe('the project-wide axis default', () => {
+  const project = { unit: 'date', startDate: '2030-06-01' } as const;
+  it('is followed unless the graph chose its own', () => {
+    expect(axisUnitOf({}, project)).toBe('date');
+    expect(axisUnitOf({ axisUnit: 'week' }, project)).toBe('week');
+    expect(axisUnitOf({}, {})).toBe('day');
+    expect(axisUnitOf({ axisUnit: 'bogus' }, project)).toBe('date');
+  });
+  it('labels from the project start date, or the graph own one', () => {
+    expect(periodLabel({}, 1, 1, project)).toBe('1 Jun 2030');
+    expect(periodLabel({}, 32, 1, project)).toBe('2 Jul 2030');
+    expect(periodLabel({ startDate: '2025-01-01' }, 1, 1, project)).toBe('1 Jan 2025');
+    expect(axisCaptionOf({}, project)).toBe('Date');
+  });
+});
+
+describe('a section that hit its limit', () => {
+  const ports = [port('p1'), port('p2')];
+  const history = recorded(10);
+  const axis = periodAxis(history, 1, 0);
+
+  it('stays where it was from that day on, and what is built on it follows', () => {
+    const sections = [section('s1', { ports: ['p1'] }), section('s2', { ports: ['p2'], ops: [{ op: 'add', section: 's1' }] })];
+    const free = computeSections(sections, ports, history, axis);
+    const held = computeSections(sections, ports, history, axis, { s1: 4 });
+    expect(free['s1']!.total[9]).toBe(100);
+    expect(held['s1']!.total).toEqual([10, 20, 30, 40, 40, 40, 40, 40, 40, 40]);
+    expect(held['s2']!.total[9]).toBe((free['s2']!.total[9] ?? 0) - 100 + 40);
+  });
+
+  it('is only checked until it has hit, and the hits are read back by section', () => {
+    const watched = [section('s2', { ports: ['p2'], stopAt: 0 })];
+    expect(stopCheck(watched, ports, recorded(30), { s2: true }, { s2: 25 })).toEqual({ armed: {}, hit: [] });
+    expect(frozenOf([{ section: 's2', day: 25 }, { section: 's2', day: 40 }, { day: 3 }, 'x'])).toEqual({ s2: 25 });
   });
 });

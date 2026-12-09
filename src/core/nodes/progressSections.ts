@@ -86,8 +86,9 @@ export interface GraphSection {
   /** Shade what falls below zero and flag the period it first does (cash
    * running out). On by default for a running total. */
   warnBelowZero: boolean;
-  /** Hold the simulation when the section's figure falls to this (it must
-   * have been above it first). Absent = never stops. */
+  /** When the section's figure first falls to this (after having been above
+   * it) the section flatlines from then on; the simulation carries on.
+   * Absent = no limit. */
   stopAt?: number;
 }
 
@@ -297,11 +298,20 @@ export const viewUntilOf = (config: Record<string, unknown>): number =>
 export const AXIS_UNITS = ['day', 'week', 'month', 'year', 'date'] as const;
 export type AxisUnit = (typeof AXIS_UNITS)[number];
 
-export const axisUnitOf = (config: Record<string, unknown>): AxisUnit => AXIS_UNITS.find((u) => u === config.axisUnit) ?? 'day';
+/** The project-wide axis default (View tab): what graphs that follow the project label their columns with. */
+export interface ProjectAxis {
+  unit?: AxisUnit;
+  startDate?: string;
+}
+
+/** A graph's own choice, or the project's when the graph follows it (the default). */
+export const axisUnitOf = (config: Record<string, unknown>, project: ProjectAxis = {}): AxisUnit =>
+  AXIS_UNITS.find((u) => u === config.axisUnit) ?? AXIS_UNITS.find((u) => u === project.unit) ?? 'day';
 
 /** The calendar day Day 1 falls on, for date labels (default 1 January 2026). */
-export function startDateOf(config: Record<string, unknown>): Date {
-  const m = typeof config.startDate === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(config.startDate) : null;
+export function startDateOf(config: Record<string, unknown>, project: ProjectAxis = {}): Date {
+  const own = typeof config.startDate === 'string' ? config.startDate : project.startDate;
+  const m = typeof own === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(own) : null;
   const d = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : null;
   return d && !Number.isNaN(d.getTime()) ? d : new Date(Date.UTC(2026, 0, 1));
 }
@@ -310,8 +320,8 @@ const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Se
 
 /** The label under a column that starts on day `from` and spans `period` days.
  * Days count from 1; weeks are 7 days, months 30, years 365; dates count from the start date. */
-export function periodLabel(config: Record<string, unknown>, from: number, period: number): string {
-  switch (axisUnitOf(config)) {
+export function periodLabel(config: Record<string, unknown>, from: number, period: number, project: ProjectAxis = {}): string {
+  switch (axisUnitOf(config, project)) {
     case 'week':
       return `W${Math.floor((from - 1) / 7) + 1}`;
     case 'month':
@@ -319,7 +329,7 @@ export function periodLabel(config: Record<string, unknown>, from: number, perio
     case 'year':
       return `Y${Math.floor((from - 1) / 365) + 1}`;
     case 'date': {
-      const d = new Date(startDateOf(config).getTime() + (from - 1) * 86_400_000);
+      const d = new Date(startDateOf(config, project).getTime() + (from - 1) * 86_400_000);
       const year = d.getUTCFullYear();
       if (period >= 365) return String(year);
       if (period >= 28) return `${MONTH_NAMES[d.getUTCMonth()]} ${year}`;
@@ -331,7 +341,7 @@ export function periodLabel(config: Record<string, unknown>, from: number, perio
 }
 
 /** The caption at the start of the axis row. */
-export const axisCaptionOf = (config: Record<string, unknown>): string => ({ day: 'Day', week: 'Week', month: 'Month', year: 'Year', date: 'Date' })[axisUnitOf(config)];
+export const axisCaptionOf = (config: Record<string, unknown>, project: ProjectAxis = {}): string => ({ day: 'Day', week: 'Week', month: 'Month', year: 'Year', date: 'Date' })[axisUnitOf(config, project)];
 
 /** The "now" playhead on the card; hidden unless switched on. */
 export const showPlayheadOf = (config: Record<string, unknown>): boolean => config.showPlayhead === true;
@@ -502,6 +512,7 @@ export function computeSections(
   ports: readonly GraphPort[],
   history: ProgressHistory,
   axis: PeriodAxis,
+  frozen: Readonly<Record<string, number>> = {},
 ): Record<string, SectionResult> {
   const byId = new Map(sections.map((s) => [s.id, s]));
   const portById = new Map(ports.map((p) => [p.id, p]));
@@ -526,7 +537,11 @@ export function computeSections(
       signed.push(compute(other).total.map((v) => (v === null ? null : sign * v)));
     }
     if (signed.length > 0) segments.push({ key: OPS_KEY, values: sumOf(signed, length) });
-    const shown = section.accumulate ? segments.map((s) => ({ key: s.key, values: running(s.values) })) : segments;
+    const counted = section.accumulate ? segments.map((s) => ({ key: s.key, values: running(s.values) })) : segments;
+    // A section that hit its limit stays where it was from that period on.
+    const day = frozen[section.id];
+    const at = day === undefined ? -1 : axis.periods.findIndex((p) => day >= p.from && day <= p.to);
+    const shown = at < 0 ? counted : counted.map((s) => ({ key: s.key, values: s.values.map((v, i) => (i > at ? (s.values[at] ?? null) : v)) }));
     visiting.delete(section.id);
     const result: SectionResult = { segments: shown, total: sumOf(shown.map((s) => s.values), length) };
     done.set(section.id, result);
@@ -538,17 +553,29 @@ export function computeSections(
   return all;
 }
 
-/** The sections that have just fallen to their stop limit, given which were
- * above it before (`armed`). A section only stops once it has been above its
- * limit, so one that starts at zero does not stop on Day 1. Returns the new
- * armed set and the ids that stopped now. */
+/** The day each section first hit its limit, from the graph's saved record of hits. */
+export function frozenOf(stops: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!Array.isArray(stops)) return out;
+  for (const s of stops) {
+    if (isRecord(s) && typeof s.section === 'string' && typeof s.day === 'number' && out[s.section] === undefined) out[s.section] = s.day;
+  }
+  return out;
+}
+
+/** The sections that have just fallen to their limit, given which were above
+ * it before (`armed`). A section only counts once it has been above its
+ * limit, so one that starts at zero does not hit it on Day 1; one that has
+ * already hit it (`frozen`) is not checked again. Returns the new armed set
+ * and the ids that hit now. */
 export function stopCheck(
   sections: readonly GraphSection[],
   ports: readonly GraphPort[],
   history: ProgressHistory,
   armed: Readonly<Record<string, boolean>>,
+  frozen: Readonly<Record<string, number>> = {},
 ): { armed: Record<string, boolean>; hit: string[] } {
-  const watched = sections.filter((s) => s.stopAt !== undefined);
+  const watched = sections.filter((s) => s.stopAt !== undefined && frozen[s.id] === undefined);
   const next: Record<string, boolean> = {};
   const hit: string[] = [];
   if (watched.length === 0 || history.days.length === 0) return { armed: next, hit };
