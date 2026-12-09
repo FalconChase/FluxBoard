@@ -19,55 +19,73 @@ import { newWalkway } from '../skin/crowd';
 import type { Template, TemplateCamera, TemplateStyle } from './templates';
 import type { VideoFormat } from './videoExport';
 
-const INK = '#111827';
-const MUTED = '#4b5563';
+export const INK = '#111827';
+export const MUTED = '#4b5563';
 
-const SHORT_VIEW: TemplateCamera = { x: 0, y: 0, zoom: 1, viewW: 405, viewH: 720 };
-const VIDEO_VIEW: TemplateCamera = { x: 0, y: 0, zoom: 1, viewW: 960, viewH: 540 };
+export const SHORT_VIEW: TemplateCamera = { x: 0, y: 0, zoom: 1, viewW: 405, viewH: 720 };
+export const VIDEO_VIEW: TemplateCamera = { x: 0, y: 0, zoom: 1, viewW: 960, viewH: 540 };
 
-function board() {
+export function board() {
   const graph = new GraphModel();
   const layout = new FloorLayout();
   const skin = new SkinConfig();
   const annotations = new AnnotationLayer();
   let seq = 0;
-
-  const node = (id: string, kind: NodeKind, x: number, y: number, config: Record<string, unknown>): void => {
-    graph.addNode({ id, kind, config });
-    layout.setNodePosition(id, { x, y });
+  // A board can hold several exhibits: each is built at its own origin, under
+  // its own id prefix, so their ids never meet.
+  let ox = 0;
+  let oy = 0;
+  let pre = '';
+  let ink = INK;
+  const at = (x: number, y: number, prefix: string, color = INK): void => {
+    ox = x;
+    oy = y;
+    pre = prefix;
+    ink = color;
   };
-  const path = (source: string, target: string, color: string): void => {
-    const id = `${source}-${target}`;
-    layout.setEdgeCurve(id, source, target, 0.12);
-    layout.setEdgeRouteKind(id, 'pcb');
-    const anchors = layout.getEdgeAnchors(id)!;
-    graph.addEdge({ id, source, target, sourcePort: anchors.sourceAnchor, targetPort: anchors.targetAnchor, flowRate: 0.3, active: true });
-    skin.setEdgeSkin(id, { style: 'conveyor', color, strokeWidth: 12, itemOrientation: 'static' });
+  /** An id as this exhibit knows it, for config that points at other nodes. */
+  const id = (local: string): string => pre + local;
+
+  const node = (local: string, kind: NodeKind, x: number, y: number, config: Record<string, unknown>): void => {
+    graph.addNode({ id: id(local), kind, config });
+    layout.setNodePosition(id(local), { x: x + ox, y: y + oy });
+  };
+  const path = (from: string, to: string, color: string): void => {
+    const source = id(from);
+    const target = id(to);
+    const edge = `${source}-${target}`;
+    layout.setEdgeCurve(edge, source, target, 0.12);
+    layout.setEdgeRouteKind(edge, 'pcb');
+    const anchors = layout.getEdgeAnchors(edge)!;
+    graph.addEdge({ id: edge, source, target, sourcePort: anchors.sourceAnchor, targetPort: anchors.targetAnchor, flowRate: 0.3, active: true });
+    skin.setEdgeSkin(edge, { style: 'conveyor', color, strokeWidth: 12, itemOrientation: 'static' });
   };
   /** A circuit-board trace between two chosen sides (octagon.ts: 0 = E,
    * 2 = S, 3 = SW, 4 = W, 5 = NW, 6 = N). */
-  const trace = (source: string, target: string, sourceAnchor: number, targetAnchor: number, color: string): void => {
-    const id = `${source}-${target}`;
-    layout.setEdgeCurve(id, source, target, 0, { sourceAnchor, targetAnchor });
-    layout.setEdgeRouteKind(id, 'pcb');
-    graph.addEdge({ id, source, target, sourcePort: sourceAnchor, targetPort: targetAnchor, flowRate: 0.2, active: true });
-    skin.setEdgeSkin(id, { style: 'trace', color });
+  const trace = (from: string, to: string, sourceAnchor: number, targetAnchor: number, color: string): void => {
+    const source = id(from);
+    const target = id(to);
+    const edge = `${source}-${target}`;
+    layout.setEdgeCurve(edge, source, target, 0, { sourceAnchor, targetAnchor });
+    layout.setEdgeRouteKind(edge, 'pcb');
+    graph.addEdge({ id: edge, source, target, sourcePort: sourceAnchor, targetPort: targetAnchor, flowRate: 0.2, active: true });
+    skin.setEdgeSkin(edge, { style: 'trace', color });
   };
   /** Splits an Allocator's outputs, given as target id -> weight. */
-  const split = (id: string, weights: Record<string, number>): void => {
-    const node = graph.getNode(id)!;
+  const split = (local: string, weights: Record<string, number>): void => {
+    const node = graph.getNode(id(local))!;
     const byPort: Record<string, number> = {};
     for (const edge of graph.getAllEdges()) {
-      if (edge.source === id) byPort[String(edge.sourcePort)] = weights[edge.target] ?? 1;
+      if (edge.source === id(local)) byPort[String(edge.sourcePort)] = weights[edge.target.slice(pre.length)] ?? 1;
     }
     node.config.weights = byPort;
   };
   const text = (label: string, x: number, y: number, fontSize: number, extra: Partial<Annotation> = {}): void => {
-    annotations.add({ id: `tpl-text-${++seq}`, kind: 'text', position: { x, y }, label, fontSize, color: INK, timing: 'always', ...extra });
+    annotations.add({ id: `tpl-text-${++seq}`, kind: 'text', position: { x: x + ox, y: y + oy }, label, fontSize, color: ink, timing: 'always', ...extra });
   };
   /** Text fixed to the video frame; x and y are fractions of it. */
   const caption = (label: string, x: number, y: number, fontSize: number, extra: Partial<Annotation> = {}): void => {
-    text(label, x, y, fontSize, { anchorMode: 'screen', bold: true, ...extra });
+    annotations.add({ id: `tpl-text-${++seq}`, kind: 'text', position: { x, y }, label, fontSize, color: ink, timing: 'always', anchorMode: 'screen', bold: true, ...extra });
   };
 
   const finish = (cameraScenes: CameraScene[] = [], settings: { canvasBackground?: 'white' | 'dark'; skyCity?: boolean } = {}): SavedFile => {
@@ -85,37 +103,45 @@ function board() {
 
   /** SkyCity: chambers, flying routes and level paths. */
   const sky = (): void => {
-    layout.isChamber = (id) => graph.getNode(id)?.kind === 'station';
+    layout.isChamber = (nodeId) => graph.getNode(nodeId)?.kind === 'station';
     layout.isSky = () => true;
   };
-  const chamber = (id: string, sector: string, x: number, y: number, extra: Record<string, unknown> = {}): void => node(id, 'station', x, y, { sector, ...money, ...extra });
-  const fly = (source: string, target: string, color: string): void => {
-    const id = `${source}-${target}`;
-    layout.setEdgeCurve(id, source, target, 0);
-    const anchors = layout.getEdgeAnchors(id)!;
-    graph.addEdge({ id, source, target, sourcePort: anchors.sourceAnchor, targetPort: anchors.targetAnchor, flowRate: 0.25, active: true });
-    skin.setEdgeSkin(id, { style: 'conveyor', color, strokeWidth: 9, itemOrientation: 'static' });
+  /** Chambers on the ground: the same rooms, without the floating islands. */
+  const ground = (): void => {
+    layout.isChamber = (nodeId) => graph.getNode(nodeId)?.kind === 'station';
+  };
+  const chamber = (local: string, sector: string, x: number, y: number, extra: Record<string, unknown> = {}): void => node(local, 'station', x, y, { sector, ...money, ...extra });
+  const fly = (from: string, to: string, color: string): void => {
+    const source = id(from);
+    const target = id(to);
+    const edge = `${source}-${target}`;
+    layout.setEdgeCurve(edge, source, target, 0);
+    const anchors = layout.getEdgeAnchors(edge)!;
+    graph.addEdge({ id: edge, source, target, sourcePort: anchors.sourceAnchor, targetPort: anchors.targetAnchor, flowRate: 0.25, active: true });
+    skin.setEdgeSkin(edge, { style: 'conveyor', color, strokeWidth: 9, itemOrientation: 'static' });
   };
   const walkway = (from: string, to: string): void => {
-    annotations.add({ id: `tpl-walk-${++seq}`, kind: 'walkway', position: { x: 0, y: 0 }, walkway: { ...newWalkway(), pace: 2, points: [layout.getNodePosition(from)!, layout.getNodePosition(to)!] } });
+    annotations.add({ id: `tpl-walk-${++seq}`, kind: 'walkway', position: { x: 0, y: 0 }, walkway: { ...newWalkway(), pace: 2, points: [layout.getNodePosition(id(from))!, layout.getNodePosition(id(to))!] } });
   };
   /** A reading wire: it carries no items, it tells a Collector or a graph
-   * port which node to read. */
-  const read = (id: string, source: string, target: string): void => {
-    layout.setEdgeCurve(id, source, target, 0.1);
-    layout.setEdgeRouteKind(id, 'pcb');
-    const anchors = layout.getEdgeAnchors(id)!;
-    graph.addEdge({ id, source, target, sourcePort: anchors.sourceAnchor, targetPort: anchors.targetAnchor, flowRate: 0.2, active: true });
-    graph.setEdgeKind(id, 'signal');
-    skin.setEdgeSkin(id, { style: 'copper' });
+   * port which node to read. `name` is the wire's own id. */
+  const read = (name: string, from: string, to: string): void => {
+    const source = id(from);
+    const target = id(to);
+    layout.setEdgeCurve(id(name), source, target, 0.1);
+    layout.setEdgeRouteKind(id(name), 'pcb');
+    const anchors = layout.getEdgeAnchors(id(name)) ?? (() => { throw new Error('no anchors for ' + id(name)); })();
+    graph.addEdge({ id: id(name), source, target, sourcePort: anchors.sourceAnchor, targetPort: anchors.targetAnchor, flowRate: 0.2, active: true });
+    graph.setEdgeKind(id(name), 'signal');
+    skin.setEdgeSkin(id(name), { style: 'copper' });
   };
 
-  return { node, path, trace, split, text, caption, finish, sky, chamber, fly, walkway, read };
+  return { graph, layout, skin, annotations, at, id, node, path, trace, split, text, caption, finish, sky, ground, chamber, fly, walkway, read };
 }
 
-const money = { itemType: 'money', currencyLabel: 'dollar' };
-const salary = (amount: number) => ({ periodPreset: 'monthly', amount, firstPaydayNow: true, ...money });
-const account = () => ({ schedules: {}, payoutOrder: 'inOrder', ...money });
+export const money = { itemType: 'money', currencyLabel: 'dollar' };
+export const salary = (amount: number) => ({ periodPreset: 'monthly', amount, firstPaydayNow: true, ...money });
+export const account = () => ({ schedules: {}, payoutOrder: 'inOrder', ...money });
 
 function paycheckBreakdown(): SavedFile {
   const b = board();
@@ -177,7 +203,7 @@ function titleCard(): SavedFile {
 
 /** A shot of the 960x540 video view that holds for `seconds`, the first
  * 0.9 of them spent gliding there. */
-const shot = (id: string, name: string, x: number, y: number, zoom: number, seconds: number): CameraScene => ({
+export const shot = (id: string, name: string, x: number, y: number, zoom: number, seconds: number): CameraScene => ({
   id,
   name,
   x,
@@ -230,7 +256,7 @@ function tradingDesk(): SavedFile {
   ]);
 }
 
-function builtin(id: string, name: string, description: string, style: TemplateStyle, format: VideoFormat, camera: TemplateCamera, saved: SavedFile): Template {
+export function builtin(id: string, name: string, description: string, style: TemplateStyle, format: VideoFormat, camera: TemplateCamera, saved: SavedFile): Template {
   return { id, name, builtin: true, saved, info: { description, style, format, camera, createdAt: 0, thumbnail: schematicThumbnail(saved, camera) } };
 }
 
