@@ -25,8 +25,11 @@ export const MAX_PORTS = 24;
 export const MAX_SECTIONS = 8;
 export const PERIOD_CHOICES = [1, 7, 30] as const;
 export const MAX_PERIOD = 365;
-export const SECTION_WEIGHT = { min: 0.25, max: 4, default: 1 } as const;
-export const DEFAULT_SECTION_SCALE = 50;
+/** A section's drawn height in world units, adjustable per section. */
+export const SECTION_HEIGHT = { min: 40, max: 600, default: 96 } as const;
+/** World units one period (one grid column) is wide, the same for every section. */
+export const COLUMN_WIDTH = { min: 8, max: 200, default: 28 } as const;
+export const MAX_MARKERS = 12;
 
 export const PORT_METRICS = ['value', 'inflow', 'outflow', 'net'] as const;
 export type PortMetric = (typeof PORT_METRICS)[number];
@@ -56,18 +59,29 @@ export interface SectionOp {
 export interface GraphSection {
   id: string;
   label: string;
-  /** Units per grid row (the "1:50" of the card). */
-  scale: number;
+  /** The "1:50" of the section: money units per unit of drawn height. Absent =
+   * automatic, fitted to the section's figures so nothing runs off the top. */
+  ratio?: number;
   mode: SectionMode;
   curve: SectionCurve;
-  /** Relative height on the card. */
-  weight: number;
+  /** Drawn height in world units. */
+  height: number;
   /** Ids of the ports it listens to. */
   ports: string[];
   ops: SectionOp[];
   /** Show the running total of its per-period figures (a balance built from
    * flows), instead of the figure of each period on its own. */
   accumulate: boolean;
+  /** Shade what falls below zero and flag the period it first does (cash
+   * running out). On by default for a running total. */
+  warnBelowZero: boolean;
+}
+
+/** A labeled flag on the shared grid at a calendar day ("Capital injected"). */
+export interface GraphMarker {
+  day: number;
+  label: string;
+  color: string;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -195,17 +209,18 @@ export function graphSectionsOf(config: Record<string, unknown>, ports: readonly
     if (out.length >= MAX_SECTIONS) break;
     seen.add(raw.id);
     rawOps.set(raw.id, raw.ops);
-    const weight = typeof raw.weight === 'number' && Number.isFinite(raw.weight) ? raw.weight : SECTION_WEIGHT.default;
+    const height = typeof raw.height === 'number' && Number.isFinite(raw.height) ? raw.height : SECTION_HEIGHT.default;
     out.push({
       id: raw.id,
       label: text(raw.label, 'Section'),
-      scale: typeof raw.scale === 'number' && Number.isFinite(raw.scale) && raw.scale > 0 ? raw.scale : DEFAULT_SECTION_SCALE,
+      ...(typeof raw.ratio === 'number' && Number.isFinite(raw.ratio) && raw.ratio > 0 ? { ratio: raw.ratio } : {}),
       mode: raw.mode === 'stacked' ? 'stacked' : 'line',
       curve: raw.curve === 'step' ? 'step' : 'smooth',
-      weight: Math.min(SECTION_WEIGHT.max, Math.max(SECTION_WEIGHT.min, weight)),
+      height: Math.min(SECTION_HEIGHT.max, Math.max(SECTION_HEIGHT.min, height)),
       ports: Array.isArray(raw.ports) ? [...new Set(raw.ports.filter((p): p is string => typeof p === 'string' && portIds.has(p)))] : [],
       ops: [],
       accumulate: raw.accumulate === true,
+      warnBelowZero: typeof raw.warnBelowZero === 'boolean' ? raw.warnBelowZero : raw.accumulate === true,
     });
   }
   // Formulas last, once every section exists, in order, so a loop is cut at
@@ -221,6 +236,41 @@ export function graphSectionsOf(config: Record<string, unknown>, ports: readonly
     }
   }
   return out;
+}
+
+/** The list with one more section (empty, to be given ports), or null when full. */
+export function withNewSection(sections: GraphSection[]): GraphSection[] | null {
+  if (sections.length >= MAX_SECTIONS) return null;
+  const used = new Set(sections.map((s) => s.id));
+  let n = 1;
+  while (used.has(`s${n}`)) n++;
+  return [...sections, { id: `s${n}`, label: `Section ${sections.length + 1}`, mode: 'line', curve: 'smooth', height: SECTION_HEIGHT.default, ports: [], ops: [], accumulate: false, warnBelowZero: false }];
+}
+
+/** Sections mode: the graph draws its card as stacked sections on one grid. */
+export const sectionsModeOf = (config: Record<string, unknown>): boolean => portsModeOf(config) && graphSectionsOf(config).length > 0;
+
+/** The card's look: the dark glow card, or a plain white one. */
+export const cardThemeOf = (config: Record<string, unknown>): 'dark' | 'light' => (config.cardTheme === 'light' ? 'light' : 'dark');
+
+/** World units one period is wide. */
+export const columnWidthOf = (config: Record<string, unknown>): number =>
+  typeof config.columnWidth === 'number' && Number.isFinite(config.columnWidth) ? Math.min(COLUMN_WIDTH.max, Math.max(COLUMN_WIDTH.min, config.columnWidth)) : COLUMN_WIDTH.default;
+
+/** How many of the latest periods the card shows (0 = all of them). */
+export const windowPeriodsOf = (config: Record<string, unknown>): number =>
+  typeof config.windowPeriods === 'number' && Number.isFinite(config.windowPeriods) && config.windowPeriods >= 1 ? Math.round(config.windowPeriods) : 0;
+
+/** The flags on the grid, in day order. */
+export function graphMarkersOf(config: Record<string, unknown>): GraphMarker[] {
+  if (!Array.isArray(config.markers)) return [];
+  const out: GraphMarker[] = [];
+  for (const m of config.markers) {
+    if (!isRecord(m) || typeof m.day !== 'number' || !Number.isFinite(m.day) || m.day < 1) continue;
+    if (out.length >= MAX_MARKERS) break;
+    out.push({ day: Math.round(m.day), label: text(m.label, 'Event'), color: text(m.color, '#fbbf24') });
+  }
+  return out.sort((a, b) => a.day - b.day);
 }
 
 // ---- Period ----------------------------------------------------------------

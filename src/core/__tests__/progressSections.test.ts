@@ -11,7 +11,7 @@ const node = (id: string, kind: NodeKind, config: Record<string, unknown> = {}):
 
 const port = (id: string, metric: GraphPort['metric'] = 'value'): GraphPort => ({ id, color: '#fff', metric });
 
-const section = (id: string, over: Partial<GraphSection> = {}): GraphSection => ({ id, label: id, scale: 50, mode: 'line', curve: 'smooth', weight: 1, ports: [], ops: [], accumulate: false, ...over });
+const section = (id: string, over: Partial<GraphSection> = {}): GraphSection => ({ id, label: id, mode: 'line', curve: 'smooth', height: 96, ports: [], ops: [], accumulate: false, warnBelowZero: false, ...over });
 
 const signalEdge = (id: string, source: string, active = true): EdgeDef => ({ id, source, target: 'chart', sourcePort: 0, targetPort: 0, flowRate: 1, active, edgeKind: 'signal' });
 
@@ -73,7 +73,7 @@ describe('sections', () => {
       ports: [{ id: 'p1' }],
       sections: [
         { id: 'a', label: 'CASH', ports: ['p1', 'ghost'], ops: [{ op: 'add', section: 'b' }, { op: 'add', section: 'a' }, { op: 'subtract', section: 'zzz' }, { op: 'add', section: 'b' }] },
-        { id: 'b', scale: -5, weight: 99, mode: 'stacked', ops: [{ op: 'subtract', section: 'a' }, { op: 'nope', section: 'a' }] },
+        { id: 'b', ratio: -5, height: 9999, mode: 'stacked', ops: [{ op: 'subtract', section: 'a' }, { op: 'nope', section: 'a' }] },
         { id: 'a' },
       ],
     };
@@ -83,7 +83,8 @@ describe('sections', () => {
     expect(sections[0]!.ops).toEqual([{ op: 'add', section: 'b' }]);
     // b -> a would close the loop a -> b -> a, so it is cut.
     expect(sections[1]!.ops).toEqual([]);
-    expect(sections[1]).toMatchObject({ scale: 50, weight: 4, mode: 'stacked', curve: 'smooth' });
+    expect(sections[1]).toMatchObject({ height: 600, mode: 'stacked', curve: 'smooth', warnBelowZero: false });
+    expect(sections[1]).not.toHaveProperty('ratio');
     expect(graphSectionsOf({})).toEqual([]);
   });
 

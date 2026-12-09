@@ -242,7 +242,7 @@ export function goalProgress(series: ProgressSeries, goal: number): { percent: n
   return { percent, reached };
 }
 
-function text(ctx: CanvasRenderingContext2D, value: string, x: number, y: number, size: number, color: string, align: CanvasTextAlign = 'left', weight = 500): void {
+export function text(ctx: CanvasRenderingContext2D, value: string, x: number, y: number, size: number, color: string, align: CanvasTextAlign = 'left', weight = 500): void {
   ctx.font = `${weight} ${size}px ${FONT}`;
   ctx.fillStyle = color;
   ctx.textAlign = align;
@@ -251,7 +251,7 @@ function text(ctx: CanvasRenderingContext2D, value: string, x: number, y: number
 }
 
 /** `value` cut with an ellipsis to fit `max` at the current font size. */
-function fit(ctx: CanvasRenderingContext2D, value: string, max: number, size: number, weight: number): string {
+export function fit(ctx: CanvasRenderingContext2D, value: string, max: number, size: number, weight: number): string {
   ctx.font = `${weight} ${size}px ${FONT}`;
   if (ctx.measureText(value).width <= max) return value;
   let cut = value;

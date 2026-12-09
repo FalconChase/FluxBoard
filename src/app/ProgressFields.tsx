@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { GraphModel } from '../core/GraphModel';
 import { MARKET_UNITS } from '../core/market';
 import { MAX_DAYS, MAX_TRACKED } from '../core/nodes/progress';
-import { MAX_PORTS, PORT_METRICS, graphPortsOf, migrateToPorts, portLabel, portsModeOf, portsOpenOf, withNewPort, withoutPort, type GraphPort, type PortMetric } from '../core/nodes/progressSections';
+import { COLUMN_WIDTH, cardThemeOf, MAX_MARKERS, MAX_PORTS, MAX_SECTIONS, PORT_METRICS, SECTION_HEIGHT, columnWidthOf, graphMarkersOf, graphPortsOf, graphSectionsOf, migrateToPorts, portLabel, portsModeOf, portsOpenOf, sectionsModeOf, windowPeriodsOf, withNewPort, withNewSection, withoutPort, wouldCreateCycle, type GraphMarker, type GraphPort, type GraphSection, type PortMetric } from '../core/nodes/progressSections';
 import type { RuntimeState } from '../core/NodeRuntimeState';
 import type { NodeDef, NodeId } from '../core/types';
 import { CARD_LIMITS, cardSideOf } from '../skin/marketSkin';
@@ -58,6 +58,12 @@ export function ProgressFields({
   const bindPort = (id: string, edgeId: string): void =>
     setPorts(ports.map((p) => (p.id === id ? { ...p, ...(edgeId ? { edgeId } : { edgeId: undefined }) } : p.edgeId === edgeId ? { ...p, edgeId: undefined } : p)));
   const portsOpen = portsOpenOf(config);
+  const sectionsMode = sectionsModeOf(config);
+  const sections = graphSectionsOf(config, ports);
+  const markers = graphMarkersOf(config);
+  const setSections = (next: GraphSection[]): void => onChange({ sections: next });
+  const setSection = (id: string, patch: Partial<GraphSection>): void => setSections(sections.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+  const setMarkers = (next: GraphMarker[]): void => onChange({ markers: next });
   const unit = MARKET_UNITS.find((u) => u.value === config.currencyLabel)?.value ?? 'auto';
   const styles = (config.seriesStyles ?? {}) as Record<string, SeriesStyle>;
   const setSeries = (id: NodeId, patch: SeriesStyle): void => onChange({ seriesStyles: { ...styles, [id]: { ...styles[id], ...patch } } });
@@ -70,6 +76,7 @@ export function ProgressFields({
       <Row label="Chart title">
         <input aria-label="Chart title" value={typeof config.title === 'string' ? config.title : ''} maxLength={48} placeholder="Progress" style={inputStyle} onChange={(e) => onChange({ title: e.target.value })} />
       </Row>
+      {!sectionsMode && (<>
       <Row label="Chart style">
         <select aria-label="Chart style" value={style} style={inputStyle} onChange={(e) => onChange({ chartStyle: e.target.value })}>
           {PROGRESS_STYLES.map((o) => (
@@ -114,6 +121,7 @@ export function ProgressFields({
         </Row>
       )}
       <p style={hintStyle}>A balance only rises while money comes in and nothing leaves: give the account payouts to see it spent.</p>
+      </>)}
       <Row label="Currency / unit symbol">
         <select aria-label="Currency / unit symbol" value={unit} style={inputStyle} onChange={(e) => onChange({ currencyLabel: e.target.value })}>
           <option value="auto">Match the tracked nodes</option>
@@ -130,6 +138,7 @@ export function ProgressFields({
         </Row>
       )}
 
+      {!sectionsMode && (<>
       <div style={headingStyle}>Goal line</div>
       <Check label="Add up the tracked figures in the title" checked={config.showTotal === true} onChange={(on) => onChange({ showTotal: on })} />
       <Check label="Show a goal / target line" checked={goalEnabled} onChange={(on) => onChange({ goalEnabled: on })} />
@@ -139,6 +148,7 @@ export function ProgressFields({
           <p style={hintStyle}>For a debt payoff, set 0. The header's % follows the first tracked series.</p>
         </>
       )}
+      </>)}
 
       {portsMode && (
         <>
@@ -224,6 +234,144 @@ export function ProgressFields({
             })}
           {ports.length === 0 && <p style={hintStyle}>No ports yet: press Add Port, or draw a link from a node into this graph and it plugs into a port.</p>}
           <p style={hintStyle}>A port only reads: nothing is taken from the node. Draw a link from a node into this graph and it plugs into the first free port; the same node can fill several ports with different readings.</p>
+          <div style={{ ...headingStyle, display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span style={{ flex: 1 }}>
+              Sections ({sections.length}/{MAX_SECTIONS})
+            </span>
+            <button
+              type="button"
+              style={{ ...buttonStyle, flex: 'none', padding: '3px 8px' }}
+              disabled={sections.length >= MAX_SECTIONS}
+              onClick={() => {
+                const next = withNewSection(sections);
+                if (next) setSections(next);
+              }}
+            >
+              Add section
+            </button>
+          </div>
+          {sections.length === 0 && <p style={hintStyle}>Add a section to draw this graph as bands on one shared time grid, each listening to the ports you choose, like CASH, SALES and OPEX.</p>}
+          {sections.map((section) => (
+            <div key={section.id} style={{ border: `1px solid ${theme.borderStrong}`, borderRadius: 6, padding: 8, marginBottom: 10 }}>
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <input aria-label="Section name" value={section.label} maxLength={24} style={inputStyle} onChange={(e) => setSection(section.id, { label: e.target.value })} />
+                <button type="button" aria-label={`Remove ${section.label}`} title="Remove this section" style={{ ...buttonStyle, flex: 'none', padding: '4px 9px' }} onClick={() => setSections(sections.filter((s) => s.id !== section.id))}>
+                  ×
+                </button>
+              </div>
+              <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                <select aria-label={`Shape of ${section.label}`} value={section.mode} style={inputStyle} onChange={(e) => setSection(section.id, { mode: e.target.value === 'stacked' ? 'stacked' : 'line' })}>
+                  <option value="line">Line</option>
+                  <option value="stacked">Color-stacked bands</option>
+                </select>
+                {section.mode === 'line' && (
+                  <select aria-label={`Curve of ${section.label}`} value={section.curve} style={inputStyle} onChange={(e) => setSection(section.id, { curve: e.target.value === 'step' ? 'step' : 'smooth' })}>
+                    <option value="smooth">Smooth</option>
+                    <option value="step">Stepped</option>
+                  </select>
+                )}
+              </div>
+              <div style={{ ...pairStyle, marginTop: 6 }}>
+                <Num label="Height" value={section.height} min={SECTION_HEIGHT.min} max={SECTION_HEIGHT.max} onCommit={(v) => setSection(section.id, { height: Math.round(v) })} />
+                <div style={{ flex: 1, minWidth: 0, marginBottom: 10 }}>
+                  <label style={{ fontSize: 11, color: theme.text3, display: 'block', marginBottom: 3 }}>Ratio (money per unit of height)</label>
+                  <select aria-label={`Ratio of ${section.label}`} value={section.ratio === undefined ? 'auto' : 'set'} style={inputStyle} onChange={(e) => setSection(section.id, { ratio: e.target.value === 'auto' ? undefined : 50 })}>
+                    <option value="auto">Auto (fits the figures)</option>
+                    <option value="set">Set</option>
+                  </select>
+                </div>
+              </div>
+              {section.ratio !== undefined && <Num label="1 : N, N money units per unit of height" value={section.ratio} min={0.01} onCommit={(v) => setSection(section.id, { ratio: v })} />}
+              <Check label="Running total (a balance built up from each period)" checked={section.accumulate} onChange={(on) => setSection(section.id, { accumulate: on, warnBelowZero: on })} />
+              <Check label="Shade below zero and flag when it first happens" checked={section.warnBelowZero} onChange={(on) => setSection(section.id, { warnBelowZero: on })} />
+              <div style={{ fontSize: 11, color: theme.text3, margin: '4px 0 2px' }}>Listens to</div>
+              {ports.length === 0 && <div style={{ fontSize: 11, color: theme.text3 }}>No ports yet.</div>}
+              {ports.map((port, i) => (
+                <label key={port.id} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: theme.text1, cursor: 'pointer', marginBottom: 2 }}>
+                  <input type="checkbox" checked={section.ports.includes(port.id)} onChange={(e) => setSection(section.id, { ports: e.target.checked ? [...section.ports, port.id] : section.ports.filter((p) => p !== port.id) })} />
+                  <span style={{ width: 10, height: 10, borderRadius: 5, background: port.color, flexShrink: 0 }} />
+                  {portLabel(port, i)}
+                </label>
+              ))}
+              <div style={{ fontSize: 11, color: theme.text3, margin: '6px 0 2px' }}>Formula over other sections</div>
+              {section.ops.map((op, k) => (
+                <div key={k} style={{ display: 'flex', gap: 6, marginBottom: 4 }}>
+                  <select aria-label="Add or subtract" value={op.op} style={{ ...inputStyle, width: 70, flex: 'none' }} onChange={(e) => setSection(section.id, { ops: section.ops.map((o, j) => (j === k ? { ...o, op: e.target.value === 'subtract' ? 'subtract' : 'add' } : o)) })}>
+                    <option value="add">+</option>
+                    <option value="subtract">{'\u2212'}</option>
+                  </select>
+                  <select aria-label="Section used" value={op.section} style={inputStyle} onChange={(e) => setSection(section.id, { ops: section.ops.map((o, j) => (j === k ? { ...o, section: e.target.value } : o)) })}>
+                    {sections
+                      .filter((o) => o.id === op.section || (o.id !== section.id && !section.ops.some((x) => x.section === o.id) && !wouldCreateCycle(sections, section.id, o.id)))
+                      .map((o) => (
+                        <option key={o.id} value={o.id}>
+                          {o.label}
+                        </option>
+                      ))}
+                  </select>
+                  <button type="button" aria-label="Remove formula" style={{ ...buttonStyle, flex: 'none', padding: '4px 9px' }} onClick={() => setSection(section.id, { ops: section.ops.filter((_, j) => j !== k) })}>
+                    ×
+                  </button>
+                </div>
+              ))}
+              {(() => {
+                const usable = sections.find((o) => o.id !== section.id && !section.ops.some((x) => x.section === o.id) && !wouldCreateCycle(sections, section.id, o.id));
+                return usable ? (
+                  <button type="button" style={{ ...buttonStyle, flex: 'none', padding: '3px 8px' }} onClick={() => setSection(section.id, { ops: [...section.ops, { op: 'add', section: usable.id }] })}>
+                    Add formula
+                  </button>
+                ) : null;
+              })()}
+            </div>
+          ))}
+          {sections.length > 0 && (
+            <>
+              <div style={headingStyle}>Grid</div>
+              <div style={pairStyle}>
+                <Num label="Column width" value={columnWidthOf(config)} min={COLUMN_WIDTH.min} max={COLUMN_WIDTH.max} onCommit={(v) => onChange({ columnWidth: Math.round(v) })} />
+                <Num label="Latest periods shown (0 = all)" value={windowPeriodsOf(config)} min={0} onCommit={(v) => onChange({ windowPeriods: Math.round(v) })} />
+              </div>
+              <Row label="Card look">
+                <select aria-label="Card look" value={cardThemeOf(config)} style={inputStyle} onChange={(e) => onChange({ cardTheme: e.target.value === 'light' ? 'light' : 'dark' })}>
+                  <option value="dark">Dark (glow)</option>
+                  <option value="light">Light (minimal, white)</option>
+                </select>
+              </Row>
+              <Row label="Period (days per column)">
+                <select
+                  aria-label="Period"
+                  value={config.followProjectPeriod === false ? String(typeof config.period === 'number' ? config.period : 1) : 'project'}
+                  style={inputStyle}
+                  onChange={(e) => (e.target.value === 'project' ? onChange({ followProjectPeriod: true }) : onChange({ followProjectPeriod: false, period: Number(e.target.value) }))}
+                >
+                  <option value="project">Follow the project (1 day)</option>
+                  <option value="1">1 day</option>
+                  <option value="7">7 days</option>
+                  <option value="30">Month (30 days)</option>
+                </select>
+              </Row>
+              <p style={hintStyle}>Every section shares this period and column width, so the grid lines up. A period still filling up shows its latest figure.</p>
+              <div style={{ ...headingStyle, display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ flex: 1 }}>
+                  Event flags ({markers.length}/{MAX_MARKERS})
+                </span>
+                <button type="button" style={{ ...buttonStyle, flex: 'none', padding: '3px 8px' }} disabled={markers.length >= MAX_MARKERS} onClick={() => setMarkers([...markers, { day: Math.max(1, ...markers.map((m) => m.day)) + 1, label: 'Event', color: '#fbbf24' }])}>
+                  Add flag
+                </button>
+              </div>
+              {markers.map((m, k) => (
+                <div key={k} style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 6 }}>
+                  <input type="color" aria-label="Flag color" value={m.color} style={{ width: 30, height: 28, padding: 0, border: 'none', background: 'transparent', cursor: 'pointer', flexShrink: 0 }} onChange={(e) => setMarkers(markers.map((x, j) => (j === k ? { ...x, color: e.target.value } : x)))} />
+                  <input aria-label="Flag text" value={m.label} maxLength={32} style={inputStyle} onChange={(e) => setMarkers(markers.map((x, j) => (j === k ? { ...x, label: e.target.value } : x)))} />
+                  <input aria-label="Flag day" type="number" min={1} value={m.day} style={{ ...inputStyle, width: 70, flex: 'none' }} onChange={(e) => setMarkers(markers.map((x, j) => (j === k ? { ...x, day: Math.max(1, Math.round(Number(e.target.value) || 1)) } : x)))} />
+                  <button type="button" aria-label="Remove flag" style={{ ...buttonStyle, flex: 'none', padding: '4px 9px' }} onClick={() => setMarkers(markers.filter((_, j) => j !== k))}>
+                    ×
+                  </button>
+                </div>
+              ))}
+              {markers.length > 0 && <p style={hintStyle}>A flag marks the period containing that calendar day, across every section.</p>}
+            </>
+          )}
         </>
       )}
       {!portsMode && (
@@ -279,11 +427,15 @@ export function ProgressFields({
           <option value="right">Right of the node</option>
         </select>
       </Row>
+      {sectionsMode ? (
+        <p style={hintStyle}>The card is as wide as its periods and as tall as its sections: set their heights and the column width above.</p>
+      ) : (<>
       <div style={pairStyle}>
         <Num label="Width" value={width} min={CARD_LIMITS.minW} max={CARD_LIMITS.maxW} onCommit={(v) => onChange({ cardWidth: Math.round(v) })} />
         <Num label="Height" value={height} min={CARD_LIMITS.minH} max={CARD_LIMITS.maxH} onCommit={(v) => onChange({ cardHeight: Math.round(v) })} />
       </div>
       <p style={hintStyle}>Or drag the square at the card's outer corner while the node is selected.</p>
+      </>)}
       <NumberStyleFields value={numberStyleOf(node.config.numberStyle)} onChange={(numberStyle) => onChange({ numberStyle })} />
     </div>
   );

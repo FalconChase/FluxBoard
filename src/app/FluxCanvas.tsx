@@ -45,6 +45,9 @@ import {
 import { CORNERS, backdropBox, backdropPicture, cornerAt, cornerPoint, inBox, pictureAspect, resizeFromCorner, type Box, type Corner } from '../skin/backdrop';
 import { LadderAnimator } from '../skin/orderBlocks';
 import { drawProgressCard, progressSeries, progressSymbol } from '../skin/progressSkin';
+import { sectionsModeOf } from '../core/nodes/progressSections';
+import { sectionsCardConfig, sectionsCardData } from '../skin/sectionsCard';
+import { drawSectionsCard } from '../skin/sectionsSkin';
 import { drawFxCard } from '../skin/fxSkin';
 import { progressHistory } from '../core/nodes/progress';
 import { marginView, type Liquidation } from '../core/nodes/margin';
@@ -1265,7 +1268,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // A chart card is part of its node.
       for (const { n, pos } of candidates) {
         if (!hasChartCard(n.kind)) continue;
-        const card = marketCardRect(pos, n.config);
+        const card = marketCardRect(pos, sectionsCardConfig(n, engine.getNodeState(n.id) ?? {}));
         if (worldPoint.x >= card.x && worldPoint.x <= card.x + card.w && worldPoint.y >= card.y && worldPoint.y <= card.y + card.h) return n.id;
       }
       return undefined;
@@ -1278,6 +1281,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       const node = graph.getNode(sel.id);
       const pos = floorLayout.getNodePosition(sel.id);
       if (!node || !hasChartCard(node.kind) || !pos) return undefined;
+      // A graph of sections sizes its own card; its drag handles come later.
+      if (sectionsModeOf(node.config)) return undefined;
       const handle = cardHandlePoint(pos, node.config);
       return Math.hypot(worldPoint.x - handle.x, worldPoint.y - handle.y) <= 11 / camera.zoom ? node.id : undefined;
     }
@@ -1780,7 +1785,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         if (!node || !pos) return undefined;
         const reach = NODE_RADIUS * 1.8;
         const body = { x: pos.x - reach, y: pos.y - reach, w: reach * 2, h: reach * 2 };
-        return unionBox(hasChartCard(node.kind) ? [body, marketCardRect(pos, node.config)] : [body]);
+        return unionBox(hasChartCard(node.kind) ? [body, marketCardRect(pos, sectionsCardConfig(node, engine.getNodeState(node.id) ?? {}))] : [body]);
       },
       outEdges: (id) => graph.outputEdges(id).filter((e) => e.edgeKind !== 'dock' && e.edgeKind !== 'signal').map((e) => e.id),
       edgeEnds: (id) => graph.getEdge(id),
@@ -2154,20 +2159,25 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       for (const node of chartNodes) {
         const pos = floorLayout.getNodePosition(node.id);
         if (!pos) continue;
-        const card = marketCardRect(pos, node.config);
+        const state = engine.getNodeState(node.id) ?? {};
+        const card = marketCardRect(pos, sectionsCardConfig(node, state));
         if (card.x > bounds.maxX || card.x + card.w < bounds.minX || card.y > bounds.maxY || card.y + card.h < bounds.minY) continue;
         const topLeft = camera.worldToScreen({ x: card.x, y: card.y }, viewport);
-        const state = engine.getNodeState(node.id) ?? {};
         if (node.kind === 'orderbook') {
           drawMarketCard(ctx!, node, state, topLeft, camera.zoom, card.w, card.h, { animator: ladders, nowMs: elapsedMs, running: driver.isRunning(), numbers: numberAnimator });
         } else if (node.kind === 'fx') {
           drawFxCard(ctx!, node, state, topLeft, camera.zoom, card.w, card.h, { animator: numberAnimator, elapsedMs });
+        } else if (sectionsModeOf(node.config)) {
+          const series = progressSeries(node, graph, skinConfig, (id) => engine.getNodeState(id));
+          const tracked = series.map((s) => graph.getNode(s.nodeId ?? s.id)!);
+          const symbol = series.some((s) => s.money) ? progressSymbol(node.config, tracked) : '';
+          drawSectionsCard(ctx!, sectionsCardData(node, state, symbol, elapsedMs), topLeft, camera.zoom, card.w, card.h, { minX: bounds.minX - card.x, maxX: bounds.maxX - card.x });
         } else {
           const series = progressSeries(node, graph, skinConfig, (id) => engine.getNodeState(id));
           const tracked = series.map((s) => graph.getNode(s.nodeId ?? s.id)!);
           drawProgressCard(ctx!, node.config, series, progressSymbol(node.config, tracked), progressHistory(state), topLeft, camera.zoom, card.w, card.h, { draw: { animator: numberAnimator, elapsedMs }, nodeId: node.id, state });
         }
-        if (sel?.type === 'node' && sel.id === node.id) {
+        if (sel?.type === 'node' && sel.id === node.id && !sectionsModeOf(node.config)) {
           drawCardHandle(ctx!, camera.worldToScreen(cardHandlePoint(pos, node.config), viewport), camera.zoom);
         }
       }

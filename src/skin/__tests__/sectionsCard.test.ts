@@ -1,0 +1,194 @@
+import { describe, expect, it } from 'vitest';
+import { GraphModel } from '../../core/GraphModel';
+import { SimEngine } from '../../core/SimEngine';
+import type { NodeDef, NodeKind } from '../../core/types';
+import { marketCardRect } from '../marketSkin';
+import { sectionsCardConfig, sectionsCardData } from '../sectionsCard';
+import { SECTION_LAYOUT, formatRatio, sectionExtent, sectionRects, sectionScale, sectionsCardSize, visibleColumns } from '../sectionsLayout';
+import { cardThemeOf } from '../../core/nodes/progressSections';
+import { PALETTES, drawSectionsCard, sectionAccent } from '../sectionsSkin';
+
+const node = (id: string, kind: NodeKind, config: Record<string, unknown> = {}): NodeDef => ({ id, kind, config });
+
+describe('sections layout', () => {
+  const sections = [{ id: 'a', height: 100 }, { id: 'b', height: 60 }];
+
+  it('sizes the card from its sections and periods, never narrower than the minimum grid', () => {
+    const L = SECTION_LAYOUT;
+    expect(sectionsCardSize(sections, 28, 20)).toEqual({ w: L.gutter + 20 * 28 + L.pad, h: L.header + 160 + L.gap + L.axis + L.pad / 2 });
+    expect(sectionsCardSize(sections, 28, 2).w).toBe(L.gutter + L.minColumns * 28 + L.pad);
+    expect(sectionsCardSize([], 28, 0).h).toBe(L.header + L.axis + L.pad / 2);
+  });
+
+  it('stacks the sections under the header with a gap', () => {
+    const L = SECTION_LAYOUT;
+    expect(sectionRects(sections)).toEqual([{ id: 'a', y: L.header, h: 100 }, { id: 'b', y: L.header + 100 + L.gap, h: 60 }]);
+  });
+
+  it('finds the columns on screen, so a long graph draws only those', () => {
+    const g = SECTION_LAYOUT.gutter;
+    expect(visibleColumns(1000, 28, g + 28 * 10, g + 28 * 14)).toEqual([10, 14]);
+    expect(visibleColumns(1000, 28, -500, 5)).toEqual([0, -1]);
+    expect(visibleColumns(5, 28, 0, 99999)).toEqual([0, 4]);
+    expect(visibleColumns(0, 28, 0, 100)).toEqual([0, -1]);
+  });
+
+  it('fits the figures automatically, with round gridlines and zero on the scale', () => {
+    const scale = sectionScale(0, 10000, 10, 100);
+    expect(scale.lo).toBe(0);
+    expect(scale.hi).toBeGreaterThanOrEqual(10000);
+    expect(scale.yOf(scale.hi)).toBeCloseTo(10);
+    expect(scale.yOf(scale.lo)).toBeCloseTo(110);
+    expect(scale.zeroY).toBeCloseTo(110);
+    expect(scale.ratio).toBeCloseTo((scale.hi - scale.lo) / 100);
+    expect(scale.clips(1e9)).toBe(false);
+    const both = sectionScale(-300, 900, 0, 100);
+    expect(both.lo).toBeLessThanOrEqual(-300);
+    expect(both.yOf(0)).toBeGreaterThan(0);
+    expect(both.yOf(0)).toBeLessThan(100);
+    // All zero still gets a drawable range.
+    expect(sectionScale(0, 0, 0, 100).hi).toBeGreaterThan(0);
+  });
+
+  it('keeps a set ratio and clips what runs past the plot', () => {
+    const scale = sectionScale(0, 5000, 0, 80, 50);
+    expect(scale.ratio).toBe(50);
+    expect(scale.hi).toBe(4000);
+    expect(scale.yOf(2000)).toBeCloseTo(40);
+    expect(scale.yOf(5000)).toBe(0);
+    expect(scale.clips(5000)).toBe(true);
+    expect(scale.clips(3999)).toBe(false);
+    // Room is made below zero for a negative figure.
+    const negative = sectionScale(-1000, 1000, 0, 80, 50);
+    expect(negative.zeroY).toBeCloseTo(80 - 20);
+    expect(negative.lo).toBe(-1000);
+  });
+
+  it('writes a ratio the way the card labels it', () => {
+    expect([formatRatio(50), formatRatio(47.3), formatRatio(1234), formatRatio(1), formatRatio(0.5), formatRatio(0), formatRatio(NaN)]).toEqual(['1:50', '1:47', '1:1230', '1:1', '2:1', '1:1', '1:1']);
+  });
+
+  it('reads the height a section needs: the total, or the stacks of its bands', () => {
+    expect(sectionExtent([5, -3, null, 9], [], false)).toEqual({ min: -3, max: 9 });
+    const bands = [{ values: [4, -1] }, { values: [6, -2] }, { values: [-3, 5] }];
+    expect(sectionExtent([7, 2], bands, true)).toEqual({ min: -3, max: 10 });
+    expect(sectionExtent([], [], false)).toEqual({ min: 0, max: 0 });
+  });
+});
+
+describe('the sections card', () => {
+  function board(sectionsConfig: Record<string, unknown>[] | undefined): { engine: SimEngine; chart: NodeDef } {
+    const graph = new GraphModel();
+    graph.addNode(node('pay', 'salary', { amount: 100, periodPreset: 'custom', customDays: 1 }));
+    graph.addNode(node('save', 'account', { currencyLabel: 'peso' }));
+    graph.addNode(node('rent', 'sink'));
+    graph.addNode(node('chart', 'progress'));
+    graph.addEdge({ id: 'pay-save', source: 'pay', target: 'save', sourcePort: 0, targetPort: 0, flowRate: 1, active: true });
+    graph.addEdge({ id: 'save-rent', source: 'save', target: 'rent', sourcePort: 1, targetPort: 0, flowRate: 1, active: true });
+    for (const id of ['a', 'b']) {
+      graph.addEdge({ id, source: 'save', target: 'chart', sourcePort: 0, targetPort: 0, flowRate: 1, active: true });
+      graph.setEdgeKind(id, 'signal');
+    }
+    graph.updateNodeConfig('save', { schedules: { '1': { kind: 'every', days: 3, amount: 150 } } });
+    graph.updateNodeConfig('chart', {
+      title: 'Business',
+      markers: [{ day: 5, label: 'Capital injected' }],
+      ports: [{ id: 'p1', metric: 'value', edgeId: 'a' }, { id: 'p2', metric: 'inflow', edgeId: 'b' }, { id: 'p3', metric: 'outflow', edgeId: 'b' }],
+      ...(sectionsConfig ? { sections: sectionsConfig } : {}),
+    });
+    const engine = new SimEngine(graph);
+    for (let i = 0; i < 20; i++) engine.tick(1);
+    return { engine, chart: graph.getNode('chart')! };
+  }
+
+  const full = [
+    { id: 's1', label: 'CASH', ports: ['p1'], accumulate: true, warnBelowZero: true, curve: 'step' },
+    { id: 's2', label: 'SALES', ports: ['p2'] },
+    { id: 's3', label: 'OPEX', ports: ['p3'], mode: 'stacked', ratio: 10 },
+    { id: 's4', label: 'NET', ops: [{ op: 'add', section: 's2' }, { op: 'subtract', section: 's3' }] },
+  ];
+
+  it('leaves a graph without sections exactly as it is', () => {
+    const { engine, chart } = board(undefined);
+    const state = engine.getNodeState('chart') ?? {};
+    expect(sectionsCardConfig(chart, state)).toBe(chart.config);
+    expect(marketCardRect({ x: 0, y: 0 }, chart.config).w).toBe(380);
+  });
+
+  it('grows the card a column for each period, past the usual card limits', () => {
+    const { engine, chart } = board(full);
+    const state = engine.getNodeState('chart') ?? {};
+    const config = sectionsCardConfig(chart, state);
+    const columns = Math.max(SECTION_LAYOUT.minColumns, sectionsCardData(chart, state, '', 0).axis.periods.length);
+    expect(config.cardWidth).toBe(SECTION_LAYOUT.gutter + columns * 28 + SECTION_LAYOUT.pad);
+    expect(config.cardUnbounded).toBe(true);
+    const wide = marketCardRect({ x: 0, y: 0 }, { ...config, cardWidth: 5000 });
+    expect(wide.w).toBe(5000);
+    const day = sectionsCardConfig(chart, state, 7);
+    expect(day.cardWidth).toBeLessThan(config.cardWidth as number);
+  });
+
+  it('computes every section over the shared grid, and a formula from the others', () => {
+    const { engine, chart } = board(full);
+    const data = sectionsCardData(chart, engine.getNodeState('chart') ?? {}, '₱', 0);
+    expect(data.sections.map((s) => s.label)).toEqual(['CASH', 'SALES', 'OPEX', 'NET']);
+    const n = data.axis.periods.length;
+    expect(n).toBeGreaterThan(5);
+    for (const section of data.sections) expect(data.results[section.id]!.total).toHaveLength(n);
+    const sales = data.results.s2!.total;
+    const opex = data.results.s3!.total;
+    expect(data.results.s4!.total).toEqual(sales.map((v, i) => Math.round(((v ?? 0) - (opex[i] ?? 0)) * 100) / 100));
+    expect(data.markers[0]).toMatchObject({ day: 5, label: 'Capital injected' });
+  });
+
+  it('draws without throwing, for sections, a half-empty graph and no figures at all', () => {
+    const calls: string[] = [];
+    const ctx = new Proxy({} as Record<string, unknown>, {
+      get: (target, prop: string) => (prop === 'measureText' ? (t: string) => ({ width: t.length * 5 }) : prop in target ? target[prop] : (...args: unknown[]) => void calls.push(`${prop}:${args.length}`)),
+      set: (target, prop: string, value) => ((target[prop] = value), true),
+    }) as unknown as CanvasRenderingContext2D;
+    const { engine, chart } = board(full);
+    const state = engine.getNodeState('chart') ?? {};
+    const data = sectionsCardData(chart, state, '₱', 0);
+    const size = sectionsCardConfig(chart, state);
+    expect(() => drawSectionsCard(ctx, data, { x: 0, y: 0 }, 1, size.cardWidth as number, size.cardHeight as number)).not.toThrow();
+    expect(calls.length).toBeGreaterThan(100);
+    // Only part of the card on screen: far fewer strokes.
+    const before = calls.length;
+    drawSectionsCard(ctx, data, { x: 0, y: 0 }, 1, size.cardWidth as number, size.cardHeight as number, { minX: 0, maxX: 120 });
+    expect(calls.length - before).toBeLessThan(before);
+    // Later frames ease the open period; an earlier clock snaps back.
+    expect(() => drawSectionsCard(ctx, { ...data, elapsedMs: 100 }, { x: 0, y: 0 }, 1, 500, 400)).not.toThrow();
+    expect(() => drawSectionsCard(ctx, { ...data, elapsedMs: 0 }, { x: 0, y: 0 }, 1, 500, 400)).not.toThrow();
+    const empty = board([{ id: 's1', label: 'EMPTY' }]);
+    const blank = sectionsCardData(empty.chart, {}, '', 0);
+    expect(() => drawSectionsCard(ctx, blank, { x: 0, y: 0 }, 1, 300, 200)).not.toThrow();
+  });
+
+  it('has a dark glow look by default and a plain white one on request', () => {
+    expect([cardThemeOf({}), cardThemeOf({ cardTheme: 'light' }), cardThemeOf({ cardTheme: 'neon' })]).toEqual(['dark', 'light', 'dark']);
+    const { engine, chart } = board(full);
+    const state = engine.getNodeState('chart') ?? {};
+    expect(sectionsCardData(chart, state, '', 0).theme).toBe('dark');
+    const light = sectionsCardData({ ...chart, config: { ...chart.config, cardTheme: 'light' } }, state, '', 0);
+    expect(light.theme).toBe('light');
+    const fills: unknown[] = [];
+    const ctx = new Proxy({} as Record<string, unknown>, {
+      get: (target, prop: string) => (prop === 'measureText' ? (t: string) => ({ width: t.length * 5 }) : prop in target ? target[prop] : () => undefined),
+      set: (target, prop: string, value) => {
+        if (prop === 'fillStyle') fills.push(value);
+        target[prop] = value;
+        return true;
+      },
+    }) as unknown as CanvasRenderingContext2D;
+    drawSectionsCard(ctx, light, { x: 0, y: 0 }, 1, 600, 400);
+    expect(fills[0]).toBe('#ffffff');
+    expect(fills).not.toContain(PALETTES.dark.bg);
+    fills.length = 0;
+    drawSectionsCard(ctx, { ...light, theme: 'dark' }, { x: 0, y: 0 }, 1, 600, 400);
+    expect(fills[0]).toBe(PALETTES.dark.bg);
+    // Accents are darker on white so names and lines still read.
+    expect(sectionAccent(0, 'light')).not.toBe(sectionAccent(0, 'dark'));
+    expect(sectionAccent(8, 'light')).toBe(sectionAccent(0, 'light'));
+  });
+});

@@ -38,8 +38,11 @@ export function cardSideOf(config: Record<string, unknown>): CardSide {
 
 /** The chart card's place in world units, beside its node. */
 export function marketCardRect(node: Point, config: Record<string, unknown>): CardRect {
-  const w = clamp(config.cardWidth, CARD_LIMITS.minW, CARD_LIMITS.maxW, CARD_LIMITS.defaultW);
-  const h = clamp(config.cardHeight, CARD_LIMITS.minH, CARD_LIMITS.maxH, CARD_LIMITS.defaultH);
+  // A Multi-Section Graph sizes its own card from its sections and periods
+  // (sectionsCard.ts), far past the usual limits.
+  const own = config.cardUnbounded === true;
+  const w = own ? clamp(config.cardWidth, 60, 40000, CARD_LIMITS.defaultW) : clamp(config.cardWidth, CARD_LIMITS.minW, CARD_LIMITS.maxW, CARD_LIMITS.defaultW);
+  const h = own ? clamp(config.cardHeight, 60, 6000, CARD_LIMITS.defaultH) : clamp(config.cardHeight, CARD_LIMITS.minH, CARD_LIMITS.maxH, CARD_LIMITS.defaultH);
   switch (cardSideOf(config)) {
     case 'above':
       return { x: node.x - w / 2, y: node.y - CARD_GAP - h, w, h };
