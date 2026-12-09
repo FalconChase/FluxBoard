@@ -3,7 +3,7 @@ import type { GraphModel } from '../core/GraphModel';
 import { MARKET_UNITS } from '../core/market';
 import { collectorStrands } from '../core/nodes/collector';
 import { MAX_DAYS, MAX_TRACKED, progressHistory } from '../core/nodes/progress';
-import { AXIS_UNITS, COLUMN_WIDTH, MAX_COLUMNS, axisUnitOf, periodOf, startDateOf, viewUntilOf, autoPeriodOf, cardThemeOf, freezeColumnOf, MAX_MARKERS, MAX_PORTS, MAX_SECTIONS, PORT_METRICS, SECTION_HEIGHT, SECTION_LOOKS, columnWidthOf, graphMarkersOf, graphPortsOf, graphSectionsOf, migrateToPorts, portLabel, portsModeOf, portsOpenOf, sectionsModeOf, showPlayheadOf, windowPeriodsOf, withNewPort, withNewSection, withoutPort, wouldCreateCycle, type GraphMarker, type GraphPort, type ProjectAxis, type GraphSection, type PortMetric } from '../core/nodes/progressSections';
+import { AXIS_UNITS, scaleModeOf, scaleRatioOf, COLUMN_WIDTH, MAX_COLUMNS, axisUnitOf, periodOf, startDateOf, viewUntilOf, autoPeriodOf, cardThemeOf, freezeColumnOf, MAX_MARKERS, MAX_PORTS, MAX_SECTIONS, PORT_METRICS, SECTION_HEIGHT, SECTION_LOOKS, columnWidthOf, graphMarkersOf, graphPortsOf, graphSectionsOf, migrateToPorts, portLabel, portsModeOf, portsOpenOf, sectionsModeOf, showPlayheadOf, windowPeriodsOf, withNewPort, withNewSection, withoutPort, wouldCreateCycle, type GraphMarker, type GraphPort, type ProjectAxis, type GraphSection, type PortMetric } from '../core/nodes/progressSections';
 import type { RuntimeState } from '../core/NodeRuntimeState';
 import type { NodeDef, NodeId } from '../core/types';
 import { CARD_LIMITS, cardSideOf } from '../skin/marketSkin';
@@ -21,6 +21,9 @@ const METRIC_LABELS: Record<PortMetric, string> = {
   outflow: 'Money out',
   net: 'Net (in − out)',
 };
+
+/** Ready-made fixed ratios for the whole graph (money units per unit of height). */
+const SCALE_PRESETS: readonly number[] = [1, 10, 100, 1000, 10000, 100000];
 
 /** Properties for the Progress / Balance Graph node. */
 export function ProgressFields({
@@ -318,7 +321,7 @@ export function ProgressFields({
                 <div style={{ flex: 1, minWidth: 0, marginBottom: 10 }}>
                   <label style={{ fontSize: 11, color: theme.text3, display: 'block', marginBottom: 3 }}>Ratio (money per unit of height)</label>
                   <select aria-label={`Ratio of ${section.label}`} value={section.ratio === undefined ? 'auto' : 'set'} style={inputStyle} onChange={(e) => setSection(section.id, { ratio: e.target.value === 'auto' ? undefined : 50 })}>
-                    <option value="auto">Auto (fits the figures)</option>
+                    <option value="auto">{scaleModeOf(config) === 'own' ? 'Auto (fits the figures)' : 'Follow the graph scale'}</option>
                     <option value="set">Set</option>
                   </select>
                 </div>
@@ -401,6 +404,30 @@ export function ProgressFields({
                   <option value="365">Year (365 days)</option>
                 </select>
               </Row>
+              <Row label="Scale of all sections">
+                <select
+                  aria-label="Scale of all sections"
+                  value={scaleModeOf(config) === 'fixed' ? (SCALE_PRESETS.includes(scaleRatioOf(config)) ? String(scaleRatioOf(config)) : 'custom') : scaleModeOf(config)}
+                  style={inputStyle}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v === 'own' || v === 'shared') onChange({ scaleMode: v });
+                    else if (v === 'custom') onChange({ scaleMode: 'fixed', scaleRatio: SCALE_PRESETS.includes(scaleRatioOf(config)) ? 5 : scaleRatioOf(config) });
+                    else onChange({ scaleMode: 'fixed', scaleRatio: Number(v) });
+                  }}
+                >
+                  <option value="own">Each section on its own (auto)</option>
+                  <option value="shared">Shared, auto-fitted</option>
+                  {SCALE_PRESETS.map((n) => (
+                    <option key={n} value={String(n)}>
+                      {`1 : ${n.toLocaleString('en-US')}`}
+                    </option>
+                  ))}
+                  <option value="custom">Custom 1 : N …</option>
+                </select>
+              </Row>
+              {scaleModeOf(config) === 'fixed' && !SCALE_PRESETS.includes(scaleRatioOf(config)) && <Num label="1 : N, N money units per unit of height (all sections)" value={scaleRatioOf(config)} min={0.01} onCommit={(v) => onChange({ scaleMode: 'fixed', scaleRatio: v })} />}
+              <InfoTip>Each section on its own fits its own figures, so a small section can look as big as a large one. Shared draws every section at the same ratio, picked so the biggest just fits: sections then compare honestly. 1 : 1 and Custom fix the ratio for all of them; a figure past the top is cut off and marked. A section with its own ratio keeps it.</InfoTip>
               <Row label="Axis labels">
                 <select aria-label="Axis labels" value={AXIS_UNITS.some((u) => u === config.axisUnit) ? String(config.axisUnit) : 'project'} style={inputStyle} onChange={(e) => onChange({ axisUnit: e.target.value === 'project' ? undefined : e.target.value })}>
                   <option value="project">Follow the project ({{ day: 'Days', week: 'Weeks', month: 'Months', year: 'Years', date: 'Dates' }[axisUnitOf({}, projectAxis)]})</option>

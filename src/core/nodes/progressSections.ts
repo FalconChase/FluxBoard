@@ -289,6 +289,19 @@ export function withNewSection(sections: GraphSection[]): GraphSection[] | null 
 /** Sections mode: the graph draws its card as stacked sections on one grid. */
 export const sectionsModeOf = (config: Record<string, unknown>): boolean => portsModeOf(config) && graphSectionsOf(config).length > 0;
 
+// ---- Scale -------------------------------------------------------------------
+
+export const SCALE_MODES = ['own', 'shared', 'fixed'] as const;
+export type ScaleMode = (typeof SCALE_MODES)[number];
+
+/** How the sections are scaled: each fitted on its own (default), one shared
+ * ratio fitted to the biggest section, or one fixed ratio for all. */
+export const scaleModeOf = (config: Record<string, unknown>): ScaleMode => SCALE_MODES.find((m) => m === config.scaleMode) ?? 'own';
+
+/** The fixed ratio (money units per unit of height) when the scale is fixed; 1 = "1:1". */
+export const scaleRatioOf = (config: Record<string, unknown>): number =>
+  typeof config.scaleRatio === 'number' && Number.isFinite(config.scaleRatio) && config.scaleRatio > 0 ? config.scaleRatio : 1;
+
 /** Looking back: the card shows the record only up to this day (0 = up to now). */
 export const viewUntilOf = (config: Record<string, unknown>): number =>
   typeof config.viewUntil === 'number' && Number.isFinite(config.viewUntil) && config.viewUntil >= 1 ? Math.round(config.viewUntil) : 0;

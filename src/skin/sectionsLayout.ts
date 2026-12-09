@@ -75,6 +75,20 @@ export interface SectionScale {
  * `plotTop`. Automatic (no `ratio`): the range is fitted to the figures with
  * round gridlines. With a ratio: that many money units per drawn unit, with
  * room below zero for what is negative, and anything beyond the plot clipped. */
+/** The one ratio that lets the biggest of several sections just fit its plot
+ * (with the same headroom the automatic scale leaves), rounded up to a clean
+ * number. Sections with no figures are ignored; with none at all it is 1. */
+export function sharedRatio(sections: readonly { min: number; max: number; plotH: number }[]): number {
+  let need = 0;
+  for (const s of sections) {
+    if (s.plotH <= 0) continue;
+    need = Math.max(need, ((Math.max(0, s.max) - Math.min(0, s.min)) * 1.06) / s.plotH);
+  }
+  if (!(need > 0)) return 1;
+  const power = 10 ** Math.floor(Math.log10(need));
+  return Number((power * ([1, 2, 2.5, 5, 10].find((m) => m * power >= need - 1e-12) ?? 10)).toPrecision(12));
+}
+
 export function sectionScale(min: number, max: number, plotTop: number, plotH: number, ratio?: number): SectionScale {
   const count = plotH < 90 ? 2 : 4;
   if (ratio === undefined) {

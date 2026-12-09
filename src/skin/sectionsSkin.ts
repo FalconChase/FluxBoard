@@ -11,7 +11,7 @@ import { legendEntries, type GraphMarker, type GraphPort, type GraphSection, typ
 import type { Point } from '../floor/bezier';
 import { roundRectPath } from './canvasUtil';
 import { fit, formatAxis, text } from './progressSkin';
-import { SECTION_LAYOUT, columnX, formatRatio, sectionExtent, sectionRects, sectionScale, visibleColumns, type SectionScale } from './sectionsLayout';
+import { SECTION_LAYOUT, columnX, formatRatio, sectionExtent, sectionRects, sectionScale, sharedRatio, visibleColumns, type SectionScale } from './sectionsLayout';
 
 const DANGER = '#ef4444';
 
@@ -94,6 +94,8 @@ export interface SectionsCardData {
   /** The label under each period (days, weeks, months or dates), and the caption at the start of the axis. */
   labels?: string[];
   caption?: string;
+  /** How the sections are scaled: on their own, one shared fitted ratio, or one fixed ratio. */
+  scale?: { mode: 'own' | 'shared' | 'fixed'; ratio: number };
   /** The "now" playhead, when shown. */
   playhead?: { x: number; day: number };
 }
@@ -342,6 +344,22 @@ export function drawSectionsCard(
     ctx.fillRect(columnX(periods.length - 1, cw), L.header - 4, cw, bottom - L.header + 6);
   }
 
+  // One ratio for every section that has none of its own, when the graph is scaled together.
+  const together = data.scale?.mode ?? 'own';
+  const groupRatio =
+    together === 'fixed'
+      ? data.scale!.ratio
+      : together === 'shared'
+        ? sharedRatio(
+            sections.flatMap((section, index) => {
+              const result = results[section.id];
+              if (!result || section.ratio !== undefined) return [];
+              const extent = sectionExtent(result.total, result.segments, section.mode !== 'line');
+              return [{ ...extent, plotH: rects[index]!.h - 12 }];
+            }),
+          )
+        : undefined;
+
   sections.forEach((section, index) => {
     const rect = rects[index]!;
     const result = results[section.id];
@@ -351,7 +369,8 @@ export function drawSectionsCard(
     const plotTop = rect.y + 6;
     const plotH = rect.h - 12;
     const extent = sectionExtent(result.total, result.segments, stacked);
-    const scale = sectionScale(extent.min, extent.max, plotTop, plotH, section.ratio);
+    const ratio = section.ratio ?? groupRatio;
+    const scale = sectionScale(extent.min, extent.max, plotTop, plotH, ratio);
 
     // Panel, grid and zero line.
     ctx.fillStyle = P.panel;
@@ -464,7 +483,7 @@ export function drawSectionsCard(
       }
     }
     // A set ratio can leave a figure off the top: mark where it was cut.
-    if (section.ratio !== undefined) {
+    if (ratio !== undefined) {
       ctx.fillStyle = DANGER;
       for (let i = first; i <= last; i++) {
         const v = stacked ? sectionExtent(total.slice(i, i + 1), segments.map((s) => ({ values: s.values.slice(i, i + 1) })), true).max : total[i];

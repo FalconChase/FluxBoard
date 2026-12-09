@@ -5,7 +5,7 @@ import type { NodeDef, NodeKind } from '../../core/types';
 import { progressHistory, recordReading } from '../../core/nodes/progress';
 import { marketCardRect } from '../marketSkin';
 import { openPeriodOf, playheadOf, sectionsCardConfig, sectionsCardData } from '../sectionsCard';
-import { SECTION_LAYOUT, formatRatio, playheadX, sectionExtent, sectionGripAt, sectionRects, sectionScale, sectionsCardSize, visibleColumns } from '../sectionsLayout';
+import { SECTION_LAYOUT, sharedRatio, formatRatio, playheadX, sectionExtent, sectionGripAt, sectionRects, sectionScale, sectionsCardSize, visibleColumns } from '../sectionsLayout';
 import { COLUMN_WIDTH, SECTION_HEIGHT, withColumnWidth, withSectionHeight } from '../../core/nodes/progressSections';
 import { cardThemeOf } from '../../core/nodes/progressSections';
 import { PALETTES, drawSectionsCard, sectionAccent } from '../sectionsSkin';
@@ -500,5 +500,61 @@ describe('the project axis on the card', () => {
     expect(follows.caption).toBe('Week');
     const own = sectionsCardData({ id: 'c', kind: 'progress', config: { ...base, axisUnit: 'day' } }, { history }, '', 0, 1, project);
     expect(own.labels).toEqual(['1', '8']);
+  });
+});
+
+describe('one scale for every section', () => {
+  it('picks the ratio that lets the biggest section just fit, rounded up to a clean number', () => {
+    // 1000 over a 78-high plot with 6% headroom needs 13.6 per unit: next clean step is 20.
+    expect(sharedRatio([{ min: 0, max: 1000, plotH: 78 }, { min: 0, max: 100, plotH: 78 }])).toBe(20);
+    expect(sharedRatio([{ min: -500, max: 500, plotH: 100 }])).toBe(20);
+    expect(sharedRatio([{ min: 0, max: 0, plotH: 78 }])).toBe(1);
+    expect(sharedRatio([])).toBe(1);
+    expect(sharedRatio([{ min: 0, max: 5, plotH: 78 }])).toBe(0.1);
+  });
+
+  let history = progressHistory({});
+  for (let day = 1; day <= 6; day++) history = recordReading(history, day, new Map([['p1', { value: day * 200, money: true }], ['p2', { value: day * 20, money: true }]]));
+  const config = (extra: Record<string, unknown>) => ({
+    ports: [{ id: 'p1', metric: 'value' }, { id: 'p2', metric: 'value' }],
+    sections: [{ id: 'big', label: 'BIG', ports: ['p1'] }, { id: 'small', label: 'SMALL', ports: ['p2'] }],
+    ...extra,
+  });
+  const ratios = (extra: Record<string, unknown>): string[] => {
+    const texts: string[] = [];
+    const ctx = new Proxy({} as Record<string, unknown>, {
+      get: (t, prop: string) => (prop === 'measureText' ? (x: string) => ({ width: x.length * 5 }) : prop === 'fillText' ? (x: string) => texts.push(x) : prop in t ? t[prop] : () => undefined),
+      set: (t, prop: string, v) => ((t[prop] = v), true),
+    }) as unknown as CanvasRenderingContext2D;
+    const n: NodeDef = { id: 'c', kind: 'progress', config: config(extra) };
+    const size = sectionsCardConfig(n, { history });
+    drawSectionsCard(ctx, sectionsCardData(n, { history }, '', 0), { x: 0, y: 0 }, 1, size.cardWidth as number, size.cardHeight as number);
+    return texts.filter((t) => /^\(1:/.test(t));
+  };
+
+  it('keeps each section on its own scale by default', () => {
+    const own = ratios({});
+    expect(own).toHaveLength(2);
+    expect(own[0]).not.toBe(own[1]);
+  });
+
+  it('draws every section at the same ratio when shared, fixed or custom', () => {
+    const shared = ratios({ scaleMode: 'shared' });
+    expect(shared[0]).toBe(shared[1]);
+    expect(ratios({ scaleMode: 'fixed' })).toEqual(['(1:1)', '(1:1)']);
+    expect(ratios({ scaleMode: 'fixed', scaleRatio: 25 })).toEqual(['(1:25)', '(1:25)']);
+  });
+
+  it('lets a section with its own ratio keep it', () => {
+    const mixed = ratios({ scaleMode: 'fixed', scaleRatio: 25, sections: [{ id: 'big', label: 'BIG', ports: ['p1'], ratio: 5 }, { id: 'small', label: 'SMALL', ports: ['p2'] }] });
+    expect(mixed).toEqual(['(1:5)', '(1:25)']);
+  });
+
+  it('reads the setting back, falling to the default for nonsense', () => {
+    const data = (extra: Record<string, unknown>) => sectionsCardData({ id: 'c', kind: 'progress', config: config(extra) }, { history }, '', 0).scale;
+    expect(data({})).toEqual({ mode: 'own', ratio: 1 });
+    expect(data({ scaleMode: 'shared' })).toEqual({ mode: 'shared', ratio: 1 });
+    expect(data({ scaleMode: 'fixed', scaleRatio: 0 })).toEqual({ mode: 'fixed', ratio: 1 });
+    expect(data({ scaleMode: 'weird', scaleRatio: 'x' })).toEqual({ mode: 'own', ratio: 1 });
   });
 });
