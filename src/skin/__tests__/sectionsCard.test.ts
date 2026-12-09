@@ -3,8 +3,8 @@ import { GraphModel } from '../../core/GraphModel';
 import { SimEngine } from '../../core/SimEngine';
 import type { NodeDef, NodeKind } from '../../core/types';
 import { marketCardRect } from '../marketSkin';
-import { sectionsCardConfig, sectionsCardData } from '../sectionsCard';
-import { SECTION_LAYOUT, formatRatio, sectionExtent, sectionGripAt, sectionRects, sectionScale, sectionsCardSize, visibleColumns } from '../sectionsLayout';
+import { playheadOf, sectionsCardConfig, sectionsCardData } from '../sectionsCard';
+import { SECTION_LAYOUT, formatRatio, playheadX, sectionExtent, sectionGripAt, sectionRects, sectionScale, sectionsCardSize, visibleColumns } from '../sectionsLayout';
 import { COLUMN_WIDTH, SECTION_HEIGHT, withColumnWidth, withSectionHeight } from '../../core/nodes/progressSections';
 import { cardThemeOf } from '../../core/nodes/progressSections';
 import { PALETTES, drawSectionsCard, sectionAccent } from '../sectionsSkin';
@@ -299,5 +299,38 @@ describe('section looks', () => {
     expect(coins.calls.filter((c) => c === 'roundRect').length).toBeGreaterThan(5);
     expect(liquid.calls).toContain('ellipse');
     expect(liquid.calls).toContain('clip');
+  });
+});
+
+describe('the now playhead', () => {
+  it('sits inside the open period, as far along as the days recorded', () => {
+    const periods = [{ from: 1, to: 3 }, { from: 4, to: 6 }];
+    const cw = 24;
+    const start = playheadX(periods, 4, cw)!;
+    expect(playheadX(periods, 5, cw)! - start).toBeCloseTo(cw / 3);
+    expect(playheadX(periods, 6, cw)! - start).toBeCloseTo((cw * 2) / 3);
+    expect(playheadX([], 1, cw)).toBeUndefined();
+  });
+
+  it('is hidden until switched on, then drawn on a sections card, with the day in a flag', () => {
+    const graph = new GraphModel();
+    graph.addNode(node('pay', 'salary', { amount: 100, periodPreset: 'custom', customDays: 1 }));
+    graph.addNode(node('save', 'account', { currencyLabel: 'peso' }));
+    graph.addNode(node('chart', 'progress'));
+    graph.addEdge({ id: 'pay-save', source: 'pay', target: 'save', sourcePort: 0, targetPort: 0, flowRate: 1, active: true });
+    graph.addEdge({ id: 'a', source: 'save', target: 'chart', sourcePort: 0, targetPort: 0, flowRate: 1, active: true });
+    graph.setEdgeKind('a', 'signal');
+    graph.updateNodeConfig('chart', { ports: [{ id: 'p1', metric: 'value', edgeId: 'a' }], sections: [{ id: 's1', label: 'CASH', ports: ['p1'] }] });
+    const engine = new SimEngine(graph);
+    for (let i = 0; i < 10; i++) engine.tick(1);
+    const chart = graph.getNode('chart')!;
+    const state = engine.getNodeState('chart') ?? {};
+    const now = playheadOf(chart, state);
+    expect(now?.day).toBeGreaterThan(0);
+    expect(sectionsCardData(chart, state, '', 0).playhead).toBeUndefined();
+    graph.updateNodeConfig('chart', { showPlayhead: true });
+    expect(sectionsCardData(graph.getNode('chart')!, state, '', 0).playhead).toEqual(now);
+    graph.updateNodeConfig('chart', { showPlayhead: false });
+    expect(sectionsCardData(graph.getNode('chart')!, state, '', 0).playhead).toBeUndefined();
   });
 });

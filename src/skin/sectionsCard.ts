@@ -15,6 +15,7 @@ import {
   periodAxis,
   portsModeOf,
   portsOpenOf,
+  showPlayheadOf,
   periodOf,
   sectionsModeOf,
   windowPeriodsOf,
@@ -23,7 +24,7 @@ import type { RuntimeState } from '../core/NodeRuntimeState';
 import type { NodeDef } from '../core/types';
 import type { Point } from '../floor/bezier';
 import type { SectionsCardData } from './sectionsSkin';
-import { SECTION_LAYOUT, sectionsCardSize } from './sectionsLayout';
+import { SECTION_LAYOUT, playheadX, sectionsCardSize } from './sectionsLayout';
 
 /** The node's config with its card's size filled in, for a graph in sections
  * mode; any other config comes back as it is. */
@@ -32,6 +33,17 @@ export function sectionsCardConfig(node: NodeDef, state: RuntimeState, projectPe
   const axis = periodAxis(progressHistory(state), periodOf(node.config, projectPeriod), windowPeriodsOf(node.config));
   const size = sectionsCardSize(graphSectionsOf(node.config), columnWidthOf(node.config), axis.periods.length);
   return { ...node.config, cardWidth: size.w, cardHeight: size.h, cardUnbounded: true };
+}
+
+/** The "now" playhead: how far along the card it is (card units from its left)
+ * and the last day recorded. Undefined before anything is recorded. */
+export function playheadOf(node: NodeDef, state: RuntimeState, projectPeriod = 1): { x: number; day: number } | undefined {
+  if (!sectionsModeOf(node.config)) return undefined;
+  const history = progressHistory(state);
+  const day = history.days[history.days.length - 1];
+  const axis = periodAxis(history, periodOf(node.config, projectPeriod), windowPeriodsOf(node.config));
+  const x = day === undefined ? undefined : playheadX(axis.periods, day, columnWidthOf(node.config));
+  return x === undefined || day === undefined ? undefined : { x, day };
 }
 
 /** Everything drawSectionsCard needs, from the node and its runtime state. */
@@ -52,6 +64,7 @@ export function sectionsCardData(node: NodeDef, state: RuntimeState, symbol: str
     symbol,
     elapsedMs,
     theme: cardThemeOf(node.config),
+    ...(showPlayheadOf(node.config) ? { playhead: playheadOf(node, state, projectPeriod) } : {}),
   };
 }
 

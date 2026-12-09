@@ -47,7 +47,7 @@ import { LadderAnimator } from '../skin/orderBlocks';
 import { drawProgressCard, progressSeries, progressSymbol } from '../skin/progressSkin';
 import { cardThemeOf, columnWidthOf, graphPortsOf, graphSectionsOf, portsModeOf, portsOpenOf, sectionsModeOf, withColumnWidth, withSectionHeight } from '../core/nodes/progressSections';
 import { sectionGripAt, type SectionGrip } from '../skin/sectionsLayout';
-import { portDotsOf, sectionsCardConfig, sectionsCardData } from '../skin/sectionsCard';
+import { playheadOf, portDotsOf, sectionsCardConfig, sectionsCardData } from '../skin/sectionsCard';
 import { syncPortDots, type PortDotSignatures } from './portDotsSync';
 import { drawPortDots, drawSectionGrips, drawSectionsCard } from '../skin/sectionsSkin';
 import { drawFxCard } from '../skin/fxSkin';
@@ -1823,6 +1823,16 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const reach = NODE_RADIUS * 1.8;
         const body = { x: pos.x - reach, y: pos.y - reach, w: reach * 2, h: reach * 2 };
         return unionBox(hasChartCard(node.kind) ? [body, marketCardRect(pos, sectionsCardConfig(node, engine.getNodeState(node.id) ?? {}, graphPeriodRef.current))] : [body]);
+      },
+      playhead(id) {
+        const node = graph.getNode(id);
+        const pos = floorLayout.getNodePosition(id);
+        if (!node || !pos) return undefined;
+        const state = engine.getNodeState(id) ?? {};
+        const now = playheadOf(node, state, graphPeriodRef.current);
+        if (!now) return undefined;
+        const card = marketCardRect(pos, sectionsCardConfig(node, state, graphPeriodRef.current));
+        return { x: card.x + now.x, y: card.y + card.h / 2 };
       },
       outEdges: (id) => graph.outputEdges(id).filter((e) => e.edgeKind !== 'dock' && e.edgeKind !== 'signal').map((e) => e.id),
       edgeEnds: (id) => graph.getEdge(id),

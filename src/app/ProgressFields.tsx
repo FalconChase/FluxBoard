@@ -3,7 +3,7 @@ import type { GraphModel } from '../core/GraphModel';
 import { MARKET_UNITS } from '../core/market';
 import { collectorStrands } from '../core/nodes/collector';
 import { MAX_DAYS, MAX_TRACKED } from '../core/nodes/progress';
-import { COLUMN_WIDTH, cardThemeOf, MAX_MARKERS, MAX_PORTS, MAX_SECTIONS, PORT_METRICS, SECTION_HEIGHT, SECTION_LOOKS, columnWidthOf, graphMarkersOf, graphPortsOf, graphSectionsOf, migrateToPorts, portLabel, portsModeOf, portsOpenOf, sectionsModeOf, windowPeriodsOf, withNewPort, withNewSection, withoutPort, wouldCreateCycle, type GraphMarker, type GraphPort, type GraphSection, type PortMetric } from '../core/nodes/progressSections';
+import { COLUMN_WIDTH, cardThemeOf, MAX_MARKERS, MAX_PORTS, MAX_SECTIONS, PORT_METRICS, SECTION_HEIGHT, SECTION_LOOKS, columnWidthOf, graphMarkersOf, graphPortsOf, graphSectionsOf, migrateToPorts, portLabel, portsModeOf, portsOpenOf, sectionsModeOf, showPlayheadOf, windowPeriodsOf, withNewPort, withNewSection, withoutPort, wouldCreateCycle, type GraphMarker, type GraphPort, type GraphSection, type PortMetric } from '../core/nodes/progressSections';
 import type { RuntimeState } from '../core/NodeRuntimeState';
 import type { NodeDef, NodeId } from '../core/types';
 import { CARD_LIMITS, cardSideOf } from '../skin/marketSkin';
@@ -386,6 +386,8 @@ export function ProgressFields({
                 </select>
               </Row>
               <p style={hintStyle}>Every section shares this period and column width, so the grid lines up. A period still filling up shows its latest figure.</p>
+              <Check label={'Show the "now" playhead'} checked={showPlayheadOf(config)} onChange={(on) => onChange({ showPlayhead: on })} />
+              <p style={hintStyle}>A bright line at the day reached. In a camera scene set to Follow, pick this graph's playhead and the camera rides along it as the card grows.</p>
               <div style={{ ...headingStyle, display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span style={{ flex: 1 }}>
                   Event flags ({markers.length}/{MAX_MARKERS})

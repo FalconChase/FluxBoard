@@ -87,6 +87,8 @@ export interface SectionsCardData {
   /** Animation clock; the open period eases toward its figure. */
   elapsedMs: number;
   theme?: CardTheme;
+  /** The "now" playhead, when shown. */
+  playhead?: { x: number; day: number };
 }
 
 // ---- Easing of the open period ------------------------------------------------
@@ -495,6 +497,33 @@ export function drawSectionsCard(
     ctx.closePath();
     ctx.fill();
     text(ctx, fit(ctx, marker.label, 90, 9, 700), x + 8, L.header - 8, 9, marker.color, 'left', 700);
+  }
+
+  // The "now" playhead: a bright line down every section, flagged with the day.
+  const now = data.playhead;
+  if (now && now.x >= columnX(first, cw) - cw && now.x <= columnX(last + 1, cw) + cw) {
+    const light = theme === 'light';
+    const color = light ? '#d97706' : '#fbbf24';
+    ctx.save();
+    ctx.shadowColor = color;
+    ctx.shadowBlur = light ? 0 : 6;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(now.x, L.header - 4);
+    ctx.lineTo(now.x, bottom);
+    ctx.stroke();
+    ctx.restore();
+    const label = `NOW \u00b7 Day ${now.day}`;
+    ctx.font = '700 9px system-ui, sans-serif';
+    const w = ctx.measureText(label).width + 10;
+    // Flag to the left when there is no room on the right.
+    const left = now.x + w + 2 > columnX(last + 1, cw) + L.pad ? now.x - w : now.x;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.roundRect(left, L.header - 17, w, 13, 3);
+    ctx.fill();
+    text(ctx, label, left + 5, L.header - 10.5, 9, light ? '#ffffff' : '#1f2937', 'left', 800);
   }
 
   // Period labels along the bottom, thinned to what fits.

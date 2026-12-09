@@ -157,3 +157,13 @@ export function sectionGripAt(
   }
   return undefined;
 }
+
+/** Where "now" is on the grid, in card units from its left: inside the open
+ * (last) period, as far along it as the days recorded so far. */
+export function playheadX(periods: readonly { from: number; to: number }[], lastDay: number, columnWidth: number): number | undefined {
+  const open = periods[periods.length - 1];
+  if (!open) return undefined;
+  const length = Math.max(1, open.to - open.from + 1);
+  const done = Math.min(1, Math.max(0, (lastDay - open.from + 1) / length));
+  return columnX(periods.length - 1, columnWidth) + columnWidth * done;
+}

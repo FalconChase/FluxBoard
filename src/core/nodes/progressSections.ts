@@ -264,6 +264,9 @@ export function withNewSection(sections: GraphSection[]): GraphSection[] | null 
 /** Sections mode: the graph draws its card as stacked sections on one grid. */
 export const sectionsModeOf = (config: Record<string, unknown>): boolean => portsModeOf(config) && graphSectionsOf(config).length > 0;
 
+/** The "now" playhead on the card; hidden unless switched on. */
+export const showPlayheadOf = (config: Record<string, unknown>): boolean => config.showPlayhead === true;
+
 /** The card's look: the dark glow card, or a plain white one. */
 export const cardThemeOf = (config: Record<string, unknown>): 'dark' | 'light' => (config.cardTheme === 'light' ? 'light' : 'dark');
 

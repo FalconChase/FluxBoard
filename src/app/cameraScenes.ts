@@ -131,8 +131,9 @@ export interface FocusSettings {
 export type FollowSmoothing = 'tight' | 'smooth' | 'loose';
 
 export interface FollowSettings {
-  /** The path to watch, or the node whose outgoing paths to watch. */
-  source: { kind: 'edge' | 'node'; id: string } | null;
+  /** The path to watch, the node whose outgoing paths to watch, or a graph
+   * whose "now" playhead to ride along as its card grows. */
+  source: { kind: 'edge' | 'node' | 'playhead'; id: string } | null;
   smoothing: FollowSmoothing;
   /** Keep riding after the first path: through nodes and onto what they send on. */
   rideOn: boolean;
