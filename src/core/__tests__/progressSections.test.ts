@@ -1,0 +1,217 @@
+import { describe, expect, it } from 'vitest';
+import { GraphModel } from '../GraphModel';
+import { SimEngine } from '../SimEngine';
+import { MAX_PORTS, type GraphPort, type GraphSection, computeSections, graphPortsOf, graphSectionsOf, migrateToPorts, periodAxis, periodOf, portLabel, portPeriodValues, portSourceId, portsModeOf, withNewPort, wouldCreateCycle } from '../nodes/progressSections';
+import { progressHistory, progressWiringError, recordReading, type ProgressHistory } from '../nodes/progress';
+import type { EdgeDef, NodeDef, NodeKind } from '../types';
+
+const node = (id: string, kind: NodeKind, config: Record<string, unknown> = {}): NodeDef => ({ id, kind, config });
+
+const port = (id: string, metric: GraphPort['metric'] = 'value'): GraphPort => ({ id, color: '#fff', metric });
+
+const section = (id: string, over: Partial<GraphSection> = {}): GraphSection => ({ id, label: id, scale: 50, mode: 'line', curve: 'smooth', weight: 1, ports: [], ops: [], accumulate: false, ...over });
+
+const signalEdge = (id: string, source: string, active = true): EdgeDef => ({ id, source, target: 'chart', sourcePort: 0, targetPort: 0, flowRate: 1, active, edgeKind: 'signal' });
+
+/** Records days 1..n for ports keyed by id; each gets value(day) and totals that
+ * make it come in 10 a day (and the second port go out 4 a day). */
+function recorded(days: number): ProgressHistory {
+  let history = progressHistory({});
+  for (let day = 1; day <= days; day++) {
+    history = recordReading(
+      history,
+      day,
+      new Map([
+        ['p1', { value: day * 10, money: true, totalIn: day * 10, totalOut: 0 }],
+        ['p2', { value: 100 - day * 4, money: true, totalIn: 100, totalOut: day * 4 }],
+      ]),
+    );
+  }
+  return history;
+}
+
+describe('ports', () => {
+  it('tidies stored ports and numbers new ones', () => {
+    const config = { ports: [{ id: 'p1', color: '#abc', metric: 'outflow', label: ' ' }, { id: 'p1' }, 'junk', { id: 'p2', metric: 'bogus' }] };
+    expect(portsModeOf(config)).toBe(true);
+    expect(portsModeOf({})).toBe(false);
+    const ports = graphPortsOf(config);
+    expect(ports.map((p) => [p.id, p.metric])).toEqual([['p1', 'outflow'], ['p2', 'value']]);
+    expect(ports[0]).not.toHaveProperty('label');
+    expect(portLabel(ports[1]!, 1)).toBe('Port 2');
+    expect(portLabel({ ...ports[1]!, label: 'Rent' }, 1)).toBe('Rent');
+    // A deleted port's id is reused, so ids stay short and never collide.
+    expect(withNewPort([port('p1'), port('p3')])!.map((p) => p.id)).toEqual(['p1', 'p3', 'p2']);
+    expect(withNewPort(Array.from({ length: MAX_PORTS }, (_, i) => port(`p${i + 1}`)))).toBeNull();
+  });
+
+  it('upgrades a legacy graph additively, one port per observer link', () => {
+    const edges = [signalEdge('e1', 'save'), { ...signalEdge('e2', 'rent'), edgeKind: undefined }, signalEdge('e3', 'debt')];
+    const config = { title: 'Mine', seriesStyles: { save: { label: 'Savings', color: '#00ff00' } } };
+    const next = migrateToPorts(config, edges);
+    expect(next.title).toBe('Mine');
+    expect(next.seriesStyles).toBe(config.seriesStyles);
+    expect(graphPortsOf(next).map((p) => [p.id, p.label, p.edgeId])).toEqual([['p1', 'Savings', 'e1'], ['p2', undefined, 'e3']]);
+    expect(graphPortsOf(next)[0]!.color).toBe('#00ff00');
+    expect(migrateToPorts(next, edges)).toBe(next);
+    expect(config).not.toHaveProperty('ports');
+  });
+
+  it('finds a port source only through its live signal edge', () => {
+    const edges = [signalEdge('e1', 'save'), signalEdge('e2', 'idle', false)];
+    expect(portSourceId({ ...port('p1'), edgeId: 'e1' }, edges)).toBe('save');
+    expect(portSourceId({ ...port('p2'), edgeId: 'e2' }, edges)).toBeUndefined();
+    expect(portSourceId(port('p3'), edges)).toBeUndefined();
+  });
+});
+
+describe('sections', () => {
+  it('drops unknown ports and formulas that point nowhere or loop', () => {
+    const config = {
+      ports: [{ id: 'p1' }],
+      sections: [
+        { id: 'a', label: 'CASH', ports: ['p1', 'ghost'], ops: [{ op: 'add', section: 'b' }, { op: 'add', section: 'a' }, { op: 'subtract', section: 'zzz' }, { op: 'add', section: 'b' }] },
+        { id: 'b', scale: -5, weight: 99, mode: 'stacked', ops: [{ op: 'subtract', section: 'a' }, { op: 'nope', section: 'a' }] },
+        { id: 'a' },
+      ],
+    };
+    const sections = graphSectionsOf(config);
+    expect(sections.map((s) => s.id)).toEqual(['a', 'b']);
+    expect(sections[0]!.ports).toEqual(['p1']);
+    expect(sections[0]!.ops).toEqual([{ op: 'add', section: 'b' }]);
+    // b -> a would close the loop a -> b -> a, so it is cut.
+    expect(sections[1]!.ops).toEqual([]);
+    expect(sections[1]).toMatchObject({ scale: 50, weight: 4, mode: 'stacked', curve: 'smooth' });
+    expect(graphSectionsOf({})).toEqual([]);
+  });
+
+  it('sees loops through a chain of formulas', () => {
+    const chain = [section('a', { ops: [{ op: 'add', section: 'b' }] }), section('b', { ops: [{ op: 'add', section: 'c' }] }), section('c')];
+    expect(wouldCreateCycle(chain, 'c', 'a')).toBe(true);
+    expect(wouldCreateCycle(chain, 'a', 'c')).toBe(false);
+    expect(wouldCreateCycle(chain, 'b', 'b')).toBe(true);
+  });
+});
+
+describe('period axis', () => {
+  it('follows the project period unless the card opts out', () => {
+    expect(periodOf({}, 7)).toBe(7);
+    expect(periodOf({ period: 30 }, 7)).toBe(7);
+    expect(periodOf({ followProjectPeriod: false, period: 30 }, 7)).toBe(30);
+    expect(periodOf({ followProjectPeriod: false }, 7)).toBe(7);
+    expect(periodOf({ followProjectPeriod: false, period: 9999 })).toBe(365);
+    expect(periodOf({}, 0)).toBe(1);
+  });
+
+  it('groups days into periods counted from Day 1, the last one still filling', () => {
+    const axis = periodAxis(recorded(17), 7);
+    expect(axis.periods.map((p) => [p.from, p.to, p.first, p.last])).toEqual([[1, 7, 0, 6], [8, 14, 7, 13], [15, 21, 14, 16]]);
+    expect(periodAxis(recorded(17), 7, 2).periods.map((p) => p.from)).toEqual([8, 15]);
+    expect(periodAxis(progressHistory({}), 7).periods).toEqual([]);
+  });
+
+  it('takes the closing value, or sums what came in and out, per period', () => {
+    const history = recorded(17);
+    const axis = periodAxis(history, 7);
+    expect(portPeriodValues(history, port('p1'), axis)).toEqual([70, 140, 170]);
+    // Day 1 is the first reading, so nothing has moved yet: 6, 7 and 3 days of 10 in.
+    expect(portPeriodValues(history, port('p1', 'inflow'), axis)).toEqual([60, 70, 30]);
+    expect(portPeriodValues(history, port('p2', 'outflow'), axis)).toEqual([24, 28, 12]);
+    expect(portPeriodValues(history, port('p2', 'net'), axis)).toEqual([-24, -28, -12]);
+    expect(portPeriodValues(history, port('nobody'), axis)).toEqual([null, null, null]);
+    expect(portPeriodValues(history, port('nobody', 'net'), axis)).toEqual([null, null, null]);
+  });
+});
+
+describe('section math', () => {
+  const ports = [port('p1', 'inflow'), port('p2', 'outflow')];
+  const history = recorded(14);
+  const axis = periodAxis(history, 7);
+
+  it('adds the ports a section listens to, and stacks them as bands', () => {
+    const result = computeSections([section('sales', { ports: ['p1'] }), section('mix', { mode: 'stacked', ports: ['p1', 'p2'] })], ports, history, axis);
+    expect(result.sales!.total).toEqual([60, 70]);
+    expect(result.mix!.segments.map((s) => s.key)).toEqual(['p1', 'p2']);
+    expect(result.mix!.total).toEqual([84, 98]);
+  });
+
+  it('subtracts and adds other sections, and builds a running balance', () => {
+    const sections = [
+      section('sales', { ports: ['p1'] }),
+      section('opex', { ports: ['p2'] }),
+      section('net', { ops: [{ op: 'add', section: 'sales' }, { op: 'subtract', section: 'opex' }] }),
+      section('cash', { accumulate: true, ops: [{ op: 'add', section: 'sales' }, { op: 'subtract', section: 'opex' }] }),
+    ];
+    const r = computeSections(sections, ports, history, axis);
+    expect(r.net!.total).toEqual([36, 42]);
+    expect(r.net!.segments.map((s) => s.key)).toEqual(['ops']);
+    expect(r.cash!.total).toEqual([36, 78]);
+  });
+
+  it('keeps a gap as a gap, but carries a running balance through it', () => {
+    const empty = computeSections([section('a', { ports: ['nobody'] })], [port('nobody')], history, axis);
+    expect(empty.a!.total).toEqual([null, null]);
+    const carried = computeSections([section('a', { accumulate: true, ports: ['p1'] })], ports, history, axis);
+    expect(carried.a!.total).toEqual([60, 130]);
+  });
+
+  it('counts a looping reference as nothing instead of recursing forever', () => {
+    // graphSectionsOf never lets one through; computeSections must still survive one.
+    const loop = [section('a', { ports: ['p1'], ops: [{ op: 'add', section: 'b' }] }), section('b', { ports: ['p2'], ops: [{ op: 'add', section: 'a' }] })];
+    const r = computeSections(loop, ports, history, axis);
+    expect(r.a!.total).toHaveLength(2);
+    expect(r.b!.total).toHaveLength(2);
+  });
+});
+
+describe('ports on a running graph', () => {
+  let edgeSeq = 0;
+  function build(): { graph: GraphModel; engine: SimEngine; edge: string } {
+    const graph = new GraphModel();
+    graph.addNode(node('pay', 'salary', { amount: 100, periodPreset: 'custom', customDays: 1 }));
+    graph.addNode(node('save', 'account', { currencyLabel: 'peso' }));
+    graph.addNode(node('chart', 'progress'));
+    graph.addEdge({ id: 'pay-save', source: 'pay', target: 'save', sourcePort: 0, targetPort: 0, flowRate: 1, active: true });
+    const edge = `obs${edgeSeq++}`;
+    graph.addEdge({ id: edge, source: 'save', target: 'chart', sourcePort: 0, targetPort: 0, flowRate: 1, active: true });
+    graph.setEdgeKind(edge, 'signal');
+    return { graph, engine: new SimEngine(graph), edge };
+  }
+  const run = (engine: SimEngine, ticks: number): void => {
+    for (let i = 0; i < ticks; i++) engine.tick(1);
+  };
+
+  it('records one node on two ports, keyed by port', () => {
+    const { graph, engine, edge } = build();
+    graph.updateNodeConfig('chart', { ports: [{ id: 'p1', metric: 'value', edgeId: edge }, { id: 'p2', metric: 'inflow', edgeId: edge }, { id: 'p3', metric: 'value' }] });
+    run(engine, 15);
+    const history = progressHistory(engine.getNodeState('chart') ?? {});
+    expect(Object.keys(history.series).sort()).toEqual(['p1', 'p2']);
+    const balance = Number(engine.getNodeState('save')?.balance ?? 0) / 100;
+    expect(balance).toBeGreaterThan(0);
+    expect(history.series.p1!.at(-1)).toBe(balance);
+    const axis = periodAxis(history, 7);
+    const into = portPeriodValues(history, { id: 'p2', color: '#fff', metric: 'inflow' }, axis).reduce<number>((a, b) => a + (b ?? 0), 0);
+    expect(into).toBe(balance - history.series.p1![0]!);
+  });
+
+  it('leaves a legacy graph recording exactly as before', () => {
+    const { engine } = build();
+    run(engine, 5);
+    const history = progressHistory(engine.getNodeState('chart') ?? {});
+    expect(Object.keys(history.series)).toEqual(['save']);
+  });
+
+  it('lets a ports graph take more than three links and repeat a node', () => {
+    const graph = new GraphModel();
+    graph.addNode(node('chart', 'progress', { ports: [] }));
+    graph.addNode(node('a', 'account'));
+    const chart = graph.getNode('chart')!;
+    const inputs = Array.from({ length: 5 }, (_, i) => signalEdge(`e${i}`, 'a'));
+    expect(progressWiringError(graph.getNode('a')!, chart, inputs)).toBeUndefined();
+    expect(progressWiringError(graph.getNode('a')!, chart, Array.from({ length: MAX_PORTS }, (_, i) => signalEdge(`f${i}`, 'a')))).toMatch(/ports/);
+    // The original graph still stops at three.
+    const legacy = node('old', 'progress');
+    expect(progressWiringError(graph.getNode('a')!, legacy, [signalEdge('x', 'b'), signalEdge('y', 'c'), signalEdge('z', 'd')])).toMatch(/up to 3/);
+  });
+});

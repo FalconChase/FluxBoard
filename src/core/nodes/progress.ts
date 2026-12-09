@@ -3,6 +3,7 @@ import type { EdgeDef, NodeDef, NodeId, NodeKind } from '../types';
 import { debtOwed } from './debt';
 import { fxRate } from './fx';
 import type { NodeBehavior, PerTickHook } from './contract';
+import { MAX_PORTS, graphPortsOf, portSourceId, portsModeOf } from './progressSections';
 
 /**
  * Progress / Balance Graph: a recorder for up to MAX_TRACKED other
@@ -106,6 +107,9 @@ export function progressWiringError(source: NodeDef, target: NodeDef, targetInpu
   if (source.kind === 'progress') return 'A Progress Graph only listens — draw the link from the node you want to track INTO the graph.';
   if (target.kind !== 'progress') return undefined;
   if (!isTrackableKind(source.kind)) return 'A Progress Graph tracks Accounts, Yields, Debts, Silos, Allocators, Counters, Sinks, Operations or Currency Exchanges.';
+  // A graph with numbered ports may read one node on several ports (say, what
+  // came in and what went out), so only its port count limits it.
+  if (portsModeOf(target.config)) return targetInputs.length >= MAX_PORTS ? `A Progress Graph has up to ${MAX_PORTS} ports.` : undefined;
   if (targetInputs.some((e) => e.source === source.id)) return 'That node is already on this graph.';
   if (targetInputs.length >= MAX_TRACKED) return `A Progress Graph tracks up to ${MAX_TRACKED} nodes.`;
   return undefined;
@@ -197,9 +201,19 @@ export function flowBuckets(history: ProgressHistory, ids: NodeId[], windowDays:
 const observe: PerTickHook = (node, state, _outputEdges, _dt, _makeItemId, ctx) => {
   const history = progressHistory(state);
   const values = new Map<NodeId, TrackedValue>();
-  for (const edge of trackingEdges(ctx?.getInputEdges?.(node.id) ?? [])) {
-    const source = ctx?.getNode(edge.source);
-    if (source) values.set(source.id, trackedValue(source, ctx?.getNodeState(source.id) ?? {}, history.money[source.id]));
+  const inputEdges = ctx?.getInputEdges?.(node.id) ?? [];
+  if (portsModeOf(node.config)) {
+    // Numbered ports: the record is kept per port, so one node can fill several.
+    for (const port of graphPortsOf(node.config)) {
+      const sourceId = portSourceId(port, inputEdges);
+      const source = sourceId ? ctx?.getNode(sourceId) : undefined;
+      if (source && isTrackableKind(source.kind)) values.set(port.id, trackedValue(source, ctx?.getNodeState(source.id) ?? {}, history.money[port.id]));
+    }
+  } else {
+    for (const edge of trackingEdges(inputEdges)) {
+      const source = ctx?.getNode(edge.source);
+      if (source) values.set(source.id, trackedValue(source, ctx?.getNodeState(source.id) ?? {}, history.money[source.id]));
+    }
   }
   // Nothing linked and nothing recorded: there is no history to keep.
   if (values.size === 0 && history.days.length === 0) return { newState: state, actions: [] };

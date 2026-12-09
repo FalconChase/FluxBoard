@@ -1,0 +1,344 @@
+import type { EdgeDef, NodeId } from '../types';
+import type { ProgressHistory } from './progress';
+
+/**
+ * Multi-Section Graph, pure logic (no drawing, no UI): numbered ports, the
+ * shared period, and sections whose figures can be formulas over other
+ * sections. It extends the Progress node and is OPT-IN: a graph whose config
+ * has no `ports` array keeps the original three-slot behaviour untouched.
+ *
+ *  - A PORT is one numbered reading slot (Port 1..N). It is bound to a signal
+ *    (observer) edge, so it reads the source node live and, like every
+ *    observer link, never takes anything from it. Its `metric` says which
+ *    figure the chart wants: the closing value, what came in, what went out,
+ *    or in minus out.
+ *  - The PERIOD is the number of days one grid column covers. One period per
+ *    card, shared by every section, counted from Day 1 so the boundaries
+ *    always match the simulation calendar.
+ *  - A SECTION is one band of the card on the shared time grid. It listens to
+ *    some ports and may add or subtract other sections' totals. Sections are
+ *    derived from the recorded history when asked for, never recorded, so
+ *    editing a formula redraws the whole past.
+ */
+
+export const MAX_PORTS = 24;
+export const MAX_SECTIONS = 8;
+export const PERIOD_CHOICES = [1, 7, 30] as const;
+export const MAX_PERIOD = 365;
+export const SECTION_WEIGHT = { min: 0.25, max: 4, default: 1 } as const;
+export const DEFAULT_SECTION_SCALE = 50;
+
+export const PORT_METRICS = ['value', 'inflow', 'outflow', 'net'] as const;
+export type PortMetric = (typeof PORT_METRICS)[number];
+
+/** Yellow, coral, indigo, green, lavender: cycled for ports given no color. */
+export const DEFAULT_PORT_COLORS = ['#fef08a', '#f87171', '#6366f1', '#4ade80', '#a5b4fc', '#fde68a'] as const;
+
+export interface GraphPort {
+  /** Stable, so deleting Port 2 does not renumber what other ports point at. */
+  id: string;
+  label?: string;
+  color: string;
+  metric: PortMetric;
+  /** The signal edge plugged into this port; its source is what is read. */
+  edgeId?: string;
+}
+
+export type SectionMode = 'line' | 'stacked';
+export type SectionCurve = 'smooth' | 'step';
+
+export interface SectionOp {
+  op: 'add' | 'subtract';
+  /** The other section whose total is added or taken away. */
+  section: string;
+}
+
+export interface GraphSection {
+  id: string;
+  label: string;
+  /** Units per grid row (the "1:50" of the card). */
+  scale: number;
+  mode: SectionMode;
+  curve: SectionCurve;
+  /** Relative height on the card. */
+  weight: number;
+  /** Ids of the ports it listens to. */
+  ports: string[];
+  ops: SectionOp[];
+  /** Show the running total of its per-period figures (a balance built from
+   * flows), instead of the figure of each period on its own. */
+  accumulate: boolean;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const text = (v: unknown, otherwise: string): string => (typeof v === 'string' && v.trim() ? v : otherwise);
+const round = (v: number): number => Math.round(v * 100) / 100;
+
+// ---- Ports -----------------------------------------------------------------
+
+/** A graph is in ports mode once its config carries a `ports` list. */
+export const portsModeOf = (config: Record<string, unknown>): boolean => Array.isArray(config.ports);
+
+/** The ports as stored, tidied: unknown shapes and repeated ids dropped. */
+export function graphPortsOf(config: Record<string, unknown>): GraphPort[] {
+  if (!Array.isArray(config.ports)) return [];
+  const seen = new Set<string>();
+  const out: GraphPort[] = [];
+  for (const raw of config.ports) {
+    if (!isRecord(raw) || typeof raw.id !== 'string' || !raw.id || seen.has(raw.id)) continue;
+    if (out.length >= MAX_PORTS) break;
+    seen.add(raw.id);
+    const index = out.length;
+    out.push({
+      id: raw.id,
+      ...(typeof raw.label === 'string' && raw.label.trim() ? { label: raw.label } : {}),
+      color: text(raw.color, DEFAULT_PORT_COLORS[index % DEFAULT_PORT_COLORS.length]!),
+      metric: PORT_METRICS.find((m) => m === raw.metric) ?? 'value',
+      ...(typeof raw.edgeId === 'string' && raw.edgeId ? { edgeId: raw.edgeId } : {}),
+    });
+  }
+  return out;
+}
+
+/** "Port 3", or the name typed for it. */
+export const portLabel = (port: GraphPort, index: number): string => port.label?.trim() || `Port ${index + 1}`;
+
+/** The list with one more port, or null when it is full. */
+export function withNewPort(ports: GraphPort[]): GraphPort[] | null {
+  if (ports.length >= MAX_PORTS) return null;
+  const used = new Set(ports.map((p) => p.id));
+  let n = 1;
+  while (used.has(`p${n}`)) n++;
+  return [...ports, { id: `p${n}`, color: DEFAULT_PORT_COLORS[ports.length % DEFAULT_PORT_COLORS.length]!, metric: 'value' }];
+}
+
+/** The source node a port reads: the origin of its live signal edge. */
+export function portSourceId(port: GraphPort, inputEdges: EdgeDef[]): NodeId | undefined {
+  if (!port.edgeId) return undefined;
+  return inputEdges.find((e) => e.id === port.edgeId && e.active && e.edgeKind === 'signal')?.source;
+}
+
+/** A graph with no `ports` yet, upgraded: one port per observer link it
+ * already has, keeping the colors and names set for them. Additive: every
+ * existing key stays, so the result still reads as the old graph. */
+export function migrateToPorts(config: Record<string, unknown>, inputEdges: EdgeDef[], maxLegacy = 3): Record<string, unknown> {
+  if (portsModeOf(config)) return config;
+  const styles = isRecord(config.seriesStyles) ? config.seriesStyles : {};
+  const links = inputEdges.filter((e) => e.active && e.edgeKind === 'signal').slice(0, maxLegacy);
+  const ports: GraphPort[] = links.map((edge, i) => {
+    const style = isRecord(styles[edge.source]) ? (styles[edge.source] as Record<string, unknown>) : {};
+    return {
+      id: `p${i + 1}`,
+      ...(typeof style.label === 'string' && style.label.trim() ? { label: style.label } : {}),
+      color: text(style.color, DEFAULT_PORT_COLORS[i % DEFAULT_PORT_COLORS.length]!),
+      metric: 'value' as const,
+      edgeId: edge.id,
+    };
+  });
+  return { ...config, ports };
+}
+
+// ---- Sections --------------------------------------------------------------
+
+/** Would `from` using `to` in a formula make a loop? True when `to` is `from`
+ * or already uses it, directly or through other sections. */
+export function wouldCreateCycle(sections: readonly GraphSection[], from: string, to: string): boolean {
+  if (from === to) return true;
+  const byId = new Map(sections.map((s) => [s.id, s]));
+  const seen = new Set<string>();
+  const stack = [to];
+  while (stack.length > 0) {
+    const id = stack.pop()!;
+    if (id === from) return true;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    for (const op of byId.get(id)?.ops ?? []) stack.push(op.section);
+  }
+  return false;
+}
+
+/** The sections as stored, tidied. Ports that do not exist and formulas that
+ * point nowhere, at themselves or in a circle are dropped, so whatever is
+ * saved can always be drawn. */
+export function graphSectionsOf(config: Record<string, unknown>, ports: readonly GraphPort[] = graphPortsOf(config)): GraphSection[] {
+  if (!Array.isArray(config.sections)) return [];
+  const portIds = new Set(ports.map((p) => p.id));
+  const seen = new Set<string>();
+  const out: GraphSection[] = [];
+  const rawOps = new Map<string, unknown>();
+  for (const raw of config.sections) {
+    if (!isRecord(raw) || typeof raw.id !== 'string' || !raw.id || seen.has(raw.id)) continue;
+    if (out.length >= MAX_SECTIONS) break;
+    seen.add(raw.id);
+    rawOps.set(raw.id, raw.ops);
+    const weight = typeof raw.weight === 'number' && Number.isFinite(raw.weight) ? raw.weight : SECTION_WEIGHT.default;
+    out.push({
+      id: raw.id,
+      label: text(raw.label, 'Section'),
+      scale: typeof raw.scale === 'number' && Number.isFinite(raw.scale) && raw.scale > 0 ? raw.scale : DEFAULT_SECTION_SCALE,
+      mode: raw.mode === 'stacked' ? 'stacked' : 'line',
+      curve: raw.curve === 'step' ? 'step' : 'smooth',
+      weight: Math.min(SECTION_WEIGHT.max, Math.max(SECTION_WEIGHT.min, weight)),
+      ports: Array.isArray(raw.ports) ? [...new Set(raw.ports.filter((p): p is string => typeof p === 'string' && portIds.has(p)))] : [],
+      ops: [],
+      accumulate: raw.accumulate === true,
+    });
+  }
+  // Formulas last, once every section exists, in order, so a loop is cut at
+  // the formula that would have closed it.
+  for (const section of out) {
+    const raw = rawOps.get(section.id);
+    if (!Array.isArray(raw)) continue;
+    for (const o of raw) {
+      if (!isRecord(o) || typeof o.section !== 'string' || !seen.has(o.section)) continue;
+      if (o.op !== 'add' && o.op !== 'subtract') continue;
+      if (section.ops.some((x) => x.section === o.section) || wouldCreateCycle(out, section.id, o.section)) continue;
+      section.ops.push({ op: o.op, section: o.section });
+    }
+  }
+  return out;
+}
+
+// ---- Period ----------------------------------------------------------------
+
+const wholeDays = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isFinite(v) && v >= 1 ? Math.min(MAX_PERIOD, Math.round(v)) : undefined;
+
+/** Days per grid column: the project's period, unless this card has been
+ * told not to follow it. */
+export function periodOf(config: Record<string, unknown>, projectPeriod = 1): number {
+  const own = config.followProjectPeriod === false ? wholeDays(config.period) : undefined;
+  return own ?? wholeDays(projectPeriod) ?? 1;
+}
+
+export interface AxisPeriod {
+  /** First and last calendar day it covers. */
+  from: number;
+  to: number;
+  /** Indices into `history.days` of the recorded days inside it. */
+  first: number;
+  last: number;
+}
+
+export interface PeriodAxis {
+  period: number;
+  periods: AxisPeriod[];
+}
+
+/** The shared time grid: the recorded days grouped into periods counted from
+ * Day 1, the last `windowPeriods` of them (0 = all). The last period may still
+ * be filling up. */
+export function periodAxis(history: ProgressHistory, period: number, windowPeriods = 0): PeriodAxis {
+  const size = Math.max(1, Math.round(period));
+  const periods: AxisPeriod[] = [];
+  history.days.forEach((day, i) => {
+    const from = Math.floor((Math.max(1, day) - 1) / size) * size + 1;
+    const open = periods[periods.length - 1];
+    if (open && open.from === from) open.last = i;
+    else periods.push({ from, to: from + size - 1, first: i, last: i });
+  });
+  return { period: size, periods: windowPeriods > 0 ? periods.slice(-windowPeriods) : periods };
+}
+
+/** One port's figure for each period of the axis: the closing value, the sum of
+ * what came in or went out, or the two taken together. Null where it has no
+ * figure (not linked yet). */
+export function portPeriodValues(history: ProgressHistory, port: GraphPort, axis: PeriodAxis): (number | null)[] {
+  const closing = (p: AxisPeriod): number | null => {
+    const row = history.series[port.id];
+    if (!row) return null;
+    for (let i = p.last; i >= p.first; i--) if (row[i] !== null && row[i] !== undefined) return row[i]!;
+    return null;
+  };
+  const sum = (row: number[] | undefined, p: AxisPeriod): number | null => {
+    if (!row) return null;
+    let total = 0;
+    for (let i = p.first; i <= p.last; i++) total += row[i] ?? 0;
+    return round(total);
+  };
+  return axis.periods.map((p) => {
+    if (port.metric === 'value') return closing(p);
+    const into = sum(history.inflow[port.id], p);
+    const out = sum(history.outflow[port.id], p);
+    if (port.metric === 'inflow') return into;
+    if (port.metric === 'outflow') return out;
+    return into === null && out === null ? null : round((into ?? 0) - (out ?? 0));
+  });
+}
+
+// ---- Section math ------------------------------------------------------------
+
+export interface SectionSegment {
+  /** A port id, or `ops` for the result of the section's formulas. */
+  key: string;
+  values: (number | null)[];
+}
+
+export interface SectionResult {
+  /** What a stacked section draws, one band each; a line section draws `total`. */
+  segments: SectionSegment[];
+  total: (number | null)[];
+}
+
+const OPS_KEY = 'ops';
+
+const sumOf = (columns: (number | null)[][], length: number): (number | null)[] =>
+  Array.from({ length }, (_, i) => {
+    let total: number | null = null;
+    for (const col of columns) if (col[i] !== null && col[i] !== undefined) total = (total ?? 0) + col[i]!;
+    return total === null ? null : round(total);
+  });
+
+/** Running total; a gap keeps the balance reached so far instead of dropping. */
+function running(values: (number | null)[]): (number | null)[] {
+  let acc: number | null = null;
+  return values.map((v) => {
+    if (v !== null) acc = round((acc ?? 0) + v);
+    return acc;
+  });
+}
+
+/** Every section's figures over the axis. A section's own ports come first,
+ * then each formula adds or takes away another section's total for the same
+ * period. A reference that would loop (which a saved config never has) counts
+ * as nothing. */
+export function computeSections(
+  sections: readonly GraphSection[],
+  ports: readonly GraphPort[],
+  history: ProgressHistory,
+  axis: PeriodAxis,
+): Record<string, SectionResult> {
+  const byId = new Map(sections.map((s) => [s.id, s]));
+  const portById = new Map(ports.map((p) => [p.id, p]));
+  const done = new Map<string, SectionResult>();
+  const visiting = new Set<string>();
+  const length = axis.periods.length;
+
+  const compute = (section: GraphSection): SectionResult => {
+    const known = done.get(section.id);
+    if (known) return known;
+    visiting.add(section.id);
+    const segments: SectionSegment[] = [];
+    for (const id of section.ports) {
+      const port = portById.get(id);
+      if (port) segments.push({ key: id, values: portPeriodValues(history, port, axis) });
+    }
+    const signed: (number | null)[][] = [];
+    for (const op of section.ops) {
+      const other = byId.get(op.section);
+      if (!other || visiting.has(other.id)) continue;
+      const sign = op.op === 'subtract' ? -1 : 1;
+      signed.push(compute(other).total.map((v) => (v === null ? null : sign * v)));
+    }
+    if (signed.length > 0) segments.push({ key: OPS_KEY, values: sumOf(signed, length) });
+    const shown = section.accumulate ? segments.map((s) => ({ key: s.key, values: running(s.values) })) : segments;
+    visiting.delete(section.id);
+    const result: SectionResult = { segments: shown, total: sumOf(shown.map((s) => s.values), length) };
+    done.set(section.id, result);
+    return result;
+  };
+
+  const all: Record<string, SectionResult> = {};
+  for (const section of sections) all[section.id] = compute(section);
+  return all;
+}
