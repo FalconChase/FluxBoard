@@ -103,6 +103,43 @@ describe('a graph port reading through a collector', () => {
   });
 });
 
+describe('a port that changes what it reads', () => {
+  const ports = (via: string) => [{ id: 'p1', metric: 'value', color: '#f87171', edgeId: 'c1-p1', via }, { id: 'p2', metric: 'value', color: '#34d399', edgeId: 'c1-p2', via: 'a' }];
+
+  it('starts a fresh record, leaving the other ports and the days alone', () => {
+    const graph = build();
+    graph.updateNodeConfig('chart', { ports: ports('a') });
+    const engine = new SimEngine(graph);
+    for (let i = 0; i < 10; i++) engine.tick(1);
+    const before = progressHistory(engine.getNodeState('chart') ?? {});
+    const days = before.days.length;
+    expect(before.series.p1!.every((v) => v !== null)).toBe(true);
+    expect(before.series.p1!.at(-1)).toBeGreaterThan(0);
+
+    graph.updateNodeConfig('chart', { ports: ports('b') });
+    for (let i = 0; i < 3; i++) engine.tick(1);
+    const after = progressHistory(engine.getNodeState('chart') ?? {});
+    expect(after.days.length).toBe(days + 3);
+    // Port 1's past is gone (not linked yet); from the switch it is account B's 0.
+    expect(after.series.p1!.slice(0, days).every((v) => v === null)).toBe(true);
+    expect(after.series.p1!.slice(days).every((v) => v === 0)).toBe(true);
+    // Port 2 kept reading account A and kept its record.
+    expect(after.series.p2!.slice(0, days)).toEqual(before.series.p2);
+    expect(after.series.p1!.length).toBe(after.days.length);
+  });
+
+  it('keeps its record when it is set to the node it already reads', () => {
+    const graph = build();
+    graph.updateNodeConfig('chart', { ports: ports('a') });
+    const engine = new SimEngine(graph);
+    for (let i = 0; i < 6; i++) engine.tick(1);
+    const before = progressHistory(engine.getNodeState('chart') ?? {}).series.p1!;
+    graph.updateNodeConfig('chart', { ports: [{ ...ports('a')[0]!, via: undefined }, ports('a')[1]!] });
+    engine.tick(1);
+    expect(progressHistory(engine.getNodeState('chart') ?? {}).series.p1!.slice(0, before.length)).toEqual(before);
+  });
+});
+
 describe('collector wiring rules', () => {
   const check = (graph: GraphModel, from: string, to: string) => collectorWiringError(graph.getNode(from)!, graph.getNode(to)!, boardOf(graph), isTrackableKind);
 

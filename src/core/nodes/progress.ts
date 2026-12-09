@@ -164,6 +164,21 @@ export function recordReading(history: ProgressHistory, day: number, values: Map
   return next;
 }
 
+/** The history with one tracked id's record taken out, so it starts afresh
+ * (its past cells read as "not linked yet"). */
+export function withoutRecord(history: ProgressHistory, id: NodeId): ProgressHistory {
+  const drop = <T,>(rec: Record<NodeId, T>): Record<NodeId, T> => Object.fromEntries(Object.entries(rec).filter(([k]) => k !== id));
+  return {
+    ...history,
+    series: drop(history.series),
+    inflow: drop(history.inflow),
+    outflow: drop(history.outflow),
+    last: drop(history.last),
+    money: drop(history.money),
+    entries: history.entries.filter((e) => e.id !== id),
+  };
+}
+
 /** Index of the first day inside the last `windowDays` (0 = everything). */
 export function windowStart(days: number[], windowDays: number): number {
   if (windowDays <= 0 || days.length === 0) return 0;
@@ -202,7 +217,8 @@ export function flowBuckets(history: ProgressHistory, ids: NodeId[], windowDays:
 /** Runs after every other node has had its tick, so a day's payments are
  * read on the day they happen whatever order the nodes were placed in. */
 const observe: PerTickHook = (node, state, _outputEdges, _dt, _makeItemId, ctx) => {
-  const history = progressHistory(state);
+  let history = progressHistory(state);
+  const readers: Record<string, NodeId> = { ...((state.readers as Record<string, NodeId> | undefined) ?? {}) };
   const values = new Map<NodeId, TrackedValue>();
   const inputEdges = ctx?.getInputEdges?.(node.id) ?? [];
   if (portsModeOf(node.config)) {
@@ -212,7 +228,12 @@ const observe: PerTickHook = (node, state, _outputEdges, _dt, _makeItemId, ctx) 
     for (const port of ports) {
       const sourceId = portReader(port, ports, inputEdges, board);
       const source = sourceId ? ctx?.getNode(sourceId) : undefined;
-      if (source && isTrackableKind(source.kind)) values.set(port.id, trackedValue(source, ctx?.getNodeState(source.id) ?? {}, history.money[port.id]));
+      if (source && isTrackableKind(source.kind)) {
+        // A port that now reads a different node starts a fresh record.
+        if (readers[port.id] !== undefined && readers[port.id] !== source.id) history = withoutRecord(history, port.id);
+        readers[port.id] = source.id;
+        values.set(port.id, trackedValue(source, ctx?.getNodeState(source.id) ?? {}, history.money[port.id]));
+      }
     }
   } else {
     for (const edge of trackingEdges(inputEdges)) {
@@ -222,7 +243,7 @@ const observe: PerTickHook = (node, state, _outputEdges, _dt, _makeItemId, ctx) 
   }
   // Nothing linked and nothing recorded: there is no history to keep.
   if (values.size === 0 && history.days.length === 0) return { newState: state, actions: [] };
-  return { newState: { ...state, history: recordReading(history, ctx?.getDay?.() ?? 1, values) }, actions: [] };
+  return { newState: { ...state, history: recordReading(history, ctx?.getDay?.() ?? 1, values), ...(portsModeOf(node.config) ? { readers } : {}) }, actions: [] };
 };
 
 export const progressBehavior: NodeBehavior = { observe };
