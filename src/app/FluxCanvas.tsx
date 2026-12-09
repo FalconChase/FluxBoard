@@ -2115,7 +2115,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // A Progress Graph's observer link: dashes in its series' color.
         const graphNode = graph.getNode(edge.target);
         if (graphNode?.kind === 'progress') {
-          const series = progressSeries(graphNode, graph, skinConfig, (id) => engine.getNodeState(id)).find((s) => s.id === edge.source);
+          const series = progressSeries(graphNode, graph, skinConfig, (id) => engine.getNodeState(id)).find((s) => (s.edgeId ? s.edgeId === edge.id : s.id === edge.source));
           if (series?.hideLink) continue;
           const points = samplePoints(curve).map((p) => camera.worldToScreen(p, viewport));
           ctx!.save();
@@ -2164,7 +2164,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           drawFxCard(ctx!, node, state, topLeft, camera.zoom, card.w, card.h, { animator: numberAnimator, elapsedMs });
         } else {
           const series = progressSeries(node, graph, skinConfig, (id) => engine.getNodeState(id));
-          const tracked = series.map((s) => graph.getNode(s.id)!);
+          const tracked = series.map((s) => graph.getNode(s.nodeId ?? s.id)!);
           drawProgressCard(ctx!, node.config, series, progressSymbol(node.config, tracked), progressHistory(state), topLeft, camera.zoom, card.w, card.h, { draw: { animator: numberAnimator, elapsedMs }, nodeId: node.id, state });
         }
         if (sel?.type === 'node' && sel.id === node.id) {

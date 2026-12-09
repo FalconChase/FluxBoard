@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { GraphModel } from '../GraphModel';
 import { SimEngine } from '../SimEngine';
-import { MAX_PORTS, type GraphPort, type GraphSection, computeSections, graphPortsOf, graphSectionsOf, migrateToPorts, periodAxis, periodOf, portLabel, portPeriodValues, portSourceId, portsModeOf, withNewPort, wouldCreateCycle } from '../nodes/progressSections';
+import { SkinConfig } from '../../skin/SkinConfig';
+import { progressSeries } from '../../skin/progressSkin';
+import { MAX_PORTS, type GraphPort, type GraphSection, bindEdgeToPort, computeSections, graphPortsOf, graphSectionsOf, migrateToPorts, periodAxis, periodOf, portLabel, portPeriodValues, portSourceId, portsModeOf, portsOpenOf, withNewPort, withoutPort, wouldCreateCycle } from '../nodes/progressSections';
 import { progressHistory, progressWiringError, recordReading, type ProgressHistory } from '../nodes/progress';
 import type { EdgeDef, NodeDef, NodeKind } from '../types';
 
@@ -213,5 +215,75 @@ describe('ports on a running graph', () => {
     // The original graph still stops at three.
     const legacy = node('old', 'progress');
     expect(progressWiringError(graph.getNode('a')!, legacy, [signalEdge('x', 'b'), signalEdge('y', 'c'), signalEdge('z', 'd')])).toMatch(/up to 3/);
+  });
+});
+
+describe('plugging wires into ports', () => {
+  const live = (...ids: string[]) => new Set(ids);
+
+  it('takes the first free port, reuses one whose wire was deleted, then grows', () => {
+    const ports: GraphPort[] = [{ ...port('p1'), edgeId: 'e1' }, port('p2'), { ...port('p3'), edgeId: 'gone' }];
+    const first = bindEdgeToPort(ports, 'e2', live('e1', 'e2'));
+    expect(first.map((p) => p.edgeId)).toEqual(['e1', 'e2', 'gone']);
+    const second = bindEdgeToPort(first, 'e3', live('e1', 'e2', 'e3'));
+    expect(second.map((p) => p.edgeId)).toEqual(['e1', 'e2', 'e3']);
+    const grown = bindEdgeToPort(second, 'e4', live('e1', 'e2', 'e3', 'e4'));
+    expect(grown.map((p) => [p.id, p.edgeId])).toEqual([['p1', 'e1'], ['p2', 'e2'], ['p3', 'e3'], ['p4', 'e4']]);
+    expect(bindEdgeToPort(grown, 'e4', live('e4'))).toBe(grown);
+  });
+
+  it('stops growing at the port limit', () => {
+    const full = Array.from({ length: MAX_PORTS }, (_, i) => ({ ...port(`p${i + 1}`), edgeId: `e${i}` }));
+    const all = new Set(full.map((p) => p.edgeId!));
+    expect(bindEdgeToPort(full, 'extra', all)).toBe(full);
+  });
+
+  it('removes a port from the graph and from every section', () => {
+    const config = { ports: [{ id: 'p1' }, { id: 'p2' }], sections: [{ id: 's', ports: ['p1', 'p2'] }, 'keep'] };
+    const patch = withoutPort(config, 'p1');
+    expect((patch.ports as GraphPort[]).map((p) => p.id)).toEqual(['p2']);
+    expect(patch.sections).toEqual([{ id: 's', ports: ['p2'] }, 'keep']);
+    expect(withoutPort({ ports: [{ id: 'p1' }] }, 'p1')).not.toHaveProperty('sections');
+    expect(portsOpenOf({})).toBe(true);
+    expect(portsOpenOf({ portsOpen: false })).toBe(false);
+  });
+});
+
+describe('the chart card on a ports graph', () => {
+  function board(): { graph: GraphModel; engine: SimEngine } {
+    const graph = new GraphModel();
+    graph.addNode(node('pay', 'salary', { amount: 100, periodPreset: 'custom', customDays: 1 }));
+    graph.addNode(node('save', 'account', { currencyLabel: 'peso' }));
+    graph.addNode(node('chart', 'progress'));
+    graph.addEdge({ id: 'pay-save', source: 'pay', target: 'save', sourcePort: 0, targetPort: 0, flowRate: 1, active: true });
+    for (const id of ['a', 'b']) {
+      graph.addEdge({ id, source: 'save', target: 'chart', sourcePort: 0, targetPort: 0, flowRate: 1, active: true });
+      graph.setEdgeKind(id, 'signal');
+    }
+    graph.updateNodeConfig('chart', {
+      ports: [
+        { id: 'p1', metric: 'value', edgeId: 'a', color: '#111111' },
+        { id: 'p2', metric: 'inflow', edgeId: 'b', color: '#222222', label: 'Pay in' },
+        { id: 'p3', metric: 'value', color: '#333333' },
+      ],
+    });
+    const engine = new SimEngine(graph);
+    for (let i = 0; i < 8; i++) engine.tick(1);
+    return { graph, engine };
+  }
+
+  it('draws one series per connected port, by its own color, name and reading', () => {
+    const { graph, engine } = board();
+    const series = progressSeries(graph.getNode('chart')!, graph, new SkinConfig(), (id) => engine.getNodeState(id));
+    expect(series.map((s) => [s.id, s.nodeId, s.edgeId, s.color, s.label])).toEqual([
+      ['p1', 'save', 'a', '#111111', 'Account'],
+      ['p2', 'save', 'b', '#222222', 'Pay in'],
+    ]);
+    const balance = Number(engine.getNodeState('save')?.balance ?? 0) / 100;
+    expect(series[0]!.current).toBe(balance);
+    expect(series[0]!.values.at(-1)).toBe(balance);
+    // Money in is each day's amount, so the figure of the last day, not the balance.
+    expect(series[1]!.current).toBe(series[1]!.values.at(-1));
+    expect(series[1]!.current).toBeLessThan(balance);
   });
 });

@@ -39,6 +39,7 @@ import { shapeCenter, flipPoints, type Point } from '../floor/bezier';
 import { SkinConfig } from '../skin/SkinConfig';
 import { getPortCapacity, isDockCompatible, applicableOutputCap, relevantOutputEdges } from '../core/nodes/portCapacity';
 import { progressWiringError } from '../core/nodes/progress';
+import { bindEdgeToPort, graphPortsOf, portsModeOf } from '../core/nodes/progressSections';
 import { isSideEdge, isSideLink } from '../core/nodes/margin';
 import { isMoodOnlyTarget } from '../core/nodes/command';
 import { freeCharacterSize, isMultiState } from '../skin/reactiveCharacter';
@@ -339,7 +340,11 @@ function defaultConfigFor(kind: NodeKind): Record<string, unknown> {
 const isMoodWire = (source: NodeKind, target: NodeKind): boolean => source === 'command' && isMoodOnlyTarget(target);
 
 const inputSlotsTaken = (graph: GraphModel, id: NodeId): number =>
-  graph.inputEdges(id).filter((e) => !isMoodWire(graph.getNode(e.source)?.kind ?? 'sink', graph.getNode(id)!.kind)).length;
+  // A Progress Graph with numbered ports is limited by its port count
+  // (progressWiringError), not by the three slots of the original graph.
+  portsModeOf(graph.getNode(id)?.config ?? {}) && graph.getNode(id)?.kind === 'progress'
+    ? 0
+    : graph.inputEdges(id).filter((e) => !isMoodWire(graph.getNode(e.source)?.kind ?? 'sink', graph.getNode(id)!.kind)).length;
 
 /** Market wiring: Agents only talk to an Order Book, which only listens. A
  * message when the pair can't be connected. */
@@ -2921,6 +2926,11 @@ export function App() {
       // styled copper, overriding whatever style tool happened to be
       // armed.
       graph.setEdgeKind(id, 'signal');
+      // A wire into a graph with numbered ports plugs into its first free port.
+      if (isObserver && portsModeOf(targetNode.config)) {
+        const live = new Set(graph.inputEdges(targetNodeId).map((e) => e.id));
+        graph.updateNodeConfig(targetNodeId, { ports: bindEdgeToPort(graphPortsOf(targetNode.config), id, live) });
+      }
       skinConfig.setEdgeSkin(id, { style: 'copper' });
       if (style) setArmedEdgeStyle(null);
     } else if (style) {

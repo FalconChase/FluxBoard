@@ -112,6 +112,30 @@ export function withNewPort(ports: GraphPort[]): GraphPort[] | null {
   return [...ports, { id: `p${n}`, color: DEFAULT_PORT_COLORS[ports.length % DEFAULT_PORT_COLORS.length]!, metric: 'value' }];
 }
 
+/** Whether the port list is unfolded (on the board and in the panel). */
+export const portsOpenOf = (config: Record<string, unknown>): boolean => config.portsOpen !== false;
+
+/** Plugs a new wire into the first port with no live wire, or into a new port
+ * when every one is taken. `liveEdgeIds` are the observer wires now into the
+ * graph, so a port whose wire was deleted counts as free. The list comes back
+ * unchanged when the wire already has a port or there is no room. */
+export function bindEdgeToPort(ports: GraphPort[], edgeId: string, liveEdgeIds: ReadonlySet<string>): GraphPort[] {
+  if (ports.some((p) => p.edgeId === edgeId)) return ports;
+  const free = ports.find((p) => !p.edgeId || !liveEdgeIds.has(p.edgeId));
+  if (free) return ports.map((p) => (p === free ? { ...p, edgeId } : p));
+  const grown = withNewPort(ports);
+  return grown ? grown.map((p, i) => (i === grown.length - 1 ? { ...p, edgeId } : p)) : ports;
+}
+
+/** The config patch that deletes a port and takes it out of every section. */
+export function withoutPort(config: Record<string, unknown>, portId: string): Record<string, unknown> {
+  const patch: Record<string, unknown> = { ports: graphPortsOf(config).filter((p) => p.id !== portId) };
+  if (Array.isArray(config.sections)) {
+    patch.sections = config.sections.map((s) => (isRecord(s) && Array.isArray(s.ports) ? { ...s, ports: s.ports.filter((p) => p !== portId) } : s));
+  }
+  return patch;
+}
+
 /** The source node a port reads: the origin of its live signal edge. */
 export function portSourceId(port: GraphPort, inputEdges: EdgeDef[]): NodeId | undefined {
   if (!port.edgeId) return undefined;

@@ -230,6 +230,8 @@ export const NATURAL_PORT_CAPACITY: Record<NodeKind, PortCapacity> = {
   /** Order Book: orders from Agents and desks, and signals; nothing out. */
   orderbook: { maxOutputs: 0 },
   // Up to three observer links in (progress.ts's MAX_TRACKED), nothing out.
+  // A graph switched to numbered ports lifts this: App.tsx's inputSlotsTaken
+  // skips it and progressWiringError caps it at MAX_PORTS instead.
   progress: { maxInputs: 3, maxOutputs: 0 },
   /** Currency Exchange: money in from either side, one path out per side.
    * Links to a Progress Graph are counted apart. */
