@@ -30,7 +30,7 @@ import { curveBetween, BezierPath, shapeCenter, translatePoints, rotatePoints, t
 import type { SkinConfig } from '../skin/SkinConfig';
 import type { ObjectRegistry } from '../skin/ObjectRegistry';
 import { darkenHex } from '../skin/canvasUtil';
-import { drawNode, drawNodeLockBadge, drawNodeSelectionRing, readoutOf } from '../skin/nodeSkin';
+import { drawNode, drawNodeLockBadge, drawNodeSelectionRing, nodeSkinDefaults, readoutOf } from '../skin/nodeSkin';
 import {
   ORDER_COLORS,
   cardHandlePoint,
@@ -52,6 +52,8 @@ import { syncPortDots, type PortDotSignatures } from './portDotsSync';
 import { drawPortDots, drawSectionGrips, drawSectionsCard } from '../skin/sectionsSkin';
 import { drawFxCard } from '../skin/fxSkin';
 import { progressHistory } from '../core/nodes/progress';
+import { collectorSettings } from '../core/nodes/collector';
+import { COLLECTOR_LIGHT, TRUNK_COLOR, collectorDots, drawCollector, drawFibre, drawPulses, isPointInCollector } from '../skin/collectorDraw';
 import { marginView, type Liquidation } from '../core/nodes/margin';
 import { marketRoute } from '../core/nodes/desk';
 import type { Market } from '../core/market';
@@ -1268,6 +1270,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         if (n.kind === 'station') {
           const wall = wallsOf(commuteBoard().stations).find((w) => w.id === n.id)!;
           if (worldPoint.x >= wall.x && worldPoint.x <= wall.x + wall.w && worldPoint.y >= wall.y && worldPoint.y <= wall.y + wall.h) return n.id;
+        } else if (n.kind === 'collector') {
+          if (isPointInCollector(worldPoint, pos)) return n.id;
         } else if (n.kind === 'tank') {
           if (Math.abs(worldPoint.x - pos.x) <= TANK_W / 2 && Math.abs(worldPoint.y - pos.y) <= TANK_H / 2) return n.id;
         } else if (isPointInOctagon(worldPoint, octagonVertices(pos, NODE_RADIUS))) return n.id;
@@ -2154,6 +2158,21 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           }
           continue;
         }
+        // A wire at a collector is an optic fibre: a faint strand with pulses of
+        // light running along it while the simulation runs (or always, if its
+        // collector is set to). The pulses are drawn only; nothing moves.
+        const fibreEnds = [graph.getNode(edge.source), graph.getNode(edge.target)];
+        if (edge.edgeKind === 'signal' && fibreEnds.some((n) => n?.kind === 'collector')) {
+          const [from, to] = fibreEnds;
+          let color = TRUNK_COLOR;
+          if (to?.kind === 'progress') color = progressSeries(to, graph, skinConfig, (id) => engine.getNodeState(id)).find((s) => s.edgeId === edge.id)?.color ?? COLLECTOR_LIGHT;
+          else if (from?.kind !== 'collector' && from) color = nodeSkinDefaults[from.kind].fill;
+          const running = driver.isRunning();
+          const lit = running || fibreEnds.some((n) => n?.kind === 'collector' && collectorSettings(n.config).alwaysGlow);
+          drawFibre(ctx!, curve, camera, viewport, color, lit);
+          if (lit) drawPulses(ctx!, curve, camera, viewport, edge.id, color, running ? elapsedMs : nowMs);
+          continue;
+        }
         // A Progress Graph's observer link: dashes in its series' color.
         const graphNode = graph.getNode(edge.target);
         if (graphNode?.kind === 'progress') {
@@ -2506,7 +2525,16 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
               ? iconAnimator.continuous(elapsedMs)
               : iconAnimator.triggered(node.id, state, elapsedMs)
             : undefined;
-        if (node.kind === 'tank') {
+        if (node.kind === 'collector') {
+          const dots = collectorDots(pos);
+          const running = driver.isRunning();
+          drawCollector(ctx!, screen, camera.zoom, {
+            glow: running || collectorSettings(node.config).alwaysGlow,
+            clockMs: running ? elapsedMs : nowMs,
+            wired: dots.map((_, i) => floorLayout.isAnchorOccupied(node.id, 8 + i)),
+            dots: dots.map((p) => camera.worldToScreen(p, viewport)),
+          });
+        } else if (node.kind === 'tank') {
           drawTank(ctx!, node, state, screen, camera.zoom, {
             light: boardTone(canvasTheme.background).ink !== '#ece7da',
             background: canvasTheme.background,

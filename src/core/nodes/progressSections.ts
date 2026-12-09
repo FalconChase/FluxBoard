@@ -45,6 +45,9 @@ export interface GraphPort {
   metric: PortMetric;
   /** The signal edge plugged into this port; its source is what is read. */
   edgeId?: string;
+  /** When that wire comes from a Collector: the node whose reading this port
+   * takes. Without it, the nth port off a collector takes its nth strand. */
+  via?: string;
 }
 
 export type SectionMode = 'line' | 'stacked';
@@ -109,6 +112,7 @@ export function graphPortsOf(config: Record<string, unknown>): GraphPort[] {
       color: text(raw.color, DEFAULT_PORT_COLORS[index % DEFAULT_PORT_COLORS.length]!),
       metric: PORT_METRICS.find((m) => m === raw.metric) ?? 'value',
       ...(typeof raw.edgeId === 'string' && raw.edgeId ? { edgeId: raw.edgeId } : {}),
+      ...(typeof raw.via === 'string' && raw.via ? { via: raw.via } : {}),
     });
   }
   return out;

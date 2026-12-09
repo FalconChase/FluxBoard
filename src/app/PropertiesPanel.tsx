@@ -2,6 +2,7 @@ import { SECTORS, sectorInfo, stationSettings, storageSettings, type Flow } from
 import { MAX_BURST, burstMax, burstSize, variation } from '../core/nodes/burst';
 import { ItemIconSelect } from './ItemIconSelect';
 import { TankFields } from './TankFields';
+import { CollectorFields } from './CollectorFields';
 import { defaultNodeGlyph } from '../skin/nodeGlyphs';
 import { CURRENCIES } from '../core/money';
 import { FxFields } from './FxFields';
@@ -716,6 +717,7 @@ function NodeProperties({
       {node.kind === 'account' && <AccountFields node={node} onChange={patch} graph={graph} objectRegistry={objectRegistry} />}
       {node.kind === 'desk' && <DeskFields node={node} graph={graph} />}
       {node.kind === 'fx' && <FxFields node={node} graph={graph} onChange={patch} />}
+      {node.kind === 'collector' && <CollectorFields node={node} graph={graph} onChange={patch} />}
       {node.kind === 'tank' && <TankFields key={`tank-${node.id}`} node={node} onChange={patch} />}
       {node.kind === 'agent' && <AgentFields node={node} onChange={patch} graph={graph} getNodeState={getNodeState} onCommand={(verb) => onMarketCommand(nodeId, verb)} />}
       {node.kind === 'orderbook' && <OrderBookFields node={node} onChange={patch} graph={graph} onCommand={(verb) => onMarketCommand(nodeId, verb)} />}

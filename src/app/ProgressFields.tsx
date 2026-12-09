@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { GraphModel } from '../core/GraphModel';
 import { MARKET_UNITS } from '../core/market';
+import { collectorStrands } from '../core/nodes/collector';
 import { MAX_DAYS, MAX_TRACKED } from '../core/nodes/progress';
 import { COLUMN_WIDTH, cardThemeOf, MAX_MARKERS, MAX_PORTS, MAX_SECTIONS, PORT_METRICS, SECTION_HEIGHT, columnWidthOf, graphMarkersOf, graphPortsOf, graphSectionsOf, migrateToPorts, portLabel, portsModeOf, portsOpenOf, sectionsModeOf, windowPeriodsOf, withNewPort, withNewSection, withoutPort, wouldCreateCycle, type GraphMarker, type GraphPort, type GraphSection, type PortMetric } from '../core/nodes/progressSections';
 import type { RuntimeState } from '../core/NodeRuntimeState';
@@ -54,6 +55,15 @@ export function ProgressFields({
   const linkName = (edgeId: string): string => {
     const source = graph.getNode(links.find((e) => e.id === edgeId)?.source ?? '');
     return source ? `${skinConfig.getNodeIcon(source.id)?.label?.trim() || nodeKindLabel(source.kind)} (${source.id})` : '';
+  };
+  const nodeName = (id: NodeId): string => {
+    const n = graph.getNode(id);
+    return n ? `${skinConfig.getNodeIcon(n.id)?.label?.trim() || nodeKindLabel(n.kind)} (${n.id})` : id;
+  };
+  /** The nodes a collector wire carries, when `edgeId` comes from one. */
+  const strandsOf = (edgeId: string): NodeId[] | undefined => {
+    const from = graph.getNode(links.find((e) => e.id === edgeId)?.source ?? '');
+    return from?.kind === 'collector' ? collectorStrands(from.id, { node: (id) => graph.getNode(id), inputs: (id) => graph.inputEdges(id) }) : undefined;
   };
   const setPorts = (next: GraphPort[]): void => onChange({ ports: next });
   const setPort = (id: string, patch: Partial<GraphPort>): void => setPorts(ports.map((p) => (p.id === id ? { ...p, ...patch } : p)));
@@ -223,9 +233,22 @@ export function ProgressFields({
                       ))}
                     </select>
                   </div>
+                  {linked && strandsOf(linked) && (
+                    <select aria-label={`Strand of ${name}`} value={port.via ?? ''} style={{ ...inputStyle, marginTop: 4 }} onChange={(e) => setPort(port.id, { via: e.target.value || undefined })}>
+                      <option value="">Next strand in order</option>
+                      {strandsOf(linked)!.map((id) => (
+                        <option key={id} value={id}>
+                          {nodeName(id)}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   {linked && (
                     <div style={{ fontSize: 11, color: theme.text3, marginTop: 3 }}>
-                      reads {linkName(linked)}
+                      reads {(() => {
+                        const read = series.find((x) => x.id === port.id)?.nodeId;
+                        return read && strandsOf(linked) ? nodeName(read) : linkName(linked);
+                      })()}
                       {(() => {
                         const s = series.find((x) => x.id === port.id);
                         return s ? ` · now ${formatAmount(s.current, s.money ? symbol : '')}` : '';

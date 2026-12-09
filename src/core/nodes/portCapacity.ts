@@ -239,6 +239,8 @@ export const NATURAL_PORT_CAPACITY: Record<NodeKind, PortCapacity> = {
   /** Chamber node: money in at a Payroll window, out of a Cashier. */
   station: {},
   tank: {},
+  /** Collector: signal wires only, no items; it has its own wiring dots, so no count here. */
+  collector: {},
   /** Operation (build prompt, 2026-09-17): exactly 2 signal-in ports
    * (Input A, Input B — build prompt's own explicit "no more than two
    * inputs per node" non-goal), no real item port at all. 3 outputs,

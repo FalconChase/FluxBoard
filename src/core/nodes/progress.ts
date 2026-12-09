@@ -3,7 +3,8 @@ import type { EdgeDef, NodeDef, NodeId, NodeKind } from '../types';
 import { debtOwed } from './debt';
 import { fxRate } from './fx';
 import type { NodeBehavior, PerTickHook } from './contract';
-import { MAX_PORTS, graphPortsOf, portSourceId, portsModeOf } from './progressSections';
+import { MAX_PORTS, graphPortsOf, portsModeOf } from './progressSections';
+import { COLLECTOR_KIND, portReader } from './collector';
 
 /**
  * Progress / Balance Graph: a recorder for up to MAX_TRACKED other
@@ -106,6 +107,8 @@ export function trackingEdges(inputEdges: EdgeDef[]): EdgeDef[] {
 export function progressWiringError(source: NodeDef, target: NodeDef, targetInputs: EdgeDef[]): string | undefined {
   if (source.kind === 'progress') return 'A Progress Graph only listens — draw the link from the node you want to track INTO the graph.';
   if (target.kind !== 'progress') return undefined;
+  // A collector's strands are the readings; the graph needs numbered ports to take them.
+  if (source.kind === COLLECTOR_KIND) return portsModeOf(target.config) ? (targetInputs.length >= MAX_PORTS ? `A Progress Graph has up to ${MAX_PORTS} ports.` : undefined) : 'A Collector feeds a graph with numbered ports: turn them on first.';
   if (!isTrackableKind(source.kind)) return 'A Progress Graph tracks Accounts, Yields, Debts, Silos, Allocators, Counters, Sinks, Operations or Currency Exchanges.';
   // A graph with numbered ports may read one node on several ports (say, what
   // came in and what went out), so only its port count limits it.
@@ -204,8 +207,10 @@ const observe: PerTickHook = (node, state, _outputEdges, _dt, _makeItemId, ctx) 
   const inputEdges = ctx?.getInputEdges?.(node.id) ?? [];
   if (portsModeOf(node.config)) {
     // Numbered ports: the record is kept per port, so one node can fill several.
-    for (const port of graphPortsOf(node.config)) {
-      const sourceId = portSourceId(port, inputEdges);
+    const ports = graphPortsOf(node.config);
+    const board = { node: (id: NodeId) => ctx?.getNode(id), inputs: (id: NodeId) => ctx?.getInputEdges?.(id) ?? [] };
+    for (const port of ports) {
+      const sourceId = portReader(port, ports, inputEdges, board);
       const source = sourceId ? ctx?.getNode(sourceId) : undefined;
       if (source && isTrackableKind(source.kind)) values.set(port.id, trackedValue(source, ctx?.getNodeState(source.id) ?? {}, history.money[port.id]));
     }

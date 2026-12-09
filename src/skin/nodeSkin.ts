@@ -77,9 +77,10 @@ export const nodeSkinDefaults: Record<NodeKind, NodeSkinDefaults> = {
   fx: { fill: '#9d174d', stroke: '#500724', icon: nodeIcons.fx },
   station: { fill: '#a21caf', stroke: '#701a75', icon: nodeIcons.station },
   tank: { fill: '#0f766e', stroke: '#115e59', icon: nodeIcons.buffer },
+  collector: { fill: '#134e4a', stroke: '#5eead4', icon: nodeIcons.progress },
 };
 
-const KIND_LABELS: Partial<Record<NodeKind, string>> = { orderbook: 'order book', progress: 'progress graph', desk: 'trading desk', fx: 'currency exchange', station: 'chamber node' };
+const KIND_LABELS: Partial<Record<NodeKind, string>> = { orderbook: 'order book', progress: 'progress graph', desk: 'trading desk', fx: 'currency exchange', station: 'chamber node', collector: 'collector' };
 
 /** A kind's name as the editor shows it. */
 export const nodeKindLabel = (kind: NodeKind): string => KIND_LABELS[kind] ?? kind;

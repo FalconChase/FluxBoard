@@ -38,7 +38,9 @@ import type { EdgeId, NodeId, NodeKind } from '../core/types';
 import { shapeCenter, flipPoints, type Point } from '../floor/bezier';
 import { SkinConfig } from '../skin/SkinConfig';
 import { getPortCapacity, isDockCompatible, applicableOutputCap, relevantOutputEdges } from '../core/nodes/portCapacity';
-import { progressWiringError } from '../core/nodes/progress';
+import { isTrackableKind, progressWiringError } from '../core/nodes/progress';
+import { collectorWiringError } from '../core/nodes/collector';
+import { collectorDots } from '../skin/collectorDraw';
 import { bindEdgeToPort, graphPortsOf, portsModeOf } from '../core/nodes/progressSections';
 import { FIRST_PORT_DOT } from './portDotsSync';
 import { portDotsOf } from '../skin/sectionsCard';
@@ -326,6 +328,8 @@ function defaultConfigFor(kind: NodeKind): Record<string, unknown> {
       return { symbol: 'ACME', startPrice: 100, candleTicks: 4, simulator: false, chartStyle: 'candles', showDepth: true, cardView: 'both', ladderStyle: 'blocks', ladderLayout: 'vertical', cardSide: 'above', currencyLabel: 'dollar' };
     case 'station':
       return { sector: 'commercial' };
+    case 'collector':
+      return { alwaysGlow: false };
     case 'tank':
       return { tankMode: 'liquid', capacity: 100, initialLevel: 0, fillColor: '#10b981', showRuler: true, unitLabel: 'mL' };
     case 'fx':
@@ -600,6 +604,7 @@ export function App() {
   // A graph with numbered ports has a wiring dot per port, past the eight.
   floorLayout.extraAnchors = (id, center) => {
     const node = graph.getNode(id);
+    if (node?.kind === 'collector') return { points: collectorDots(center), open: true, only: true, nearest: true };
     const dots = node && portDotsOf(node, center);
     return dots && { points: dots.points, open: dots.open };
   };
@@ -2828,7 +2833,10 @@ export function App() {
     const sourceNode = graph.getNode(sourceNodeId);
     const targetNode = graph.getNode(targetNodeId);
     if (!sourceNode || !targetNode) return undefined;
-    const marketError = marketWiringError(sourceNode.kind, targetNode.kind) ?? progressWiringError(sourceNode, targetNode, graph.inputEdges(targetNodeId));
+    const marketError =
+      marketWiringError(sourceNode.kind, targetNode.kind) ??
+      progressWiringError(sourceNode, targetNode, graph.inputEdges(targetNodeId)) ??
+      collectorWiringError(sourceNode, targetNode, { node: (id) => graph.getNode(id), inputs: (id) => graph.inputEdges(id) }, isTrackableKind);
     if (marketError) {
       flashMessage(marketError);
       return undefined;
@@ -2873,7 +2881,8 @@ export function App() {
     // Operation's own connectivity rule (build prompt "Operation
     // Node," 2026-09-17) — checked alongside the Sensor/Command
     // copper rules above, same "closed, easy-to-extend list" shape.
-    const isObserver = targetNode.kind === 'progress';
+    // A graph, or a collector gathering readings for one: both only listen.
+    const isObserver = targetNode.kind === 'progress' || targetNode.kind === 'collector';
     const touchesOperation = !isObserver && (sourceNode.kind === 'operation' || targetNode.kind === 'operation');
     if (touchesOperation && (!isOperationCompatible(sourceNode.kind) || !isOperationCompatible(targetNode.kind))) {
       flashMessage('An Operation node only connects via a copper wire, to a Counter, a Buffer, a Source, a Time node, another Operation node, or a Sensor.');
@@ -3797,7 +3806,10 @@ export function App() {
     const sourceNode = graph.getNode(sourceNodeId);
     const targetNode = graph.getNode(targetNodeId);
     if (!sourceNode || !targetNode) return;
-    const marketError = marketWiringError(sourceNode.kind, targetNode.kind) ?? progressWiringError(sourceNode, targetNode, graph.inputEdges(targetNodeId));
+    const marketError =
+      marketWiringError(sourceNode.kind, targetNode.kind) ??
+      progressWiringError(sourceNode, targetNode, graph.inputEdges(targetNodeId)) ??
+      collectorWiringError(sourceNode, targetNode, { node: (id) => graph.getNode(id), inputs: (id) => graph.inputEdges(id) }, isTrackableKind);
     if (marketError) {
       flashMessage(`Can't convert — ${marketError}`);
       return;
@@ -3833,7 +3845,8 @@ export function App() {
     // Operation's own connectivity rule (build prompt "Operation
     // Node," 2026-09-17) — same check as handleCreateEdge above, so a
     // sketch can't route around it.
-    const isObserver = targetNode.kind === 'progress';
+    // A graph, or a collector gathering readings for one: both only listen.
+    const isObserver = targetNode.kind === 'progress' || targetNode.kind === 'collector';
     const touchesOperation = !isObserver && (sourceNode.kind === 'operation' || targetNode.kind === 'operation');
     if (touchesOperation && (!isOperationCompatible(sourceNode.kind) || !isOperationCompatible(targetNode.kind))) {
       flashMessage("Can't convert — an Operation node only connects via a copper wire, to a Counter, a Buffer, a Source, a Time node, another Operation node, or a Sensor.");
@@ -3977,7 +3990,12 @@ export function App() {
       // Operation's own connectivity rule (build prompt "Operation
       // Node," 2026-09-17) — same check as the single-sketch
       // conversion above.
-      const isObserver = targetNode.kind === 'progress';
+      // A graph, or a collector gathering readings for one: both only listen.
+      const isObserver = targetNode.kind === 'progress' || targetNode.kind === 'collector';
+      if (collectorWiringError(sourceNode, targetNode, { node: (id) => graph.getNode(id), inputs: (id) => graph.inputEdges(id) }, isTrackableKind)) {
+        skippedIncompatible++;
+        continue;
+      }
       const touchesOperation = !isObserver && (sourceNode.kind === 'operation' || targetNode.kind === 'operation');
       if (touchesOperation && (!isOperationCompatible(sourceNode.kind) || !isOperationCompatible(targetNode.kind))) {
         skippedIncompatible++;

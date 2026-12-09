@@ -28,10 +28,6 @@ const CHAMBER_PORT_X: Record<number, number> = { 3: -45, 5: -27, 6: -9, 2: 9, 7:
 const CHAMBER_STUB = 18;
 const SKY_STUB = 34;
 
-/** Which way a route leaves a dot. The extra dots (numbered from 8) sit on a
- * card's left edge, so routes come out of them to the west. */
-const anchorDirection = (index: number): Point => octagonPortDirection(index >= OCTAGON_PORT_COUNT ? 4 : index);
-
 interface EdgeAnchors {
   sourceNodeId: NodeId;
   sourceAnchor: number;
@@ -184,13 +180,18 @@ export class FloorLayout {
    * (Falcon, 2026-09-03: max 8 connections per node, one per side). */
   hasFreeAnchorSlot(nodeId: NodeId): boolean {
     const used = this.nodeAnchorUsage.get(nodeId);
-    return !used || used.size < (this.isChamber(nodeId) ? OCTAGON_PORT_COUNT - 2 : OCTAGON_PORT_COUNT) + this.extraDots(nodeId).length;
+    const center = this.nodePositions.get(nodeId);
+    const extra = center && this.extraAnchors(nodeId, center);
+    const base = extra?.only ? 0 : this.isChamber(nodeId) ? OCTAGON_PORT_COUNT - 2 : OCTAGON_PORT_COUNT;
+    return !used || used.size < base + (extra ? extra.points.length : 0);
   }
 
   /** Wiring dots a node has beyond its eight (a graph with numbered ports has
    * one per port), numbered from 8. `open` false means they are folded away:
-   * every dot sits on one spot and cannot be aimed at. */
-  extraAnchors: (nodeId: NodeId, center: Point) => { points: Point[]; open: boolean } | undefined = () => undefined;
+   * every dot sits on one spot and cannot be aimed at. `only`: the node has
+   * no octagon anchors at all (a collector). `nearest`: a wire takes the free
+   * dot nearest its other end, not the first free one. */
+  extraAnchors: (nodeId: NodeId, center: Point) => { points: Point[]; open: boolean; only?: boolean; nearest?: boolean } | undefined = () => undefined;
 
   private extraDots(nodeId: NodeId): Point[] {
     const center = this.nodePositions.get(nodeId);
@@ -206,7 +207,18 @@ export class FloorLayout {
   /** East and west (ports 0 and 4) are a chamber's side walls. */
   private portAllowed(nodeId: NodeId, index: number): boolean {
     if (index >= OCTAGON_PORT_COUNT) return index - OCTAGON_PORT_COUNT < this.extraDots(nodeId).length;
+    const center = this.nodePositions.get(nodeId);
+    if (center && this.extraAnchors(nodeId, center)?.only) return false;
     return !this.isChamber(nodeId) || index % 4 !== 0;
+  }
+
+  /** Which way a route leaves a dot. An extra dot (numbered from 8) sits at
+   * the side of its node, and a route leaves it away from the node: west off a
+   * card's left edge, east off the right side of a collector. */
+  private anchorDirection(nodeId: NodeId, index: number, point: Point): Point {
+    if (index < OCTAGON_PORT_COUNT) return octagonPortDirection(index);
+    const center = this.nodePositions.get(nodeId);
+    return octagonPortDirection(center && point.x > center.x ? 0 : 4);
   }
 
   private portPoint(nodeId: NodeId, center: Point, index: number): Point {
@@ -289,10 +301,26 @@ export class FloorLayout {
     if (!center) return undefined;
     if (this.isChamber(nodeId)) return this.chamberPort(nodeId, towardPoint);
     const used = this.nodeAnchorUsage.get(nodeId);
-    // A graph with numbered ports takes its wires on those dots first.
-    if (!octagonOnly) {
-      const extras = this.extraDots(nodeId).length;
-      for (let i = 0; i < extras; i++) if (!used?.has(OCTAGON_PORT_COUNT + i)) return OCTAGON_PORT_COUNT + i;
+    // A graph with numbered ports takes its wires on those dots first; a
+    // collector, which has nothing else, on the dot nearest the other end.
+    const extra = this.extraAnchors(nodeId, center);
+    if (extra && !octagonOnly) {
+      let pick: number | undefined;
+      let best = Infinity;
+      for (let i = 0; i < extra.points.length; i++) {
+        if (used?.has(OCTAGON_PORT_COUNT + i)) continue;
+        if (!extra.nearest) {
+          pick = i;
+          break;
+        }
+        const d = Math.hypot(extra.points[i]!.x - towardPoint.x, extra.points[i]!.y - towardPoint.y);
+        if (d < best) {
+          best = d;
+          pick = i;
+        }
+      }
+      if (pick !== undefined) return OCTAGON_PORT_COUNT + pick;
+      if (extra.only) return undefined;
     }
     let best: number | undefined;
     let bestDist = Infinity;
@@ -505,9 +533,9 @@ export class FloorLayout {
     return computeRouteWaypoints({
       edgeId,
       sourceNodeId: anchors.sourceNodeId,
-      sourceAnchor: { point: fromPoint, direction: anchorDirection(anchors.sourceAnchor) },
+      sourceAnchor: { point: fromPoint, direction: this.anchorDirection(anchors.sourceNodeId, anchors.sourceAnchor, fromPoint) },
       targetNodeId: anchors.targetNodeId,
-      targetAnchor: { point: toPoint, direction: anchorDirection(anchors.targetAnchor) },
+      targetAnchor: { point: toPoint, direction: this.anchorDirection(anchors.targetNodeId, anchors.targetAnchor, toPoint) },
       siblingEdges: this.pcbSiblingEdges(edgeId),
       obstacles: this.pcbObstacles(anchors.sourceNodeId, anchors.targetNodeId),
       breakoutStubLength: DEFAULT_BREAKOUT_STUB_LENGTH,

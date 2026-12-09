@@ -7,6 +7,7 @@ import type { GraphModel } from '../core/GraphModel';
 import { MARKET_UNITS, marketSymbol } from '../core/market';
 import { flowBuckets, progressHistory, trackedValue, trackingEdges, windowStart, type ProgressHistory } from '../core/nodes/progress';
 import { graphPortsOf, portsModeOf } from '../core/nodes/progressSections';
+import { portReader } from '../core/nodes/collector';
 import type { RuntimeState } from '../core/NodeRuntimeState';
 import type { NodeDef, NodeId } from '../core/types';
 import type { Point } from '../floor/bezier';
@@ -176,9 +177,12 @@ function portSeries(
   const inputs = graph.inputEdges(node.id);
   const kindSeen = new Map<string, number>();
   const out: ProgressSeries[] = [];
-  for (const port of graphPortsOf(node.config)) {
+  const ports = graphPortsOf(node.config);
+  const board = { node: (id: NodeId) => graph.getNode(id), inputs: (id: NodeId) => graph.inputEdges(id) };
+  for (const port of ports) {
     const edge = inputs.find((e) => e.id === port.edgeId && e.active && e.edgeKind === 'signal');
-    const source = edge ? graph.getNode(edge.source) : undefined;
+    const readerId = portReader(port, ports, inputs, board);
+    const source = readerId ? graph.getNode(readerId) : undefined;
     if (!edge || !source) continue;
     const icon = skinConfig.getNodeIcon(source.id);
     const kind = source.kind === 'buffer' ? 'Silo' : capitalize(nodeKindLabel(source.kind));
