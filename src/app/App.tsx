@@ -11,7 +11,7 @@ import { findMap } from '../skin/maps';
 import { nodeKindLabel } from '../skin/nodeSkin';
 import { MAX_ORDER_BOOKS, nextCompany, MARKET_VERBS, PACE_VERBS, isPaceVerb, type MarketVerb, type PaceVerb } from '../core/market';
 import { NameProjectDialog, SaveTemplateDialog } from './TemplateDialogs';
-import { aspectLabel, cloneFromTemplate, saveTemplate, templateData, type Template, type TemplateCamera } from './templates';
+import { aspectLabel, cloneFromTemplate, detectStyle, saveTemplate, templateData, type Template, type TemplateCamera, type TemplateStyle } from './templates';
 import { CursorStore, ViewStore } from './cursorStore';
 import { createExportAudio, recordingEnd, type ExportAudio, type RecordingEnd } from './exportAudio';
 import { SFX_SILENT, SfxLimiter, SfxTrack, nodeSfx, sfxDurationSec, sfxSamples } from '../skin/sfx';
@@ -2301,7 +2301,7 @@ export function App() {
 
   type TemplateDialog =
     | { kind: 'hub'; tab: HubTab }
-    | { kind: 'save'; defaultName: string; thumbnail: string; format: VideoFormat; camera: TemplateCamera | undefined }
+    | { kind: 'save'; defaultName: string; style: TemplateStyle; thumbnail: string; format: VideoFormat; camera: TemplateCamera | undefined }
     | { kind: 'name'; projectId: string; defaultName: string };
   const [templateDialog, setTemplateDialog] = useState<TemplateDialog | null>(null);
 
@@ -2340,13 +2340,13 @@ export function App() {
     const camera = fluxCanvasRef.current?.getCameraSnapshot() ?? undefined;
     updateSelection(null);
     const thumbnail = await captureThumbnail();
-    setTemplateDialog({ kind: 'save', defaultName, thumbnail, format: videoFormat, camera });
+    setTemplateDialog({ kind: 'save', defaultName, style: detectStyle(projectSnapshot()), thumbnail, format: videoFormat, camera });
   }
 
-  async function confirmSaveTemplate(from: Extract<TemplateDialog, { kind: 'save' }>, name: string, description: string): Promise<void> {
+  async function confirmSaveTemplate(from: Extract<TemplateDialog, { kind: 'save' }>, name: string, description: string, style: TemplateStyle): Promise<void> {
     setTemplateDialog(null);
     const ready = new Set(guideAudio.getClips().flatMap((c) => (c.status === 'ready' && c.path !== undefined ? [c.path] : [])));
-    const info = { description, format: from.format, thumbnail: from.thumbnail, createdAt: Date.now(), ...(from.camera ? { camera: from.camera } : {}) };
+    const info = { description, style, format: from.format, thumbnail: from.thumbnail, createdAt: Date.now(), ...(from.camera ? { camera: from.camera } : {}) };
     const ok = await saveTemplate(name, info, templateData(projectSnapshot(), ready));
     showSaveToast(ok ? { ok: true, text: `Saved template "${name}"` } : { ok: false, text: 'The template could not be saved' });
   }
@@ -4637,9 +4637,10 @@ export function App() {
       {templateDialog?.kind === 'save' && (
         <SaveTemplateDialog
           defaultName={templateDialog.defaultName}
+          defaultStyle={templateDialog.style}
           thumbnail={templateDialog.thumbnail}
           aspect={aspectLabel(templateDialog.format)}
-          onSave={(name, description) => void confirmSaveTemplate(templateDialog, name, description)}
+          onSave={(name, description, style) => void confirmSaveTemplate(templateDialog, name, description, style)}
           onCancel={() => setTemplateDialog(null)}
         />
       )}

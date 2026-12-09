@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from
 import { builtinTemplates } from './builtinTemplates';
 import { ConfirmDialog } from './ConfirmDialog';
 import { TrashIcon, iconButtonStyle } from './listRowStyles';
-import { aspectLabel, deleteTemplate, loadTemplates, type Template } from './templates';
+import { STYLE_DETAILS, TEMPLATE_STYLES, aspectLabel, deleteTemplate, loadTemplates, styleOf, type Template, type TemplateStyle } from './templates';
 import { theme } from './theme';
 
 /** Backdrop and panel shared by the template dialogs and the projects hub.
@@ -61,25 +61,29 @@ function Actions({ confirmLabel, disabled, onCancel }: { confirmLabel: string; d
 
 export function SaveTemplateDialog({
   defaultName,
+  defaultStyle,
   thumbnail,
   aspect,
   onSave,
   onCancel,
 }: {
   defaultName: string;
+  /** The shelf the board looks like it belongs on. */
+  defaultStyle: TemplateStyle;
   thumbnail: string;
   aspect: string;
-  onSave: (name: string, description: string) => void;
+  onSave: (name: string, description: string, style: TemplateStyle) => void;
   onCancel: () => void;
 }) {
   const [name, setName] = useState(defaultName);
   const [description, setDescription] = useState('');
+  const [style, setStyle] = useState<TemplateStyle>(defaultStyle);
   return (
     <Modal title="Save as template" width={380} onClose={onCancel}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (name.trim()) onSave(name.trim(), description.trim());
+          if (name.trim()) onSave(name.trim(), description.trim(), style);
         }}
         style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
       >
@@ -87,6 +91,16 @@ export function SaveTemplateDialog({
         <label style={fieldStyle}>
           Name
           <input autoFocus value={name} onChange={(e) => setName(e.target.value)} style={inputStyle} />
+        </label>
+        <label style={fieldStyle}>
+          Style
+          <select value={style} onChange={(e) => setStyle(e.target.value as TemplateStyle)} style={inputStyle}>
+            {TEMPLATE_STYLES.map((s) => (
+              <option key={s} value={s}>
+                {STYLE_DETAILS[s].label}
+              </option>
+            ))}
+          </select>
         </label>
         <label style={fieldStyle}>
           Description (optional)
@@ -127,6 +141,7 @@ export function TemplateGallery({ onUse, onConfirmingChange }: { onUse: (t: Temp
   const [custom, setCustom] = useState<Template[] | null>(null);
   const [doomed, setDoomed] = useState<Template | null>(null);
   const [error, setError] = useState('');
+  const [filter, setFilter] = useState<TemplateStyle | 'all'>('all');
   useEffect(() => {
     void loadTemplates().then(setCustom);
   }, []);
@@ -157,14 +172,32 @@ export function TemplateGallery({ onUse, onConfirmingChange }: { onUse: (t: Temp
     </div>
   );
 
+  const all = useMemo(() => [...(custom ?? []), ...builtins], [custom, builtins]);
+  const shown = TEMPLATE_STYLES.filter((s) => filter === 'all' || filter === s);
+  const count = (s: TemplateStyle | 'all'): number => (s === 'all' ? all.length : all.filter((t) => styleOf(t) === s).length);
+
   return (
     <>
-      <div style={headingStyle}>My templates</div>
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }} role="tablist" aria-label="Template style">
+        {(['all', ...TEMPLATE_STYLES] as const).map((s) => (
+          <button key={s} type="button" role="tab" aria-selected={filter === s} onClick={() => setFilter(s)} style={{ ...chipStyle, ...(filter === s ? chipOnStyle : {}) }}>
+            {s === 'all' ? 'All' : STYLE_DETAILS[s].label} <span style={{ opacity: 0.7 }}>{count(s)}</span>
+          </button>
+        ))}
+      </div>
       {custom === null && <div style={noteStyle}>Loading…</div>}
-      {custom?.length === 0 && <div style={noteStyle}>None yet. Use “Save Current as Template…” on any board.</div>}
-      {custom && custom.length > 0 && <div style={gridStyle}>{custom.map(card)}</div>}
-      <div style={headingStyle}>Built-in starters</div>
-      <div style={gridStyle}>{builtins.map(card)}</div>
+      {shown.map((s) => {
+        const here = all.filter((t) => styleOf(t) === s);
+        return (
+          <section key={s} aria-label={STYLE_DETAILS[s].label} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div>
+              <div style={headingStyle}>{STYLE_DETAILS[s].label}</div>
+              <div style={noteStyle}>{STYLE_DETAILS[s].blurb}</div>
+            </div>
+            {here.length === 0 ? <div style={noteStyle}>None yet. Use “Save Current as Template…” on a board of this style.</div> : <div style={gridStyle}>{here.map(card)}</div>}
+          </section>
+        );
+      })}
       {error && <div style={{ fontSize: 12, color: theme.danger }}>{error}</div>}
       {doomed && (
         <ConfirmDialog
@@ -221,6 +254,8 @@ const cardStyle: CSSProperties = {
   cursor: 'pointer',
   fontFamily: 'inherit',
 };
+const chipStyle: CSSProperties = { padding: '4px 11px', fontSize: 12, borderRadius: 14, border: `1px solid ${theme.borderStrong}`, background: theme.bgPanel2, color: theme.text1, cursor: 'pointer', fontFamily: 'inherit' };
+const chipOnStyle: CSSProperties = { background: theme.accent, color: '#fff', fontWeight: 600 };
 const headingStyle: CSSProperties = { fontSize: 11, fontWeight: 700, color: theme.text3, textTransform: 'uppercase', letterSpacing: 0.4 };
 export const noteStyle: CSSProperties = { fontSize: 11, color: theme.text3 };
 const badgeStyle: CSSProperties = { position: 'absolute', right: 4, top: 4, padding: '1px 6px', borderRadius: 8, background: 'rgba(0,0,0,0.7)', color: '#fff', fontSize: 10, fontWeight: 700 };

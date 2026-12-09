@@ -17,8 +17,32 @@ export interface TemplateCamera {
   viewH: number;
 }
 
+/** The four looks a video can be made in, and so the four shelves of the picker. */
+export const TEMPLATE_STYLES = ['classic', 'game', 'charts', 'combo'] as const;
+export type TemplateStyle = (typeof TEMPLATE_STYLES)[number];
+
+export const STYLE_DETAILS: Record<TemplateStyle, { label: string; blurb: string }> = {
+  classic: { label: 'Classic', blurb: 'The original set-up: economy nodes joined by routes on a white board, with basic charts.' },
+  game: { label: 'Game', blurb: 'The city look: chambers, floors, lifts, walking characters and flying routes.' },
+  charts: { label: 'Interactive Charts', blurb: 'Progress graphs with sections, fed by the same nodes and routes, through Collectors.' },
+  combo: { label: 'Game + Charts', blurb: 'A living city with live graphs reading it: the world and its numbers on one board.' },
+};
+
+export const isTemplateStyle = (v: unknown): v is TemplateStyle => TEMPLATE_STYLES.some((s) => s === v);
+
+/** Which shelf a board belongs on, from what is on it: chambers (or SkyCity)
+ * make it a game board, graphs and Collectors make it a chart board, both make
+ * it the combination. */
+export function detectStyle(saved: SavedFile): TemplateStyle {
+  const game = saved.settings?.skyCity === true || saved.nodes.some((n) => n.kind === 'station');
+  const charts = saved.nodes.some((n) => n.kind === 'progress' || n.kind === 'collector');
+  return game && charts ? 'combo' : game ? 'game' : charts ? 'charts' : 'classic';
+}
+
 export interface TemplateInfo {
   description: string;
+  /** Its shelf; boards saved before shelves existed are sorted by what is on them. */
+  style?: TemplateStyle;
   format: VideoFormat;
   /** Data URL of a small picture of the export frame. */
   thumbnail: string;
@@ -33,6 +57,8 @@ export interface Template {
   info: TemplateInfo;
   saved: SavedFile;
 }
+
+export const styleOf = (t: Template): TemplateStyle => t.info.style ?? detectStyle(t.saved);
 
 export function aspectLabel(format: VideoFormat): string {
   return format === 'short' ? '9:16' : format === 'youtube' ? '16:9' : 'Window';
@@ -75,6 +101,7 @@ export function parseTemplateText(text: string, id: string): Template | undefine
     saved: project.saved,
     info: {
       description: typeof info.description === 'string' ? info.description : '',
+      style: isTemplateStyle(info.style) ? info.style : detectStyle(project.saved),
       format: info.format !== undefined && info.format in VIDEO_FORMATS ? info.format : 'window',
       thumbnail: typeof info.thumbnail === 'string' && info.thumbnail.startsWith('data:image/') ? info.thumbnail : '',
       createdAt: typeof info.createdAt === 'number' ? info.createdAt : 0,
