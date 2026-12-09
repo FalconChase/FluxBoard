@@ -7,7 +7,7 @@
  * Each period's column goes through `drawColumn`, so another look (coins, a
  * liquid cylinder, glow) can be added later without touching the layout.
  */
-import type { GraphMarker, GraphPort, GraphSection, PeriodAxis, SectionResult } from '../core/nodes/progressSections';
+import type { GraphMarker, GraphPort, GraphSection, PeriodAxis, SectionLook, SectionResult } from '../core/nodes/progressSections';
 import type { Point } from '../floor/bezier';
 import { roundRectPath } from './canvasUtil';
 import { fit, formatAxis, text } from './progressSkin';
@@ -143,7 +143,135 @@ function drawPlainColumn({ ctx, edge, x, w, scale, bands }: ColumnArgs): void {
   }
 }
 
-const drawColumn = drawPlainColumn;
+/** Coins: each band is a stack of little discs, a partial one on top. */
+function drawCoinColumn({ ctx, edge, x, w, scale, bands }: ColumnArgs): void {
+  const width = Math.max(3, w * 0.74);
+  const left = x + (w - width) / 2;
+  let up = 0;
+  let down = 0;
+  for (const band of bands) {
+    if (band.value === 0) continue;
+    const from = band.value > 0 ? up : down;
+    const to = from + band.value;
+    if (band.value > 0) up = to;
+    else down = to;
+    const base = scale.yOf(from);
+    const px = Math.abs(scale.yOf(to) - base);
+    const dir = band.value > 0 ? -1 : 1;
+    const coin = Math.max(px / 160, Math.max(3, Math.min(8, width * 0.32)));
+    const count = Math.floor(px / coin);
+    const rest = px - count * coin;
+    const disc = (offset: number, h: number): void => {
+      const y = dir < 0 ? base - offset - h : base + offset;
+      ctx.beginPath();
+      ctx.roundRect(left, y + 0.4, width, Math.max(1, h - 0.8), Math.min(h / 2, 3));
+      ctx.fillStyle = band.color;
+      ctx.fill();
+      ctx.strokeStyle = edge;
+      ctx.lineWidth = 0.7;
+      ctx.stroke();
+      if (h >= 3) {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.38)';
+        ctx.fillRect(left + width * 0.18, y + 1.3, width * 0.64, 1);
+      }
+    };
+    for (let k = 0; k < count; k++) disc(k * coin, coin);
+    if (rest >= 1.5) disc(count * coin, rest);
+  }
+}
+
+/** Liquid: a glass cylinder per period, filled to the figure, with a meniscus. */
+function drawLiquidColumn({ ctx, x, w, scale, bands }: ColumnArgs): void {
+  const width = Math.max(4, w * 0.7);
+  const left = x + (w - width) / 2;
+  const cx = left + width / 2;
+  const cap = Math.min(width / 2, 6);
+  const topY = scale.yOf(scale.hi);
+  const zero = scale.zeroY;
+  // The glass: as tall as the section's scale.
+  ctx.beginPath();
+  ctx.roundRect(left, topY, width, Math.max(2, zero - topY), cap);
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.10)';
+  ctx.fill();
+  ctx.save();
+  ctx.clip();
+  let up = 0;
+  let down = 0;
+  let surface: { y: number; color: string } | undefined;
+  for (const band of bands) {
+    if (band.value === 0) continue;
+    const from = band.value > 0 ? up : down;
+    const to = from + band.value;
+    if (band.value > 0) up = to;
+    else down = to;
+    const y1 = scale.yOf(from);
+    const y2 = scale.yOf(to);
+    ctx.fillStyle = band.color;
+    ctx.fillRect(left, Math.min(y1, y2), width, Math.max(1, Math.abs(y1 - y2)));
+    if (band.value > 0) surface = { y: y2, color: band.color };
+  }
+  ctx.restore();
+  // Negative figures hang under the zero line, unglazed.
+  if (down < 0) {
+    ctx.fillStyle = bands.find((b) => b.value < 0)?.color ?? '#ef4444';
+    ctx.globalAlpha = 0.85;
+    ctx.fillRect(left, zero, width, Math.max(1, scale.yOf(down) - zero));
+    ctx.globalAlpha = 1;
+  }
+  if (surface) {
+    ctx.beginPath();
+    ctx.ellipse(cx, surface.y, width / 2, Math.min(3, width * 0.17), 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+    ctx.fill();
+  }
+  // Glass edge and a highlight down one side.
+  ctx.beginPath();
+  ctx.roundRect(left, topY, width, Math.max(2, zero - topY), cap);
+  ctx.strokeStyle = 'rgba(203, 213, 225, 0.55)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  if (zero - topY > cap * 3) {
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+    ctx.fillRect(left + width * 0.16, topY + cap, Math.max(1, width * 0.14), zero - topY - cap * 2);
+  }
+}
+
+/** Glow: bands of light, brighter in the core. */
+function drawGlowColumn({ ctx, x, w, scale, bands }: ColumnArgs): void {
+  const width = Math.max(2, w * 0.5);
+  const left = x + (w - width) / 2;
+  let up = 0;
+  let down = 0;
+  ctx.save();
+  for (const band of bands) {
+    if (band.value === 0) continue;
+    const from = band.value > 0 ? up : down;
+    const to = from + band.value;
+    if (band.value > 0) up = to;
+    else down = to;
+    const y1 = scale.yOf(from);
+    const y2 = scale.yOf(to);
+    const top = Math.min(y1, y2);
+    const height = Math.max(1, Math.abs(y1 - y2));
+    ctx.shadowColor = band.color;
+    ctx.shadowBlur = 10;
+    ctx.fillStyle = band.color;
+    ctx.globalAlpha = 0.8;
+    ctx.fillRect(left, top, width, height);
+    ctx.shadowBlur = 0;
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(left + width * 0.3, top, Math.max(1, width * 0.4), height);
+  }
+  ctx.restore();
+}
+
+const COLUMN_LOOKS: Record<SectionLook, (args: ColumnArgs) => void> = {
+  plain: drawPlainColumn,
+  coins: drawCoinColumn,
+  liquid: drawLiquidColumn,
+  glow: drawGlowColumn,
+};
 
 // ---- The card ------------------------------------------------------------------
 
@@ -228,7 +356,8 @@ export function drawSectionsCard(
       ctx.moveTo(L.gutter, y);
       ctx.lineTo(gridRight, y);
       ctx.stroke();
-      text(ctx, formatAxis(t, symbol), L.gutter - 4, y, 8, P.dim, 'right');
+      // The section's name and ratio sit at the top of the gutter: no figure over them.
+      if (y - rect.y > 30) text(ctx, formatAxis(t, symbol), L.gutter - 4, y, 8, P.dim, 'right');
     }
     ctx.strokeStyle = P.zero;
     ctx.beginPath();
@@ -239,7 +368,7 @@ export function drawSectionsCard(
 
     // Gutter: name, ratio, formula.
     text(ctx, fit(ctx, section.label.toUpperCase(), L.gutter - L.pad - 8, 10, 800), L.pad, rect.y + 12, 10, accent, 'left', 800);
-    text(ctx, `(${formatRatio(scale.ratio)}${section.ratio === undefined ? ' auto' : ''})`, L.pad, rect.y + 24, 9, P.dim, 'left', 600);
+    text(ctx, `(${formatRatio(scale.ratio)})`, L.pad, rect.y + 24, 9, P.dim, 'left', 600);
     section.ops.forEach((op, k) => {
       const refIndex = sections.findIndex((s) => s.id === op.section);
       const ref = sections[refIndex];
@@ -262,13 +391,18 @@ export function drawSectionsCard(
     ctx.beginPath();
     ctx.rect(L.gutter, rect.y, gridRight - L.gutter, rect.h);
     ctx.clip();
-    if (stacked) {
+    // Coins and liquid are columns, so a line section draws its total as one.
+    const asColumns = stacked || section.look === 'coins' || section.look === 'liquid';
+    if (asColumns) {
+      const drawColumn = COLUMN_LOOKS[section.look];
       for (let i = first; i <= last; i++) {
-        const bands = segments.flatMap((s) => (s.values[i] === null || s.values[i] === undefined ? [] : [{ color: s.key === 'ops' ? P.formulaBand : (portColor.get(s.key) ?? P.dim), value: s.values[i]! }]));
+        const bands = stacked
+          ? segments.flatMap((s) => (s.values[i] === null || s.values[i] === undefined ? [] : [{ color: s.key === 'ops' ? P.formulaBand : (portColor.get(s.key) ?? P.dim), value: s.values[i]! }]))
+          : total[i] === null || total[i] === undefined ? [] : [{ color: accent, value: total[i]! }];
         drawColumn({ ctx, edge: P.bandEdge, x: columnX(i, cw), w: cw, scale, bands });
       }
     } else {
-      drawLine(ctx, total, first, last, cw, scale, accent, section.curve, section.warnBelowZero);
+      drawLine(ctx, total, first, last, cw, scale, accent, section.curve, section.warnBelowZero, section.look === 'glow');
     }
     // A set ratio can leave a figure off the top: mark where it was cut.
     if (section.ratio !== undefined) {
@@ -387,6 +521,7 @@ function drawLine(
   color: string,
   curve: 'smooth' | 'step',
   warn: boolean,
+  glow = false,
 ): void {
   const from = Math.max(0, first - 1);
   const to = Math.min(total.length - 1, last + 1);
@@ -436,6 +571,16 @@ function drawLine(
     }
     trace();
     ctx.strokeStyle = warn && run.some((p) => p.v < 0) ? '#fca5a5' : color;
+    if (glow) {
+      // Neon: a soft wide halo, then the line itself.
+      ctx.save();
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 10;
+      ctx.globalAlpha = 0.5;
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      ctx.restore();
+    }
     ctx.lineWidth = 2;
     ctx.stroke();
     const end = run[run.length - 1]!;

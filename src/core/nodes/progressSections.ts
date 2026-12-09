@@ -51,6 +51,11 @@ export interface GraphPort {
 }
 
 export type SectionMode = 'line' | 'stacked';
+
+/** How a section's figures are drawn: flat, as stacks of coins, as liquid in a
+ * glass cylinder per period, or as neon light. */
+export const SECTION_LOOKS = ['plain', 'coins', 'liquid', 'glow'] as const;
+export type SectionLook = (typeof SECTION_LOOKS)[number];
 export type SectionCurve = 'smooth' | 'step';
 
 export interface SectionOp {
@@ -67,6 +72,7 @@ export interface GraphSection {
   ratio?: number;
   mode: SectionMode;
   curve: SectionCurve;
+  look: SectionLook;
   /** Drawn height in world units. */
   height: number;
   /** Ids of the ports it listens to. */
@@ -223,6 +229,7 @@ export function graphSectionsOf(config: Record<string, unknown>, ports: readonly
       ...(typeof raw.ratio === 'number' && Number.isFinite(raw.ratio) && raw.ratio > 0 ? { ratio: raw.ratio } : {}),
       mode: raw.mode === 'stacked' ? 'stacked' : 'line',
       curve: raw.curve === 'step' ? 'step' : 'smooth',
+      look: SECTION_LOOKS.find((l) => l === raw.look) ?? 'plain',
       height: Math.min(SECTION_HEIGHT.max, Math.max(SECTION_HEIGHT.min, height)),
       ports: Array.isArray(raw.ports) ? [...new Set(raw.ports.filter((p): p is string => typeof p === 'string' && portIds.has(p)))] : [],
       ops: [],
@@ -251,7 +258,7 @@ export function withNewSection(sections: GraphSection[]): GraphSection[] | null 
   const used = new Set(sections.map((s) => s.id));
   let n = 1;
   while (used.has(`s${n}`)) n++;
-  return [...sections, { id: `s${n}`, label: `Section ${sections.length + 1}`, mode: 'line', curve: 'smooth', height: SECTION_HEIGHT.default, ports: [], ops: [], accumulate: false, warnBelowZero: false }];
+  return [...sections, { id: `s${n}`, label: `Section ${sections.length + 1}`, mode: 'line', curve: 'smooth', look: 'plain', height: SECTION_HEIGHT.default, ports: [], ops: [], accumulate: false, warnBelowZero: false }];
 }
 
 /** Sections mode: the graph draws its card as stacked sections on one grid. */

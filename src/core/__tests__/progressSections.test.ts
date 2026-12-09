@@ -11,7 +11,7 @@ const node = (id: string, kind: NodeKind, config: Record<string, unknown> = {}):
 
 const port = (id: string, metric: GraphPort['metric'] = 'value'): GraphPort => ({ id, color: '#fff', metric });
 
-const section = (id: string, over: Partial<GraphSection> = {}): GraphSection => ({ id, label: id, mode: 'line', curve: 'smooth', height: 96, ports: [], ops: [], accumulate: false, warnBelowZero: false, ...over });
+const section = (id: string, over: Partial<GraphSection> = {}): GraphSection => ({ id, label: id, mode: 'line', curve: 'smooth', look: 'plain', height: 96, ports: [], ops: [], accumulate: false, warnBelowZero: false, ...over });
 
 const signalEdge = (id: string, source: string, active = true): EdgeDef => ({ id, source, target: 'chart', sourcePort: 0, targetPort: 0, flowRate: 1, active, edgeKind: 'signal' });
 
@@ -286,5 +286,15 @@ describe('the chart card on a ports graph', () => {
     // Money in is each day's amount, so the figure of the last day, not the balance.
     expect(series[1]!.current).toBe(series[1]!.values.at(-1));
     expect(series[1]!.current).toBeLessThan(balance);
+  });
+});
+
+describe('section look', () => {
+  it('is plain unless it names one of the four looks', () => {
+    const looks = graphSectionsOf(
+      { sections: [{ id: 'a', look: 'coins' }, { id: 'b', look: 'liquid' }, { id: 'c', look: 'glow' }, { id: 'd', look: 'sparkles' }, { id: 'e' }] },
+      [],
+    ).map((s) => s.look);
+    expect(looks).toEqual(['coins', 'liquid', 'glow', 'plain', 'plain']);
   });
 });

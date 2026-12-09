@@ -3,7 +3,7 @@ import type { GraphModel } from '../core/GraphModel';
 import { MARKET_UNITS } from '../core/market';
 import { collectorStrands } from '../core/nodes/collector';
 import { MAX_DAYS, MAX_TRACKED } from '../core/nodes/progress';
-import { COLUMN_WIDTH, cardThemeOf, MAX_MARKERS, MAX_PORTS, MAX_SECTIONS, PORT_METRICS, SECTION_HEIGHT, columnWidthOf, graphMarkersOf, graphPortsOf, graphSectionsOf, migrateToPorts, portLabel, portsModeOf, portsOpenOf, sectionsModeOf, windowPeriodsOf, withNewPort, withNewSection, withoutPort, wouldCreateCycle, type GraphMarker, type GraphPort, type GraphSection, type PortMetric } from '../core/nodes/progressSections';
+import { COLUMN_WIDTH, cardThemeOf, MAX_MARKERS, MAX_PORTS, MAX_SECTIONS, PORT_METRICS, SECTION_HEIGHT, SECTION_LOOKS, columnWidthOf, graphMarkersOf, graphPortsOf, graphSectionsOf, migrateToPorts, portLabel, portsModeOf, portsOpenOf, sectionsModeOf, windowPeriodsOf, withNewPort, withNewSection, withoutPort, wouldCreateCycle, type GraphMarker, type GraphPort, type GraphSection, type PortMetric } from '../core/nodes/progressSections';
 import type { RuntimeState } from '../core/NodeRuntimeState';
 import type { NodeDef, NodeId } from '../core/types';
 import { CARD_LIMITS, cardSideOf } from '../skin/marketSkin';
@@ -297,6 +297,15 @@ export function ProgressFields({
                   </select>
                 )}
               </div>
+              <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                <select aria-label={`Look of ${section.label}`} value={section.look} style={inputStyle} onChange={(e) => setSection(section.id, { look: SECTION_LOOKS.find((l) => l === e.target.value) ?? 'plain' })}>
+                  <option value="plain">Look: plain</option>
+                  <option value="coins">Look: coin stacks</option>
+                  <option value="liquid">Look: liquid cylinders</option>
+                  <option value="glow">Look: neon glow</option>
+                </select>
+              </div>
+              {section.mode === 'line' && (section.look === 'coins' || section.look === 'liquid') && <p style={hintStyle}>Coins and liquid draw one column per period, from this section's total.</p>}
               <div style={{ ...pairStyle, marginTop: 6 }}>
                 <Num label="Height" value={section.height} min={SECTION_HEIGHT.min} max={SECTION_HEIGHT.max} onCommit={(v) => setSection(section.id, { height: Math.round(v) })} />
                 <div style={{ flex: 1, minWidth: 0, marginBottom: 10 }}>

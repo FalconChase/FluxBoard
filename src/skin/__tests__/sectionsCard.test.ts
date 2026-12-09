@@ -241,3 +241,63 @@ describe('sections card grips and placement', () => {
     expect(a.x).toBeLessThan(100);
   });
 });
+
+describe('section looks', () => {
+  function board(sections: Record<string, unknown>[]): { engine: SimEngine; chart: NodeDef } {
+    const graph = new GraphModel();
+    graph.addNode(node('pay', 'salary', { amount: 100, periodPreset: 'custom', customDays: 1 }));
+    graph.addNode(node('save', 'account', { currencyLabel: 'peso' }));
+    graph.addNode(node('chart', 'progress'));
+    graph.addEdge({ id: 'pay-save', source: 'pay', target: 'save', sourcePort: 0, targetPort: 0, flowRate: 1, active: true });
+    for (const id of ['a', 'b']) {
+      graph.addEdge({ id, source: 'save', target: 'chart', sourcePort: 0, targetPort: 0, flowRate: 1, active: true });
+      graph.setEdgeKind(id, 'signal');
+    }
+    graph.updateNodeConfig('chart', { ports: [{ id: 'p1', metric: 'value', edgeId: 'a' }, { id: 'p2', metric: 'inflow', edgeId: 'b' }], sections });
+    const engine = new SimEngine(graph);
+    for (let i = 0; i < 20; i++) engine.tick(1);
+    return { engine, chart: graph.getNode('chart')! };
+  }
+  const sectionsWith = (look: string, mode: string) => [
+    { id: 's1', label: 'CASH', ports: ['p1'], mode, look },
+    { id: 's2', label: 'OUT', ports: ['p2'], mode: 'stacked', look },
+  ];
+  const recorder = () => {
+    const calls: string[] = [];
+    const ctx = new Proxy({} as Record<string, unknown>, {
+      get: (target, prop: string) => (prop === 'measureText' ? (t: string) => ({ width: t.length * 5 }) : prop in target ? target[prop] : (...args: unknown[]) => { calls.push(prop); void args; }),
+      set: (target, prop: string, value) => {
+        target[prop] = value;
+        return true;
+      },
+    }) as unknown as CanvasRenderingContext2D;
+    return { ctx, calls };
+  };
+
+  it.each(['plain', 'coins', 'liquid', 'glow'])('draws the %s look for a line section and a stacked one', (look) => {
+    for (const mode of ['line', 'stacked']) {
+      const { engine, chart } = board(sectionsWith(look, mode));
+      const state = engine.getNodeState('chart') ?? {};
+      const data = sectionsCardData(chart, state, '', 0);
+      expect(data.sections.map((s) => s.look)).toEqual([look, look]);
+      const { ctx, calls } = recorder();
+      const size = sectionsCardConfig(chart, state);
+      expect(() => drawSectionsCard(ctx, data, { x: 0, y: 0 }, 1, size.cardWidth as number, size.cardHeight as number)).not.toThrow();
+      expect(calls.length).toBeGreaterThan(20);
+    }
+  });
+
+  it('gives coins and liquid their own strokes: rounded discs, an ellipse surface', () => {
+    const coins = recorder();
+    const liquid = recorder();
+    for (const [look, rec] of [['coins', coins], ['liquid', liquid]] as const) {
+      const { engine, chart } = board(sectionsWith(look, 'stacked'));
+      const state = engine.getNodeState('chart') ?? {};
+      const size = sectionsCardConfig(chart, state);
+      drawSectionsCard(rec.ctx, sectionsCardData(chart, state, '', 0), { x: 0, y: 0 }, 1, size.cardWidth as number, size.cardHeight as number);
+    }
+    expect(coins.calls.filter((c) => c === 'roundRect').length).toBeGreaterThan(5);
+    expect(liquid.calls).toContain('ellipse');
+    expect(liquid.calls).toContain('clip');
+  });
+});
