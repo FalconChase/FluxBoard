@@ -91,6 +91,9 @@ export interface SectionsCardData {
   freezeColumn?: boolean;
   /** Index of the period still filling up (its last day not reached yet), drawn lighter. */
   openPeriod?: number;
+  /** The label under each period (days, weeks, months or dates), and the caption at the start of the axis. */
+  labels?: string[];
+  caption?: string;
   /** The "now" playhead, when shown. */
   playhead?: { x: number; day: number };
 }
@@ -624,8 +627,10 @@ export function drawSectionsCard(
     const x = columnX(i, cw) + cw / 2;
     // Not under the frozen first column.
     if (shift > 0.5 && x < shift + L.gutter + 6) continue;
-    text(ctx, i === 0 ? `Day ${p.from}` : String(p.from), x, bottom + 12, 9, P.dim, 'center');
+    text(ctx, data.labels?.[i] ?? (i === 0 ? `Day ${p.from}` : String(p.from)), x, bottom + 12, 9, P.dim, 'center');
   }
+  // What the axis counts (Day, Week, Month, Year, Date), at its start.
+  if (data.caption && periods.length > 0) text(ctx, data.caption, (shift > 0.5 ? shift : 0) + L.pad, bottom + 12, 9, P.dim, 'left', 700);
   if (periods.length === 0) text(ctx, 'Press Play to record', L.gutter + 14, rects[0] ? rects[0].y + rects[0].h / 2 : 40, 11, P.dim, 'left', 600);
   if (sections.length > 0 && sections.every((s) => s.ports.length === 0 && s.ops.length === 0)) text(ctx, 'Choose ports for a section', L.gutter + 14, rects[0]!.y + rects[0]!.h / 2 + 14, 10, P.dim, 'left', 600);
   ctx.restore();

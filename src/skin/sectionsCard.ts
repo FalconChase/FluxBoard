@@ -13,8 +13,11 @@ import {
   graphPortsOf,
   graphSectionsOf,
   legendEntries,
+  axisCaptionOf,
   axisOf,
   freezeColumnOf,
+  periodLabel,
+  viewUntilOf,
   portsModeOf,
   portsOpenOf,
   showPlayheadOf,
@@ -26,6 +29,7 @@ import type { RuntimeState } from '../core/NodeRuntimeState';
 import type { NodeDef } from '../core/types';
 import type { Point } from '../floor/bezier';
 import type { SectionsCardData } from './sectionsSkin';
+import type { GraphMarker } from '../core/nodes/progressSections';
 import { SECTION_LAYOUT, playheadX, sectionsCardSize } from './sectionsLayout';
 
 /** The node's config with its card's size filled in, for a graph in sections
@@ -48,12 +52,20 @@ export function openPeriodOf(axis: { periods: readonly { to: number }[] }, histo
 /** The "now" playhead: how far along the card it is (card units from its left)
  * and the last day recorded. Undefined before anything is recorded. */
 export function playheadOf(node: NodeDef, state: RuntimeState, projectPeriod = 1): { x: number; day: number } | undefined {
-  if (!sectionsModeOf(node.config)) return undefined;
+  if (!sectionsModeOf(node.config) || viewUntilOf(node.config) > 0) return undefined;
   const history = progressHistory(state);
   const day = history.days[history.days.length - 1];
   const axis = axisOf(node.config, history, projectPeriod);
   const x = day === undefined ? undefined : playheadX(axis.periods, day, columnWidthOf(node.config));
   return x === undefined || day === undefined ? undefined : { x, day };
+}
+
+/** A red flag on each day a section stopped the simulation (while that day is on the card). */
+function stopFlags(state: RuntimeState, axis: { periods: readonly { from: number; to: number }[] }): GraphMarker[] {
+  const stops = (state.stops as { day: number; label: string }[] | undefined) ?? [];
+  const last = axis.periods[axis.periods.length - 1]?.to ?? 0;
+  const first = axis.periods[0]?.from ?? 1;
+  return stops.filter((s) => s.day >= first && s.day <= last).map((s) => ({ day: s.day, label: `${s.label} hit its limit`, color: '#ef4444' }));
 }
 
 /** Everything drawSectionsCard needs, from the node and its runtime state. */
@@ -70,7 +82,9 @@ export function sectionsCardData(node: NodeDef, state: RuntimeState, symbol: str
     results: computeSections(sections, ports, history, axis),
     axis,
     columnWidth: columnWidthOf(node.config),
-    markers: graphMarkersOf(node.config),
+    markers: [...graphMarkersOf(node.config), ...stopFlags(state, axis)],
+    labels: axis.periods.map((p) => periodLabel(node.config, p.from, axis.period)),
+    caption: axisCaptionOf(node.config),
     symbol,
     elapsedMs,
     theme: cardThemeOf(node.config),

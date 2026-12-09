@@ -1883,6 +1883,24 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
 
     let lastZoomFrameMs = nowMs();
     const portDotSignatures: PortDotSignatures = new Map();
+    /** The last stop request seen from each graph, so only a new one holds the simulation. */
+    const stopSeen = new Map<string, number>();
+    /** A graph section told to stop the simulation has fallen to its limit: hold it. */
+    function holdForStopRequests(): void {
+      for (const node of graph.getAllNodes()) {
+        if (node.kind !== 'progress') continue;
+        const request = engine.getNodeState(node.id)?.stopRequest as { seq: number; day: number; labels: string[] } | undefined;
+        const seq = request?.seq ?? 0;
+        const before = stopSeen.get(node.id);
+        stopSeen.set(node.id, seq);
+        if (before === undefined || seq <= before || !request) continue;
+        if (driver.isRunning()) {
+          driver.pause();
+          onRunningChangeRef.current?.(false);
+        }
+        onConnectionRejectedRef.current?.(`Stopped on day ${request.day}: ${request.labels.join(', ')} hit the limit. Press Run to continue.`);
+      }
+    }
     function frame(nowMs: number): void {
       const profileStart = performance.now();
       onFrameRef.current?.();
@@ -1893,6 +1911,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       zoomEaseRef.current.step(camera, currentViewport(), sinceLastMs);
       lastZoomFrameMs = nowMs;
       driver.update(nowMs, itemSizeOf);
+      holdForStopRequests();
       reportView();
 
       if (lastFrameMs !== null) {

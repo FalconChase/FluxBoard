@@ -3,7 +3,7 @@ import type { EdgeDef, NodeDef, NodeId, NodeKind } from '../types';
 import { debtOwed } from './debt';
 import { fxRate } from './fx';
 import type { NodeBehavior, PerTickHook } from './contract';
-import { MAX_PORTS, graphPortsOf, portsModeOf } from './progressSections';
+import { MAX_PORTS, graphPortsOf, graphSectionsOf, portsModeOf, stopCheck } from './progressSections';
 import { COLLECTOR_KIND, portReader } from './collector';
 
 /**
@@ -245,7 +245,24 @@ const observe: PerTickHook = (node, state, _outputEdges, _dt, _makeItemId, ctx) 
   }
   // Nothing linked and nothing recorded: there is no history to keep.
   if (values.size === 0 && history.days.length === 0) return { newState: state, actions: [] };
-  return { newState: { ...state, history: recordReading(history, ctx?.getDay?.() ?? 1, values, portsModeOf(node.config) ? MAX_DAYS_SECTIONS : MAX_DAYS), ...(portsModeOf(node.config) ? { readers } : {}) }, actions: [] };
+  const day = ctx?.getDay?.() ?? 1;
+  const recorded = recordReading(history, day, values, portsModeOf(node.config) ? MAX_DAYS_SECTIONS : MAX_DAYS);
+  let stop: Record<string, unknown> = {};
+  if (portsModeOf(node.config)) {
+    // Sections told to stop the simulation: note the day one falls to its limit.
+    const sections = graphSectionsOf(node.config);
+    if (sections.some((s) => s.stopAt !== undefined)) {
+      const checked = stopCheck(sections, graphPortsOf(node.config), recorded, (state.stopArmed as Record<string, boolean> | undefined) ?? {});
+      stop = { stopArmed: checked.armed };
+      if (checked.hit.length > 0) {
+        const labels = checked.hit.map((id) => sections.find((s) => s.id === id)?.label ?? id);
+        const prior = (state.stops as { day: number; label: string }[] | undefined) ?? [];
+        const request = ((state.stopRequest as { seq: number } | undefined)?.seq ?? 0) + 1;
+        stop = { ...stop, stops: [...prior, ...labels.map((label) => ({ day, label }))].slice(-50), stopRequest: { seq: request, day, labels } };
+      }
+    } else if (state.stopArmed) stop = { stopArmed: {} };
+  }
+  return { newState: { ...state, history: recorded, ...(portsModeOf(node.config) ? { readers } : {}), ...stop }, actions: [] };
 };
 
 export const progressBehavior: NodeBehavior = { observe };

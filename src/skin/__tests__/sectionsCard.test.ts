@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { GraphModel } from '../../core/GraphModel';
 import { SimEngine } from '../../core/SimEngine';
 import type { NodeDef, NodeKind } from '../../core/types';
+import { progressHistory, recordReading } from '../../core/nodes/progress';
 import { marketCardRect } from '../marketSkin';
 import { openPeriodOf, playheadOf, sectionsCardConfig, sectionsCardData } from '../sectionsCard';
 import { SECTION_LAYOUT, formatRatio, playheadX, sectionExtent, sectionGripAt, sectionRects, sectionScale, sectionsCardSize, visibleColumns } from '../sectionsLayout';
@@ -450,5 +451,31 @@ describe('the stacked area shape', () => {
     const line = drawn('line', 'smooth');
     expect(line.texts).not.toContain('Labor');
     expect((area.size.cardHeight as number) - (line.size.cardHeight as number)).toBe(SECTION_LAYOUT.legend);
+  });
+});
+
+describe('axis labels, look-back and stop flags on the card', () => {
+  const chart = (config: Record<string, unknown>): NodeDef => ({ id: 'chart', kind: 'progress', config: { ports: [{ id: 'p1', metric: 'value' }], sections: [{ id: 's1', ports: ['p1'] }], period: 7, followProjectPeriod: false, ...config } });
+  let history = progressHistory({});
+  for (let day = 1; day <= 30; day++) history = recordReading(history, day, new Map([['p1', { value: day, money: true }]]));
+  const state = { history, stops: [{ day: 12, label: 'CASH' }] };
+
+  it('labels each column and captions the axis', () => {
+    const data = sectionsCardData(chart({ axisUnit: 'week' }), state, '', 0);
+    expect(data.labels).toEqual(['W1', 'W2', 'W3', 'W4', 'W5']);
+    expect(data.caption).toBe('Week');
+    expect(sectionsCardData(chart({ axisUnit: 'date', startDate: '2025-01-01' }), state, '', 0).labels![1]).toBe('8 Jan 2025');
+  });
+
+  it('flags the day a section stopped the run, in red', () => {
+    expect(sectionsCardData(chart({}), state, '', 0).markers).toEqual([{ day: 12, label: 'CASH hit its limit', color: '#ef4444' }]);
+    expect(sectionsCardData(chart({ viewUntil: 7 }), state, '', 0).markers).toEqual([]);
+  });
+
+  it('shows the past without the playhead or the open period', () => {
+    const past = sectionsCardData(chart({ viewUntil: 14, showPlayhead: true }), state, '', 0);
+    expect(past.axis.periods.at(-1)!.to).toBe(14);
+    expect(past.playhead).toBeUndefined();
+    expect(past.openPeriod).toBeUndefined();
   });
 });

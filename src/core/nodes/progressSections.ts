@@ -86,6 +86,9 @@ export interface GraphSection {
   /** Shade what falls below zero and flag the period it first does (cash
    * running out). On by default for a running total. */
   warnBelowZero: boolean;
+  /** Hold the simulation when the section's figure falls to this (it must
+   * have been above it first). Absent = never stops. */
+  stopAt?: number;
 }
 
 /** A labeled flag on the shared grid at a calendar day ("Capital injected"). */
@@ -255,6 +258,7 @@ export function graphSectionsOf(config: Record<string, unknown>, ports: readonly
       ops: [],
       accumulate: raw.accumulate === true,
       warnBelowZero: typeof raw.warnBelowZero === 'boolean' ? raw.warnBelowZero : raw.accumulate === true,
+      ...(typeof raw.stopAt === 'number' && Number.isFinite(raw.stopAt) ? { stopAt: raw.stopAt } : {}),
     });
   }
   // Formulas last, once every section exists, in order, so a loop is cut at
@@ -283,6 +287,51 @@ export function withNewSection(sections: GraphSection[]): GraphSection[] | null 
 
 /** Sections mode: the graph draws its card as stacked sections on one grid. */
 export const sectionsModeOf = (config: Record<string, unknown>): boolean => portsModeOf(config) && graphSectionsOf(config).length > 0;
+
+/** Looking back: the card shows the record only up to this day (0 = up to now). */
+export const viewUntilOf = (config: Record<string, unknown>): number =>
+  typeof config.viewUntil === 'number' && Number.isFinite(config.viewUntil) && config.viewUntil >= 1 ? Math.round(config.viewUntil) : 0;
+
+// ---- Axis labels -------------------------------------------------------------
+
+export const AXIS_UNITS = ['day', 'week', 'month', 'year', 'date'] as const;
+export type AxisUnit = (typeof AXIS_UNITS)[number];
+
+export const axisUnitOf = (config: Record<string, unknown>): AxisUnit => AXIS_UNITS.find((u) => u === config.axisUnit) ?? 'day';
+
+/** The calendar day Day 1 falls on, for date labels (default 1 January 2026). */
+export function startDateOf(config: Record<string, unknown>): Date {
+  const m = typeof config.startDate === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(config.startDate) : null;
+  const d = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : null;
+  return d && !Number.isNaN(d.getTime()) ? d : new Date(Date.UTC(2026, 0, 1));
+}
+
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** The label under a column that starts on day `from` and spans `period` days.
+ * Days count from 1; weeks are 7 days, months 30, years 365; dates count from the start date. */
+export function periodLabel(config: Record<string, unknown>, from: number, period: number): string {
+  switch (axisUnitOf(config)) {
+    case 'week':
+      return `W${Math.floor((from - 1) / 7) + 1}`;
+    case 'month':
+      return `M${Math.floor((from - 1) / 30) + 1}`;
+    case 'year':
+      return `Y${Math.floor((from - 1) / 365) + 1}`;
+    case 'date': {
+      const d = new Date(startDateOf(config).getTime() + (from - 1) * 86_400_000);
+      const year = d.getUTCFullYear();
+      if (period >= 365) return String(year);
+      if (period >= 28) return `${MONTH_NAMES[d.getUTCMonth()]} ${year}`;
+      return `${d.getUTCDate()} ${MONTH_NAMES[d.getUTCMonth()]} ${year}`;
+    }
+    default:
+      return String(from);
+  }
+}
+
+/** The caption at the start of the axis row. */
+export const axisCaptionOf = (config: Record<string, unknown>): string => ({ day: 'Day', week: 'Week', month: 'Month', year: 'Year', date: 'Date' })[axisUnitOf(config)];
 
 /** The "now" playhead on the card; hidden unless switched on. */
 export const showPlayheadOf = (config: Record<string, unknown>): boolean => config.showPlayhead === true;
@@ -340,7 +389,7 @@ export interface PeriodAxis {
  * Day 1, the last `windowPeriods` of them (0 = all). The last period may still
  * be filling up. */
 /** No more columns than this are drawn at once. */
-export const MAX_COLUMNS = 50;
+export const MAX_COLUMNS = 100;
 
 /** The period lengths, in days, a long record is merged into: week, month,
  * quarter, year and on. */
@@ -363,7 +412,10 @@ export function fitPeriod(base: number, firstDay: number, lastDay: number, maxCo
 /** The grid a graph draws: its chosen period, merged into longer ones past
  * the column limit (or cut to the latest columns when merging is off or a
  * window is set), never more than MAX_COLUMNS wide. */
-export function axisOf(config: Record<string, unknown>, history: ProgressHistory, projectPeriod = 1): PeriodAxis {
+export function axisOf(config: Record<string, unknown>, fullHistory: ProgressHistory, projectPeriod = 1): PeriodAxis {
+  // Looking back: only the days up to the chosen one (a prefix, so indices still match the record).
+  const until = viewUntilOf(config);
+  const history = until > 0 ? { ...fullHistory, days: fullHistory.days.filter((d) => d <= until) } : fullHistory;
   const base = periodOf(config, projectPeriod);
   const window = windowPeriodsOf(config);
   if (window > 0) return periodAxis(history, base, Math.min(window, MAX_COLUMNS));
@@ -484,6 +536,37 @@ export function computeSections(
   const all: Record<string, SectionResult> = {};
   for (const section of sections) all[section.id] = compute(section);
   return all;
+}
+
+/** The sections that have just fallen to their stop limit, given which were
+ * above it before (`armed`). A section only stops once it has been above its
+ * limit, so one that starts at zero does not stop on Day 1. Returns the new
+ * armed set and the ids that stopped now. */
+export function stopCheck(
+  sections: readonly GraphSection[],
+  ports: readonly GraphPort[],
+  history: ProgressHistory,
+  armed: Readonly<Record<string, boolean>>,
+): { armed: Record<string, boolean>; hit: string[] } {
+  const watched = sections.filter((s) => s.stopAt !== undefined);
+  const next: Record<string, boolean> = {};
+  const hit: string[] = [];
+  if (watched.length === 0 || history.days.length === 0) return { armed: next, hit };
+  const results = computeSections(sections, ports, history, periodAxis(history, 1, 0));
+  for (const section of watched) {
+    const total = results[section.id]?.total ?? [];
+    const now = total[total.length - 1];
+    if (now === null || now === undefined) {
+      next[section.id] = armed[section.id] === true;
+      continue;
+    }
+    if (now > section.stopAt!) next[section.id] = true;
+    else {
+      next[section.id] = false;
+      if (armed[section.id] === true) hit.push(section.id);
+    }
+  }
+  return { armed: next, hit };
 }
 
 /** The config patch that sets one section's height, kept within its limits. */

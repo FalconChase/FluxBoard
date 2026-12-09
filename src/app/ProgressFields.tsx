@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react';
 import type { GraphModel } from '../core/GraphModel';
 import { MARKET_UNITS } from '../core/market';
 import { collectorStrands } from '../core/nodes/collector';
-import { MAX_DAYS, MAX_TRACKED } from '../core/nodes/progress';
-import { COLUMN_WIDTH, MAX_COLUMNS, autoPeriodOf, cardThemeOf, freezeColumnOf, MAX_MARKERS, MAX_PORTS, MAX_SECTIONS, PORT_METRICS, SECTION_HEIGHT, SECTION_LOOKS, columnWidthOf, graphMarkersOf, graphPortsOf, graphSectionsOf, migrateToPorts, portLabel, portsModeOf, portsOpenOf, sectionsModeOf, showPlayheadOf, windowPeriodsOf, withNewPort, withNewSection, withoutPort, wouldCreateCycle, type GraphMarker, type GraphPort, type GraphSection, type PortMetric } from '../core/nodes/progressSections';
+import { MAX_DAYS, MAX_TRACKED, progressHistory } from '../core/nodes/progress';
+import { AXIS_UNITS, COLUMN_WIDTH, MAX_COLUMNS, axisUnitOf, periodOf, startDateOf, viewUntilOf, autoPeriodOf, cardThemeOf, freezeColumnOf, MAX_MARKERS, MAX_PORTS, MAX_SECTIONS, PORT_METRICS, SECTION_HEIGHT, SECTION_LOOKS, columnWidthOf, graphMarkersOf, graphPortsOf, graphSectionsOf, migrateToPorts, portLabel, portsModeOf, portsOpenOf, sectionsModeOf, showPlayheadOf, windowPeriodsOf, withNewPort, withNewSection, withoutPort, wouldCreateCycle, type GraphMarker, type GraphPort, type GraphSection, type PortMetric } from '../core/nodes/progressSections';
 import type { RuntimeState } from '../core/NodeRuntimeState';
 import type { NodeDef, NodeId } from '../core/types';
 import { CARD_LIMITS, cardSideOf } from '../skin/marketSkin';
@@ -322,6 +322,13 @@ export function ProgressFields({
               {section.ratio !== undefined && <Num label="1 : N, N money units per unit of height" value={section.ratio} min={0.01} onCommit={(v) => setSection(section.id, { ratio: v })} />}
               <Check label="Running total (a balance built up from each period)" checked={section.accumulate} onChange={(on) => setSection(section.id, { accumulate: on, warnBelowZero: on })} />
               <Check label="Shade below zero and flag when it first happens" checked={section.warnBelowZero} onChange={(on) => setSection(section.id, { warnBelowZero: on })} />
+              <Check label="Stop the simulation when it falls to a limit" checked={section.stopAt !== undefined} onChange={(on) => setSection(section.id, { stopAt: on ? 0 : undefined })} />
+              {section.stopAt !== undefined && (
+                <>
+                  <Num label="Stop when it falls to (0 = runs out)" value={section.stopAt} min={-Number.MAX_SAFE_INTEGER} onCommit={(v) => setSection(section.id, { stopAt: v })} />
+                  <p style={hintStyle}>It holds the simulation the first time this section's figure falls to the limit, after having been above it, and flags that day red on the card. Press Run to carry on.</p>
+                </>
+              )}
               <div style={{ fontSize: 11, color: theme.text3, margin: '4px 0 2px' }}>Listens to</div>
               {ports.length === 0 && <div style={{ fontSize: 11, color: theme.text3 }}>No ports yet.</div>}
               {ports.map((port, i) => (
@@ -390,6 +397,36 @@ export function ProgressFields({
                   <option value="365">Year (365 days)</option>
                 </select>
               </Row>
+              <Row label="Axis labels">
+                <select aria-label="Axis labels" value={axisUnitOf(config)} style={inputStyle} onChange={(e) => onChange({ axisUnit: e.target.value })}>
+                  {AXIS_UNITS.map((u) => (
+                    <option key={u} value={u}>
+                      {{ day: 'Days (1, 2, 3 …)', week: 'Weeks (W1, W2 …)', month: 'Months (M1, M2 …)', year: 'Years (Y1, Y2 …)', date: 'Dates (from a start date)' }[u]}
+                    </option>
+                  ))}
+                </select>
+              </Row>
+              {axisUnitOf(config) === 'date' && (
+                <Row label="Day 1 is on (start date)">
+                  <input aria-label="Start date" type="date" style={inputStyle} value={startDateOf(config).toISOString().slice(0, 10)} onChange={(e) => e.target.value && onChange({ startDate: e.target.value })} />
+                </Row>
+              )}
+              {(() => {
+                const lastDay = progressHistory(getNodeState(node.id) ?? {}).days.slice(-1)[0] ?? 1;
+                const until = viewUntilOf(config);
+                const step = Math.max(1, (windowPeriodsOf(config) || 10) * periodOf(config, projectPeriod));
+                return (
+                  <>
+                    <Num label={`Look back: show up to day (0 = now, day ${lastDay})`} value={until} min={0} onCommit={(v) => onChange({ viewUntil: Math.max(0, Math.round(v)) })} />
+                    <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                      <button type="button" style={buttonStyle} onClick={() => onChange({ viewUntil: Math.max(1, (until || lastDay) - step) })}>◀ Earlier</button>
+                      <button type="button" style={buttonStyle} disabled={until === 0} onClick={() => onChange({ viewUntil: until + step >= lastDay ? 0 : until + step })}>Later ▶</button>
+                      <button type="button" style={buttonStyle} disabled={until === 0} onClick={() => onChange({ viewUntil: 0 })}>Back to now</button>
+                    </div>
+                    <p style={hintStyle}>The card shows only the record up to that day, so you can see what happened earlier. The simulation keeps running; the record is kept.</p>
+                  </>
+                );
+              })()}
               <Check label={`Merge into longer periods past ${MAX_COLUMNS} columns`} checked={autoPeriodOf(config)} onChange={(on) => onChange({ autoPeriod: on })} />
               <p style={hintStyle}>Every section shares this period and column width, so the grid lines up. A period still filling up shows its latest figure. At most {MAX_COLUMNS} columns show: a long run merges week by week, then month, quarter and year; with merging off, only the latest {MAX_COLUMNS} columns show.</p>
               <Check label="Freeze the first column (names and scale) while the camera pans" checked={freezeColumnOf(config)} onChange={(on) => onChange({ freezeColumn: on })} />

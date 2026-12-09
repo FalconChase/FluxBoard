@@ -3,7 +3,7 @@ import { GraphModel } from '../GraphModel';
 import { SimEngine } from '../SimEngine';
 import { SkinConfig } from '../../skin/SkinConfig';
 import { progressSeries } from '../../skin/progressSkin';
-import { MAX_PORTS, type GraphPort, type GraphSection, bindEdgeToPort, MAX_COLUMNS, axisOf, legendEntries, computeSections, fitPeriod, graphPortsOf, graphSectionsOf, migrateToPorts, periodAxis, periodOf, portLabel, portPeriodValues, portSourceId, portsModeOf, portsOpenOf, withNewPort, withoutPort, wouldCreateCycle } from '../nodes/progressSections';
+import { MAX_PORTS, type GraphPort, type GraphSection, bindEdgeToPort, MAX_COLUMNS, axisOf, legendEntries, periodLabel, stopCheck, axisCaptionOf, viewUntilOf, computeSections, fitPeriod, graphPortsOf, graphSectionsOf, migrateToPorts, periodAxis, periodOf, portLabel, portPeriodValues, portSourceId, portsModeOf, portsOpenOf, withNewPort, withoutPort, wouldCreateCycle } from '../nodes/progressSections';
 import { progressHistory, progressWiringError, recordReading, type ProgressHistory } from '../nodes/progress';
 import type { EdgeDef, NodeDef, NodeKind } from '../types';
 
@@ -299,15 +299,16 @@ describe('section look', () => {
   });
 });
 
-describe('fitting a long record into 50 columns', () => {
+describe('fitting a long record into 100 columns', () => {
   it('picks the shortest period from the chosen one that fits', () => {
     expect(fitPeriod(1, 1, 40)).toBe(1);
-    expect(fitPeriod(1, 1, 50)).toBe(1);
-    expect(fitPeriod(1, 1, 51)).toBe(7);
-    expect(fitPeriod(1, 1, 360)).toBe(30);
+    expect(fitPeriod(1, 1, 100)).toBe(1);
+    expect(fitPeriod(1, 1, 101)).toBe(7);
+    expect(fitPeriod(1, 1, 700)).toBe(7);
+    expect(fitPeriod(1, 1, 701)).toBe(30);
     expect(fitPeriod(1, 1, 3650)).toBe(90);
-    expect(fitPeriod(7, 1, 7 * 60)).toBe(30);
-    expect(fitPeriod(30, 1, 30 * 40)).toBe(30);
+    expect(fitPeriod(7, 1, 7 * 120)).toBe(30);
+    expect(fitPeriod(30, 1, 30 * 90)).toBe(30);
     expect(fitPeriod(1, 1, 365 * 30)).toBe(365);
   });
 
@@ -360,5 +361,79 @@ describe('stacked area sections and the key', () => {
       { id: 'p3', label: 'Port 3', color: '#ef4444' },
     ]);
     expect(legendEntries([section('s3', { mode: 'line', ports: ['p1'] })], ports)).toEqual([]);
+  });
+});
+
+describe('axis labels', () => {
+  it('counts days by default, then weeks, months and years', () => {
+    expect(periodLabel({}, 2341, 1)).toBe('2341');
+    expect(periodLabel({ axisUnit: 'week' }, 15, 7)).toBe('W3');
+    expect(periodLabel({ axisUnit: 'month' }, 91, 30)).toBe('M4');
+    expect(periodLabel({ axisUnit: 'year' }, 366, 365)).toBe('Y2');
+    expect(axisCaptionOf({})).toBe('Day');
+    expect(axisCaptionOf({ axisUnit: 'week' })).toBe('Week');
+  });
+
+  it('turns days into dates from the start date, as short as the column is long', () => {
+    const cfg = { axisUnit: 'date', startDate: '2025-01-01' };
+    expect(periodLabel(cfg, 1, 1)).toBe('1 Jan 2025');
+    expect(periodLabel(cfg, 32, 1)).toBe('1 Feb 2025');
+    expect(periodLabel(cfg, 366, 30)).toBe('Jan 2026');
+    expect(periodLabel(cfg, 366, 365)).toBe('2026');
+    expect(periodLabel({ axisUnit: 'date', startDate: 'nonsense' }, 1, 1)).toBe('1 Jan 2026');
+  });
+});
+
+describe('looking back', () => {
+  it('shows only the record up to the chosen day', () => {
+    const history = recorded(60);
+    expect(axisOf({ ports: [] }, history).periods.at(-1)!.to).toBeGreaterThanOrEqual(60);
+    const past = axisOf({ ports: [], viewUntil: 20 }, history);
+    expect(past.periods.length).toBe(20);
+    expect(past.periods.at(-1)!.from).toBe(20);
+    expect(viewUntilOf({ viewUntil: 0 })).toBe(0);
+    expect(viewUntilOf({ viewUntil: -3 })).toBe(0);
+  });
+
+  it('merges the past into longer periods when it is long', () => {
+    const past = axisOf({ ports: [], viewUntil: 300 }, recorded(400));
+    expect(past.period).toBe(7);
+    expect(past.periods.at(-1)!.from).toBeLessThanOrEqual(300);
+  });
+});
+
+describe('stopping at a limit', () => {
+  const ports = [port('p1'), port('p2')];
+  // p2 runs 96, 92 … and reaches zero on day 25.
+  const sections = [section('s1', { ports: ['p1'] }), section('s2', { label: 'CASH', ports: ['p2'], stopAt: 0 })];
+
+  it('stops the day a section falls to its limit, once', () => {
+    let armed: Record<string, boolean> = {};
+    const hits: number[] = [];
+    for (let day = 1; day <= 30; day++) {
+      const checked = stopCheck(sections, ports, recorded(day), armed);
+      armed = checked.armed;
+      if (checked.hit.includes('s2')) hits.push(day);
+    }
+    expect(hits).toEqual([25]);
+  });
+
+  it('does not stop a section that starts at its limit', () => {
+    const flat = [section('s2', { ports: ['p2'], stopAt: 1000 })];
+    let armed: Record<string, boolean> = {};
+    for (let day = 1; day <= 10; day++) {
+      const checked = stopCheck(flat, ports, recorded(day), armed);
+      armed = checked.armed;
+      expect(checked.hit).toEqual([]);
+    }
+  });
+
+  it('does nothing when no section has a limit', () => {
+    expect(stopCheck([section('s1', { ports: ['p2'] })], ports, recorded(30), {})).toEqual({ armed: {}, hit: [] });
+  });
+
+  it('keeps the limit when sections are read back', () => {
+    expect(graphSectionsOf({ ports: [port('p1')], sections: [{ id: 'a', stopAt: 50 }, { id: 'b', stopAt: 'x' }] })[0]!.stopAt).toBe(50);
+    expect(graphSectionsOf({ ports: [port('p1')], sections: [{ id: 'a', stopAt: 'x' }] })[0]!.stopAt).toBeUndefined();
   });
 });
