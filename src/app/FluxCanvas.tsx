@@ -86,6 +86,7 @@ import { AnnotationLayer, type Annotation, type AnnotationIconKind } from './ann
 import { drawProfile } from './offlineExport';
 import { cameraLevel } from '../skin/sfx';
 import { OverlayClock } from './overlayClock';
+import { pictureImage, warmPictures } from './pictureCache';
 import type { TimelineCue } from './timelineCues';
 import { buildReveal, hiddenAtStart, previewState, routeKey, DEFAULT_REVEAL_MS, type RevealPlan, type RevealState } from '../core/reveal';
 import type { EdgePath } from '../floor/bezier';
@@ -1070,14 +1071,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
 
     let raf = 0;
     let lastFrameMs: number | null = null;
-    // Falcon, 2026-09-09 ("import svgs or images for user custom"):
-    // a custom icon's dataUrl needs an async Image load before it can
-    // ever be drawImage'd -- cached by library entry id so a given
-    // icon only ever loads once no matter how many annotations (or
-    // render frames) reference it. Keyed by id, not by the annotation
-    // itself, so renaming/re-importing under a new id naturally gets
-    // its own fresh load.
-    const customIconImageCache = new Map<string, HTMLImageElement>();
+    // Pictures load ahead of time (pictureCache.ts): checked a few times a second, so
+    // ones that arrive after this effect starts (library, project, new drop) are caught.
+    let picturesWarmedAt = -Infinity;
     // Pictures are SVG, which the browser re-draws from its vector
     // description on every drawImage. While recording or exporting, each one
     // is drawn once into a bitmap at its on-screen size and reused, within
@@ -1110,15 +1106,6 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         rasterPx -= old.width * old.height;
       }
       return bitmap;
-    }
-    function getCustomIconImage(id: string, dataUrl: string): HTMLImageElement {
-      let img = customIconImageCache.get(id);
-      if (!img) {
-        img = new Image();
-        img.src = dataUrl;
-        customIconImageCache.set(id, img);
-      }
-      return img;
     }
     // Backdrops (maps, illustrations) behind the whole board. Keyed by
     // the picture's URL, which changes with theme, tint and opacity.
@@ -1909,6 +1896,10 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
 
     let lastZoomFrameMs = nowMs();
     function frame(nowMs: number): void {
+      if (nowMs - picturesWarmedAt > 500) {
+        picturesWarmedAt = nowMs;
+        warmPictures(annotationLayer.getAll(), (id) => findPicture(customIconLibrary, id));
+      }
       const profileStart = performance.now();
       onFrameRef.current?.();
       refreshReveal();
@@ -3066,7 +3057,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
             const tint = annotation.badge ? (annotation.badgeColor && annotation.badgeColor !== '#ffffff' ? annotation.badgeColor : MOOD_BADGE[character.mood]) : undefined;
             drawCharacter(ctx!, character, screen.x, screen.y, r * 2, tint);
           } else if (entry) {
-            const img = getCustomIconImage(entry.id, entry.dataUrl);
+            const img = pictureImage(entry.id, entry.dataUrl);
             if (img.complete && img.naturalWidth > 0) {
               // Fit the image inside the same circular footprint an
               // icon annotation uses, preserving aspect ratio rather
