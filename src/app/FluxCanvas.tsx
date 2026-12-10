@@ -2969,7 +2969,11 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
               const boxSize = r * 1.6;
               const w = aspect >= 1 ? boxSize : boxSize * aspect;
               const h = aspect >= 1 ? boxSize / aspect : boxSize;
-              ctx!.drawImage(clean ? rasterOf(entry.id, img, w, h) : img, screen.x - w / 2, screen.y - h / 2, w, h);
+              // The bitmap is made at the size it lands in real pixels: the canvas is
+              // scaled (display scaling, export size), and sizing by w alone blurs text.
+              const m = ctx!.getTransform();
+              const px = Math.hypot(m.a, m.b) || 1;
+              ctx!.drawImage(clean ? rasterOf(entry.id, img, w * px, h * px) : img, screen.x - w / 2, screen.y - h / 2, w, h);
             } else {
               // Still loading -- a faint placeholder ring so the drop
               // isn't invisible for the one/two frames before the
