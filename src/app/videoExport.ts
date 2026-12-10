@@ -7,13 +7,15 @@
  * engine usually encodes it in hardware and CapCut takes it happily --
  * and WebM (VP9/Opus) is the fallback when the webview can't make MP4.
  */
+import { diskSpool, tauriSpoolFiles, type FinishedTake, type RecordingSpool, type VideoExt } from './recordingSpool';
+
 export interface CanvasRecording {
   mime: string;
   ext: 'mp4' | 'webm';
   /** True once the encoder has delivered picture data (not just a header). */
   hasOutput: () => boolean;
-  /** Stops recording and resolves with the finished video. */
-  stop: () => Promise<Blob>;
+  /** Stops recording and resolves once the whole video is stored. */
+  stop: () => Promise<FinishedTake>;
 }
 
 export type ExportQuality = 'standard' | 'high' | 'master';
@@ -163,6 +165,8 @@ export function startCanvasRecording(
   settings: ExportSettings = DEFAULT_EXPORT_SETTINGS,
   /** Recorded alongside the picture; the caller owns and stops it. */
   audioTrack?: MediaStreamTrack,
+  /** Given for a take that will be saved: it then goes to disk as it records. */
+  saveName?: string,
 ): CanvasRecording | undefined {
   if (typeof MediaRecorder === 'undefined' || typeof source.captureStream !== 'function') return undefined;
   const fixed = VIDEO_FORMATS[format];
@@ -211,7 +215,6 @@ export function startCanvasRecording(
         stream = out.captureStream(fps);
       }
       raf = requestAnimationFrame(draw);
-      const chunks: Blob[] = [];
       let bytes = 0;
       if (audioTrack) stream.addTrack(audioTrack);
       const recorder = new MediaRecorder(stream, {
@@ -219,27 +222,32 @@ export function startCanvasRecording(
         videoBitsPerSecond: bitsPerSecond,
         ...(audioTrack ? { audioBitsPerSecond: AUDIO_BITS_PER_SECOND } : {}),
       });
+      const baseMime = mime.split(';')[0]!;
+      const ext: VideoExt = baseMime === 'video/mp4' ? 'mp4' : 'webm';
+      let spool: RecordingSpool | undefined;
       recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunks.push(e.data);
+        if (e.data.size > 0) spool?.write(e.data);
         bytes += e.data.size;
       };
       recorder.start(1000);
+      // Made only once the recorder is running, so a rejected format leaves no file.
+      const memory = memorySpool(baseMime, ext);
+      spool = saveName !== undefined && '__TAURI_INTERNALS__' in window ? diskSpool(tauriSpoolFiles(), saveName, ext, memory) : memory;
       const stopDrawing = (): void => cancelAnimationFrame(raf);
-      const baseMime = mime.split(';')[0]!;
       return {
         mime,
-        ext: baseMime === 'video/mp4' ? 'mp4' : 'webm',
+        ext,
         hasOutput: () => {
           if (bytes > WARM_UP_MIN_BYTES) return true;
           if (recorder.state === 'recording') recorder.requestData();
           return false;
         },
         stop: () =>
-          new Promise<Blob>((resolve) => {
+          new Promise<FinishedTake>((resolve) => {
             recorder.onstop = () => {
               stopDrawing();
               stream.getVideoTracks().forEach((t) => t.stop());
-              resolve(new Blob(chunks, { type: baseMime }));
+              resolve(spool!.finish());
             };
             recorder.stop();
           }),
@@ -250,6 +258,19 @@ export function startCanvasRecording(
     }
   }
   return undefined;
+}
+
+/** Keeps a recording in memory: the browser build, and the fallback when
+ * the desktop app cannot open a file. */
+function memorySpool(type: string, ext: VideoExt): RecordingSpool {
+  const chunks: Blob[] = [];
+  return {
+    write: (chunk) => void chunks.push(chunk),
+    finish: async () => {
+      const blob = new Blob(chunks, { type });
+      return { size: blob.size, save: async (name) => ({ saved: await saveRecording(name, blob, ext) }) };
+    },
+  };
 }
 
 /** Asks where to save `<name>.<ext>` and writes the video there.

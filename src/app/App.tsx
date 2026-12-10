@@ -25,7 +25,6 @@ import {
   DEFAULT_EXPORT_SETTINGS,
   startCanvasRecording,
   warmUpEncoder,
-  saveRecording,
   videoFormatRatio,
   DEFAULT_VIDEO_FORMAT,
   type CanvasRecording,
@@ -1777,14 +1776,15 @@ export function App() {
 
   function beginRecorder(): CanvasRecording | undefined {
     const canvas = fluxCanvasRef.current?.getCanvas();
-    const rec = canvas ? startCanvasRecording(canvas, videoFormat, exportSettings, exportAudioRef.current?.track) : undefined;
+    const name = projects.find((p) => p.id === activeProjectIdRef.current)?.name ?? 'fluxboard';
+    const rec = canvas ? startCanvasRecording(canvas, videoFormat, exportSettings, exportAudioRef.current?.track, name) : undefined;
     if (!rec) {
       abandonCapture();
       flashMessage('Video recording is not supported in this window');
       return undefined;
     }
     recordingRef.current = rec;
-    recordingNameRef.current = projects.find((p) => p.id === activeProjectIdRef.current)?.name ?? 'fluxboard';
+    recordingNameRef.current = name;
     setIsRecordingVideo(true);
     return rec;
   }
@@ -1799,21 +1799,25 @@ export function App() {
     setIsRecordingVideo(false);
     const audio = exportAudioRef.current;
     exportAudioRef.current = undefined;
-    const blob = await active.stop();
+    const take = await active.stop();
     audio?.dispose();
     fluxCanvasRef.current?.setCapture(null);
     if (holdAfterRecordingRef.current) {
       holdAfterRecordingRef.current = false;
       fluxCanvasRef.current?.toggleRunning();
     }
-    if (blob.size === 0) {
+    if (take.size === 0) {
       flashMessage('The recording came out empty — please record again');
       return;
     }
     const missing = audio && includeAudio ? guideAudio.getExportSources().missing : 0;
     const note = missing > 0 ? ` — ${missing} audio block${missing === 1 ? '' : 's'} not found, left silent` : '';
-    const saved = await saveRecording(recordingNameRef.current, blob, active.ext);
-    flashMessage(saved ? `Saved ${saved}${note}` : 'Recording discarded');
+    const { saved, kept, cutShort } = await take.save(recordingNameRef.current);
+    const short = cutShort ? ' — the disk stopped accepting data, so the video ends early' : '';
+    // A toast is gone in under three seconds; where a rescued file is must not be.
+    if (kept) window.alert(`Could not save there. The video is still in %APPDATA%\com.corelogix.fluxboard\${kept}${short}`);
+    else if (saved && cutShort) window.alert(`Saved ${saved}${note}${short}`);
+    else flashMessage(saved ? `Saved ${saved}${note}` : 'Recording discarded');
   }
 
   async function handleToggleRecording(): Promise<void> {
