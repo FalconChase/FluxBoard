@@ -10,7 +10,7 @@
 import { commandSignals, withMarketCommand } from './market';
 import type { RuntimeState } from './NodeRuntimeState';
 
-export type CueTargetKind = 'orderbook' | 'agent' | 'power' | 'character' | 'sim' | 'emit' | 'node' | 'path' | 'board' | 'number' | 'fx' | 'tank';
+export type CueTargetKind = 'orderbook' | 'agent' | 'power' | 'character' | 'sim' | 'emit' | 'node' | 'path' | 'board' | 'number' | 'fx' | 'tank' | 'reveal' | 'cascade';
 
 /** What a cue overrides. 'do' is a one-off action and overrides nothing. */
 export type CueGroup = 'view' | 'style' | 'layout' | 'pace' | 'auto' | 'power' | 'mood' | 'gesture' | 'speed' | 'do';
@@ -64,6 +64,10 @@ export const CUE_ACTIONS = [
   { id: 'do:rate', kind: 'fx', heading: 'Exchange Rate', label: 'Set Rate to…', short: 'Rate' },
   { id: 'do:break', kind: 'fx', heading: 'Exchange Rate', label: 'Break the Peg', short: 'Break peg' },
   { id: 'do:level', kind: 'tank', heading: 'Tank', label: 'Set Level to…', short: 'Level' },
+  // What is drawn, not how the sim runs: worked out in reveal.ts.
+  { id: 'do:reveal', kind: 'reveal', heading: 'Appear / Disappear', label: 'Reveal (draw on / pop in)', short: 'Reveal' },
+  { id: 'do:hide', kind: 'reveal', heading: 'Appear / Disappear', label: 'Hide (retract / fade out)', short: 'Hide' },
+  { id: 'do:cascade', kind: 'cascade', heading: 'Appear / Disappear', label: 'Cascade Reveal from here', short: 'Cascade' },
 ] as const;
 
 export type CueAction = (typeof CUE_ACTIONS)[number]['id'];
@@ -157,6 +161,10 @@ export function applyCueAction(state: RuntimeState, action: CueAction, value?: n
     case 'do:reset':
     // Needs the tank's own settings: applied by the engine.
     case 'do:level':
+    // Drawing only (reveal.ts).
+    case 'do:reveal':
+    case 'do:hide':
+    case 'do:cascade':
       return state;
     default:
       return { ...state, cueMood: action.slice('mood:'.length) };

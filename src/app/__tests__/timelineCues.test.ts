@@ -262,3 +262,12 @@ describe('number pop cues', () => {
     expect(second).toMatchObject({ cuePopSeq: 2, cuePopMode: 'hold' });
   });
 });
+
+describe('reveal cues', () => {
+  it('keeps their settings through a save, dropping unreadable ones', () => {
+    const [kept] = normalizeCues([{ id: 'r1', atSec: 1, target: 'a', action: 'do:cascade', durationMs: 600, easing: 'easeIn', edgeDelayMs: 0, nodePopDelayMs: 40, glowTip: false }]);
+    expect(kept).toMatchObject({ durationMs: 600, easing: 'easeIn', edgeDelayMs: 0, nodePopDelayMs: 40, glowTip: false });
+    const [bare] = normalizeCues([{ id: 'r2', atSec: 1, target: 'a', action: 'do:reveal', durationMs: -5, easing: 'bounce' }]);
+    expect(Object.keys(bare!).sort()).toEqual(['action', 'atSec', 'id', 'target']);
+  });
+});

@@ -3,6 +3,7 @@
 import { tankSettings } from '../core/nodes/tank';
 import { ANNOTATION_KEY, PATH_KEY, SIM_KEY, WIPE_ALL, cueGroup, isCueAction, isOneShot, speedOfAction, type CueAction, type CueGroup, type CueTargetKind, type ScheduledCue } from '../core/cues';
 import type { GraphModel } from '../core/GraphModel';
+import { REVEAL_EASINGS, type RevealOptions } from '../core/reveal';
 import { fxSettings } from '../core/nodes/fx';
 import type { NodeKind } from '../core/types';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
@@ -11,7 +12,7 @@ import { findPicture, isMultiState } from '../skin/reactiveCharacter';
 import type { SkinConfig } from '../skin/SkinConfig';
 import type { AnnotationLayer } from './annotationLayer';
 
-export interface TimelineCue {
+export interface TimelineCue extends RevealOptions {
   id: string;
   atSec: number;
   /** A node id, `a:<annotation id>`, `e:<edge id>`, '@all' or '@sim'. */
@@ -28,6 +29,21 @@ export const roundCueSec = (sec: number): number => Math.max(0, Math.round(sec *
 
 const valueOf = (c: { value?: unknown }): { value?: number } => (typeof c.value === 'number' && Number.isFinite(c.value) ? { value: c.value } : {});
 
+/** The reveal settings worth keeping; absent means the default. */
+function revealOf(c: Partial<TimelineCue>): RevealOptions {
+  const ms = (v: unknown, min: number): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= min ? Math.min(60_000, v) : undefined);
+  const out: RevealOptions = {};
+  const durationMs = ms(c.durationMs, 1);
+  const edgeDelayMs = ms(c.edgeDelayMs, 0);
+  const nodePopDelayMs = ms(c.nodePopDelayMs, 0);
+  if (durationMs !== undefined) out.durationMs = durationMs;
+  if (edgeDelayMs !== undefined) out.edgeDelayMs = edgeDelayMs;
+  if (nodePopDelayMs !== undefined) out.nodePopDelayMs = nodePopDelayMs;
+  if (REVEAL_EASINGS.includes(c.easing!)) out.easing = c.easing;
+  if (c.glowTip === false) out.glowTip = false;
+  return out;
+}
+
 /** Cues in time order (equal times keep the order they were made in),
  * dropping anything unreadable. */
 export function normalizeCues(raw: unknown): TimelineCue[] {
@@ -35,7 +51,7 @@ export function normalizeCues(raw: unknown): TimelineCue[] {
   return sortCues(
     (raw as Partial<TimelineCue>[])
       .filter((c) => typeof c?.id === 'string' && typeof c.target === 'string' && isCueAction(c.action) && Number.isFinite(c.atSec))
-      .map((c) => ({ id: c.id!, target: c.target!, action: c.action!, atSec: roundCueSec(c.atSec!), ...valueOf(c) })),
+      .map((c) => ({ id: c.id!, target: c.target!, action: c.action!, atSec: roundCueSec(c.atSec!), ...valueOf(c), ...revealOf(c) })),
   );
 }
 
@@ -64,6 +80,8 @@ export interface CueTarget {
   rate?: number;
   /** What a Set Level cue starts at: the tank's capacity. */
   level?: number;
+  /** Marked Initially Hidden. */
+  hidden?: boolean;
 }
 
 export interface CueTargetSources {
@@ -94,28 +112,34 @@ export function cueTargets(s: CueTargetSources): CueTarget[] {
     if (s.skinConfig.getNodeCharacter(node.id)) kinds.push('character');
     if (EMITTERS.includes(node.kind)) kinds.push('emit');
     const list = kinds.length === 0 ? clearOnly : out;
-    kinds.push('node');
+    kinds.push('node', 'reveal', 'cascade');
     const own = [node.config.title, node.kind === 'orderbook' ? node.config.symbol : undefined].find((v): v is string => typeof v === 'string' && v.trim() !== '');
     const kind = nodeKindLabel(node.kind);
     const name = own?.trim() ?? kind.charAt(0).toUpperCase() + kind.slice(1);
     names.set(node.id, name);
-    list.push({ key: node.id, name: `${name} (${node.id})`, kinds, ...(node.kind === 'fx' ? { rate: fxSettings(node.config).rate } : {}), ...(node.kind === 'tank' ? { level: tankSettings(node.config).capacity } : {}) });
+    list.push({ key: node.id, name: `${name} (${node.id})`, kinds, ...(node.initiallyHidden ? { hidden: true } : {}), ...(node.kind === 'fx' ? { rate: fxSettings(node.config).rate } : {}), ...(node.kind === 'tank' ? { level: tankSettings(node.config).capacity } : {}) });
   }
   for (const a of s.annotationLayer.getAll()) {
+    const hidden = a.initiallyHidden ? { hidden: true } : {};
     if (a.kind === 'text') {
-      out.push({ key: `${ANNOTATION_KEY}${a.id}`, name: `${a.label?.trim().slice(0, 30) || 'Text'} (${a.id})`, kinds: ['number'] });
+      out.push({ key: `${ANNOTATION_KEY}${a.id}`, name: `${a.label?.trim().slice(0, 30) || 'Text'} (${a.id})`, kinds: ['number', 'reveal'], ...hidden });
       continue;
     }
-    if (a.kind !== 'custom' || a.backdrop || !a.customIconId || !(a.reactive || isMultiState(s.customIconLibrary, a.customIconId))) continue;
-    const name = a.label?.trim() || findPicture(s.customIconLibrary, a.customIconId)?.name || 'Character';
-    out.push({ key: `${ANNOTATION_KEY}${a.id}`, name: `${name} (${a.id})`, kinds: ['character'] });
+    const picture = a.customIconId ? findPicture(s.customIconLibrary, a.customIconId) : undefined;
+    if (a.kind !== 'custom' || a.backdrop || !a.customIconId || !(a.reactive || isMultiState(s.customIconLibrary, a.customIconId))) {
+      const name = a.label?.trim() || picture?.name || (a.walkway ? 'Walkway' : a.office ? 'Desk scene' : a.callout ? 'Callout' : a.media ? a.media.name : a.kind);
+      clearOnly.push({ key: `${ANNOTATION_KEY}${a.id}`, name: `${name} (${a.id})`, kinds: ['reveal'], ...hidden });
+      continue;
+    }
+    const name = a.label?.trim() || picture?.name || 'Character';
+    out.push({ key: `${ANNOTATION_KEY}${a.id}`, name: `${name} (${a.id})`, kinds: ['character', 'reveal'], ...hidden });
   }
   // Last, so a new cue starts on something on the board when there is one.
   out.push({ key: SIM_KEY, name: 'Whole board (simulation)', kinds: ['sim'] });
   out.push({ key: WIPE_ALL, name: 'All packets in flight (@all)', kinds: ['board'] });
   out.push(...clearOnly);
   for (const e of s.graph.getAllEdges()) {
-    out.push({ key: `${PATH_KEY}${e.id}`, name: `Path: ${names.get(e.source) ?? e.source} → ${names.get(e.target) ?? e.target} (${e.id})`, kinds: ['path'] });
+    out.push({ key: `${PATH_KEY}${e.id}`, name: `Path: ${names.get(e.source) ?? e.source} → ${names.get(e.target) ?? e.target} (${e.id})`, kinds: ['path', 'reveal'], ...(e.initiallyHidden ? { hidden: true } : {}) });
   }
   return out;
 }

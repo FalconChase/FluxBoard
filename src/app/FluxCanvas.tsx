@@ -86,6 +86,11 @@ import { AnnotationLayer, type Annotation, type AnnotationIconKind } from './ann
 import { drawProfile } from './offlineExport';
 import { cameraLevel } from '../skin/sfx';
 import { OverlayClock } from './overlayClock';
+import type { TimelineCue } from './timelineCues';
+import { buildReveal, hiddenAtStart, previewState, routeKey, DEFAULT_REVEAL_MS, type RevealPlan, type RevealState } from '../core/reveal';
+import type { EdgePath } from '../floor/bezier';
+import { TrimmedPath } from '../floor/trimmedPath';
+import { RevealLayer, drawGlowTip, type RevealLook } from '../skin/revealSkin';
 import { SceneDirector, easeInOutCubic, unionBox, type DirectorWorld, type Spotlight } from './sceneDirector';
 import { drawSpotlight } from '../skin/spotlight';
 import { TEXT_ANIM_VISIBLE } from './textAnimation';
@@ -293,6 +298,8 @@ interface FluxCanvasProps {
    * render loop, same "stable service object" convention as
    * annotationLayer/sketchLayer above. */
   overlayClock: OverlayClock;
+  /** Timeline cues, for what is revealed or hidden at the playhead. */
+  cues?: readonly TimelineCue[];
   /** Read each frame while a smart scene holds the camera. */
   cameraScenes: CameraScene[];
   /** When each camera scene runs on that clock, for scene-following text. */
@@ -446,6 +453,8 @@ export interface FluxCanvasHandle {
   beginOffline: () => void;
   /** ...one at a time with a virtual timestamp (ms, the same clock as `timeSource`)... */
   renderFrameAt: (ms: number) => void;
+  /** Plays one reveal on its own: a node id, `a:<annotation id>` or `e:<edge id>`. */
+  previewReveal: (key: string) => void;
   /** ...and puts the live render loop back. */
   endOffline: () => void;
   jumpToCamera: (
@@ -460,6 +469,8 @@ export interface FluxCanvasHandle {
 
 /** How long the spotlight takes to fade in or out. */
 const SPOTLIGHT_FADE_MS = 220;
+/** How faint something hidden stays on a paused board, so it can still be edited. */
+const HIDDEN_GHOST_ALPHA = 0.25;
 /** Ceiling on re-running the simulation for a single-scene recording. */
 const MAX_FAST_FORWARD_TICKS = 100_000;
 const CLICK_MOVE_THRESHOLD_PX = 5;
@@ -662,6 +673,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     onLockedBackdropClick,
     customIconLibrary,
     overlayClock,
+    cues,
     cameraScenes,
     sceneSpans,
     multiSelectArmed,
@@ -685,6 +697,14 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
   ref,
 ) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cuesRef = useRef<readonly TimelineCue[]>([]);
+  cuesRef.current = cues ?? [];
+  /** Reveals being tried out, by key, with when each started. */
+  const revealPreviewRef = useRef(new Map<string, number>());
+  function previewReveal(key: string): void {
+    const id = key.startsWith('e:') ? routeKey(graph, key.slice(2)) : key;
+    revealPreviewRef.current.set(id, nowMs());
+  }
   const driverRef = useRef<InterpolatedSimDriver | null>(null);
   // Camera Scenes (2026-09-15): same "created inside the effect, reached
   // from outside via a ref" bridge driverRef already uses for
@@ -928,12 +948,12 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     driverRef.current?.resync();
   }
 
-  useImperativeHandle(ref, () => ({ directScene, restartSim, applyCueOps, setCueSchedule, seekSim, holdSim, getNodeState, commandNode, getSimState, setSimState, toggleRunning, getCameraSnapshot, jumpToCamera, setCapture, getCanvas: () => canvasRef.current, beginOffline: () => offlineControlRef.current?.pause(), renderFrameAt: (ms: number) => offlineControlRef.current?.step(ms), endOffline: () => offlineControlRef.current?.resume() }));
+  useImperativeHandle(ref, () => ({ directScene, restartSim, applyCueOps, setCueSchedule, seekSim, holdSim, getNodeState, commandNode, getSimState, setSimState, toggleRunning, getCameraSnapshot, jumpToCamera, setCapture, getCanvas: () => canvasRef.current, beginOffline: () => offlineControlRef.current?.pause(), renderFrameAt: (ms: number) => offlineControlRef.current?.step(ms), previewReveal, endOffline: () => offlineControlRef.current?.resume() }));
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    let ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     const engine = new SimEngine(graph);
@@ -1014,7 +1034,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     const sound = (nodeId: string, sending: boolean): void => {
       if ((graph.getNode(nodeId)?.kind === 'source') !== sending) return;
       const nearness = nearnessOf(nodeId);
-      if (nearness !== undefined) onNodeSoundRef.current?.(nodeId, nearness);
+      if (nearness !== undefined && !isGone(nodeId)) onNodeSoundRef.current?.(nodeId, nearness);
     };
     driver.onReceive = (nodeId) => sound(nodeId, false);
     driver.onSend = (nodeId) => sound(nodeId, true);
@@ -1131,6 +1151,63 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     }
 
     /** Topmost backdrop under the point. Locked ones only answer a double-click. */
+    // --- Reveal / hide (reveal.ts): what is drawn at the playhead. ---
+    const annotationHidden = (id: string): boolean => annotationLayer.get(id)?.initiallyHidden === true;
+    const isHiddenAtStart = (key: string): boolean => hiddenAtStart(graph, annotationHidden, key);
+    let revealPlan: RevealPlan = buildReveal(cuesRef.current, graph, isHiddenAtStart);
+    const isLive = (): boolean => overlayClock.isPlaying() || previewRef.current || captureRef.current !== null;
+    function refreshReveal(): void {
+      revealPlan = buildReveal(cuesRef.current, graph, isHiddenAtStart);
+      for (const [key, startMs] of revealPreviewRef.current) {
+        if (nowMs() - startMs >= DEFAULT_REVEAL_MS) revealPreviewRef.current.delete(key);
+      }
+    }
+    /** undefined = fully shown. `ghost` is how faintly the rest still shows. */
+    function revealOf(key: string): (RevealState & { ghost: number }) | undefined {
+      const tried = revealPreviewRef.current.get(key);
+      if (tried !== undefined) {
+        const s = previewState(nowMs() - tried);
+        if (s) return { ...s, ghost: 0 };
+      }
+      const s = revealPlan.state(key, overlayClock.getElapsedMs());
+      return s && { ...s, ghost: isLive() ? 0 : HIDDEN_GHOST_ALPHA };
+    }
+    const routeReveal = (edgeId: string) => revealOf(routeKey(graph, edgeId));
+    const isGone = (key: string): boolean => {
+      const s = revealOf(key);
+      return !!s && s.amount <= 0 && s.ghost === 0;
+    };
+    /** How to put down a node or annotation; undefined = as usual, null = not at all. */
+    function lookOf(key: string): RevealLook | null | undefined {
+      const s = revealOf(key);
+      if (!s) return undefined;
+      const alpha = Math.max(s.ghost, Math.min(1, s.amount));
+      if (alpha <= 0 || (s.scale <= 0 && s.ghost === 0)) return null;
+      return { alpha, scale: s.ghost > 0 && s.amount <= 0 ? 1 : s.scale };
+    }
+    const revealLayer = new RevealLayer();
+    function beginLayer(look: RevealLook, pivot: Point): void {
+      ctx = revealLayer.begin(ctx!, look, pivot);
+    }
+    function endLayer(): void {
+      ctx = revealLayer.end() ?? ctx;
+    }
+    /** Strokes a route as far as it has been drawn on. */
+    function paintRoute(edgeId: string, curve: EdgePath, paint: (path: EdgePath) => void): void {
+      const s = routeReveal(edgeId);
+      if (!s) return paint(curve);
+      const before = ctx!.globalAlpha;
+      if (s.ghost > 0 && s.amount < 1) {
+        ctx!.globalAlpha = before * s.ghost;
+        paint(curve);
+      }
+      if (s.amount > 0) {
+        ctx!.globalAlpha = before * (s.entering ? 1 : Math.min(1, s.amount * 2));
+        paint(new TrimmedPath(curve, s.amount));
+      }
+      ctx!.globalAlpha = before;
+    }
+
     function hitTestBackdrop(worldPoint: Point, includeLocked: boolean): string | undefined {
       const all = annotationLayer.getAll();
       for (let i = all.length - 1; i >= 0; i--) {
@@ -1252,7 +1329,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       const candidates = graph
         .getAllNodes()
         .map((n) => ({ n, pos: floorLayout.getNodePosition(n.id) }))
-        .filter((e): e is { n: NodeDef; pos: Point } => e.pos !== undefined)
+        .filter((e): e is { n: NodeDef; pos: Point } => e.pos !== undefined && !isGone(e.n.id))
         .sort((a, b) => skinConfig.getNodeZIndex(b.n.id) - skinConfig.getNodeZIndex(a.n.id));
       for (const { n, pos } of candidates) {
         if (n.kind === 'station') {
@@ -1290,7 +1367,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // sense for it (flowRate/style/speed-lock are all meaningless
         // for a joint) — Detach lives on the node's own properties
         // panel instead (PropertiesPanel.tsx's DockSection).
-        if (edge.edgeKind === 'dock') continue;
+        if (edge.edgeKind === 'dock' || isGone(routeKey(graph, edge.id))) continue;
         const curve = floorLayout.getEdgeCurve(edge.id);
         if (!curve || curve.totalLength === 0) continue;
         let minDist = Infinity;
@@ -1342,6 +1419,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       const live = overlayClock.isPlaying() || previewRef.current || captureRef.current !== null;
       const sec = overlayClock.getElapsedSec();
       const picked = selectionRef.current?.type === 'annotation' && selectionRef.current.id === a.id;
+      if (isGone(`${ANNOTATION_KEY}${a.id}`)) return null;
       if (!live && hiddenWhileEditing(a, sceneSpansRef.current, sec, picked, showGhostsRef.current)) return null;
       return annotationDisplay(a, sceneSpansRef.current, sec, live);
     }
@@ -1823,7 +1901,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       });
       const chosen = new Set(spot.nodeIds);
       const paths = graph.getAllEdges().flatMap((e) => {
-        const curve = chosen.has(e.source) && chosen.has(e.target) && e.edgeKind !== 'dock' ? floorLayout.getEdgeCurve(e.id) : undefined;
+        const curve = chosen.has(e.source) && chosen.has(e.target) && e.edgeKind !== 'dock' && !routeReveal(e.id) ? floorLayout.getEdgeCurve(e.id) : undefined;
         return curve ? [Array.from({ length: 25 }, (_, i) => camera.worldToScreen(curve.getPointAtProgress(i / 24), viewport))] : [];
       });
       drawSpotlight(ctx!, spotLevel, rects, paths, camera.zoom);
@@ -1833,6 +1911,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     function frame(nowMs: number): void {
       const profileStart = performance.now();
       onFrameRef.current?.();
+      refreshReveal();
       const profileAfterApp = performance.now();
       /** Recording or preview: the content only, no editing aids. */
       const clean = captureRef.current !== null || previewRef.current;
@@ -1897,7 +1976,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
 
       if (showGridRef.current) drawGrid(ctx!, camera, viewport, gridSpacingRef.current, canvasTheme.grid);
       if (skyCityRef.current) {
-        for (const island of islands(wallsOf(commuteBoard().stations))) drawIsland(ctx!, island, (p) => camera.worldToScreen(p, viewport), camera.zoom);
+        for (const island of islands(wallsOf(commuteBoard().stations.filter((s) => !isGone(s.id))))) drawIsland(ctx!, island, (p) => camera.worldToScreen(p, viewport), camera.zoom);
       }
 
       // Backdrops: over the grid, under every wire, node and annotation.
@@ -1909,7 +1988,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const box = backdropRect(a);
         const at = camera.worldToScreen({ x: box.x, y: box.y }, viewport);
         ctx!.save();
-        ctx!.globalAlpha = art.alpha * (display.dimmed ? ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA : 1);
+        ctx!.globalAlpha = art.alpha * (display.dimmed ? ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA : 1) * (lookOf(`${ANNOTATION_KEY}${a.id}`)?.alpha ?? 1);
         ctx!.drawImage(art.img, at.x, at.y, box.w * camera.zoom, box.h * camera.zoom);
         ctx!.restore();
       }
@@ -2107,7 +2186,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           if (sourcePos && targetPos) {
             const gapWorld = bodyGap(sourcePos, targetPos);
             if (gapWorld <= DOCK_SEAM_MAX_GAP) {
-              drawDockSeam(ctx!, curve, camera, viewport, gapWorld);
+              paintRoute(edge.id, curve, () => drawDockSeam(ctx!, curve, camera, viewport, gapWorld));
             }
           }
           continue;
@@ -2117,16 +2196,18 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         if (graphNode?.kind === 'progress') {
           const series = progressSeries(graphNode, graph, skinConfig, (id) => engine.getNodeState(id)).find((s) => s.id === edge.source);
           if (series?.hideLink) continue;
-          const points = samplePoints(curve).map((p) => camera.worldToScreen(p, viewport));
-          ctx!.save();
-          ctx!.beginPath();
-          points.forEach((p, i) => (i === 0 ? ctx!.moveTo(p.x, p.y) : ctx!.lineTo(p.x, p.y)));
-          ctx!.strokeStyle = series?.color ?? '#94a3b8';
-          ctx!.lineWidth = Math.max(1.2, 2.2 * camera.zoom);
-          ctx!.lineJoin = 'round';
-          ctx!.setLineDash([7 * camera.zoom, 5 * camera.zoom]);
-          ctx!.stroke();
-          ctx!.restore();
+          paintRoute(edge.id, curve, (path) => {
+            const points = samplePoints(path).map((p) => camera.worldToScreen(p, viewport));
+            ctx!.save();
+            ctx!.beginPath();
+            points.forEach((p, i) => (i === 0 ? ctx!.moveTo(p.x, p.y) : ctx!.lineTo(p.x, p.y)));
+            ctx!.strokeStyle = series?.color ?? '#94a3b8';
+            ctx!.lineWidth = Math.max(1.2, 2.2 * camera.zoom);
+            ctx!.lineJoin = 'round';
+            ctx!.setLineDash([7 * camera.zoom, 5 * camera.zoom]);
+            ctx!.stroke();
+            ctx!.restore();
+          });
           continue;
         }
         const skin = skinConfig.getEdgeSkin(edge.id);
@@ -2143,7 +2224,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
             sourceKind === 'sensor' ? edge.source : graph.getNode(edge.target)?.kind === 'sensor' ? edge.target : undefined;
           if (sensorNodeId) copperTriggered = engine.getNodeState(sensorNodeId)?.lastConditionMet === true;
         }
-        drawPathUnder(ctx!, curve, camera, viewport, skin, beltPhase, copperTriggered);
+        paintRoute(edge.id, curve, (path) => drawPathUnder(ctx!, path, camera, viewport, skin, beltPhase, copperTriggered));
       }
 
       // Chart cards: over the paths, under the nodes and tokens.
@@ -2158,6 +2239,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         if (card.x > bounds.maxX || card.x + card.w < bounds.minX || card.y > bounds.maxY || card.y + card.h < bounds.minY) continue;
         const topLeft = camera.worldToScreen({ x: card.x, y: card.y }, viewport);
         const state = engine.getNodeState(node.id) ?? {};
+        const look = lookOf(node.id);
+        if (look === null) continue;
+        if (look) beginLayer(look, camera.worldToScreen(pos, viewport));
         if (node.kind === 'orderbook') {
           drawMarketCard(ctx!, node, state, topLeft, camera.zoom, card.w, card.h, { animator: ladders, nowMs: elapsedMs, running: driver.isRunning(), numbers: numberAnimator });
         } else if (node.kind === 'fx') {
@@ -2170,6 +2254,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         if (sel?.type === 'node' && sel.id === node.id) {
           drawCardHandle(ctx!, camera.worldToScreen(cardHandlePoint(pos, node.config), viewport), camera.zoom);
         }
+        endLayer();
       }
 
       const renderItems = driver.getRenderItems();
@@ -2192,6 +2277,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // past 0; getPointAtProgress isn't meant to extrapolate beyond
         // the curve's own start/end.
         if (renderItem.progress < 0) continue;
+        // Nothing travels past the drawn end of a route.
+        const drawn = routeReveal(renderItem.edgeId);
+        if (drawn && (drawn.amount <= 0 || renderItem.progress > drawn.amount)) continue;
         const worldPoint = curve.getPointAtProgress(renderItem.progress);
         if (
           worldPoint.x < bounds.minX ||
@@ -2303,10 +2391,16 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const curve = floorLayout.getEdgeCurve(edge.id);
         if (!curve) continue;
         const skin = skinConfig.getEdgeSkin(edge.id);
-        if (graph.getNode(edge.target)?.kind !== 'progress') drawPathOver(ctx!, curve, camera, viewport, skin);
-        if (edge.twoWay || edge.exchange) drawPathDirectionArrow(ctx!, curve, camera, viewport, true);
-        // Each lane of a two-lane route always shows which way it runs.
-        else if (showPathDirectionRef.current || floorLayout.laneProvider(edge.id)) drawPathDirectionArrow(ctx!, curve, camera, viewport);
+        if (graph.getNode(edge.target)?.kind !== 'progress') paintRoute(edge.id, curve, (path) => drawPathOver(ctx!, path, camera, viewport, skin));
+        const drawn = routeReveal(edge.id);
+        // Arrows wait for the whole route: part of one points nowhere yet.
+        if (!drawn) {
+          if (edge.twoWay || edge.exchange) drawPathDirectionArrow(ctx!, curve, camera, viewport, true);
+          // Each lane of a two-lane route always shows which way it runs.
+          else if (showPathDirectionRef.current || floorLayout.laneProvider(edge.id)) drawPathDirectionArrow(ctx!, curve, camera, viewport);
+        } else if (drawn.entering && drawn.glowTip && drawn.amount > 0) {
+          drawGlowTip(ctx!, camera.worldToScreen(curve.getPointAtProgress(drawn.amount), viewport), skin.color, camera.zoom);
+        }
         if (
           (sel?.type === 'edge' && sel.id === edge.id) ||
           (sel?.type === 'multi' && sel.edgeIds.includes(edge.id))
@@ -2424,6 +2518,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       for (const { node, pos } of visibleNodes) {
         const screen = camera.worldToScreen(pos, viewport);
         const r = NODE_RADIUS * camera.zoom;
+        const look = lookOf(node.id);
+        if (look === null) continue;
+        if (look) beginLayer(look, screen);
         const state = engine.getNodeState(node.id) ?? {};
         // 2026-09-10 follow-up (Falcon: "i want the source node to
         // have a set or limited spawn feature like a switch"): once a
@@ -2625,12 +2722,13 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         if ((sel?.type === 'node' && sel.id === node.id) || isMultiSelected || inMarquee) {
           drawNodeSelectionRing(ctx!, screen, r, camera.zoom);
         }
+        endLayer();
       }
 
       // Arrival pulses, over the nodes that just took an item in.
       for (const pulse of driver.getArrivalPulses()) {
         const pos = floorLayout.getNodePosition(pulse.nodeId);
-        if (!pos) continue;
+        if (!pos || revealOf(pulse.nodeId)) continue;
         drawArrivalPulse(ctx!, camera.worldToScreen(pos, viewport), NODE_RADIUS * camera.zoom, pulse.age, ORDER_COLORS[pulse.type] ?? objectRegistry.resolve(pulse.type).color);
       }
 
@@ -2647,7 +2745,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       if (scenery.length > 0 || board.stations.length > 0) {
         const shown = new Map(scenery.flatMap((a) => {
           const display = displayOf(a);
-          return display ? [[a.id, display.dimmed ? ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA : 1] as const] : [];
+          return display ? [[a.id, (display.dimmed ? ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA : 1) * (lookOf(`${ANNOTATION_KEY}${a.id}`)?.alpha ?? 1)] as const] : [];
         }));
         const visible = scenery.filter((a) => shown.has(a.id));
         const picked = sel?.type === 'annotation' ? sel.id : undefined;
@@ -2657,9 +2755,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const tracks = visible.filter((a) => a.walkway).map((a) => trackOf(asWalkway(a)));
         const commute = {
           actors,
-          doors: [...sharedDoors(wallsOf(board.stations)), ...tracks.filter((t) => !clean || t.walkway.showInVideo).flatMap((t) => t.doors)],
-          walls: wallsOf(board.stations),
-          lifts: piecesOf(board.stations).flatMap((p) => {
+          doors: [...sharedDoors(wallsOf(board.stations.filter((s) => !isGone(s.id)))), ...tracks.filter((t) => !clean || t.walkway.showInVideo).flatMap((t) => t.doors)],
+          walls: wallsOf(board.stations.filter((s) => !isGone(s.id))),
+          lifts: piecesOf(board.stations.filter((s) => !isGone(s.id))).flatMap((p) => {
             if (!p.lift) return [];
             const { rooms } = shaftOf(p, piecesOf(board.stations));
             return [{ id: p.id, x: p.position.x, ground: Math.max(p.position.y, ...rooms.map((r) => r.position.y)) + STATION_H / 2 - FLOOR_INSET }];
@@ -2722,6 +2820,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       const underSpotlight = onBoard.filter((a) => !bright(a));
       const profileAnnotations = performance.now();
       for (const annotation of [...underSpotlight, null, ...onBoard.filter(bright), ...ordered.slice(onBoard.length)]) {
+        endLayer(); // the previous annotation's
         if (!annotation) {
           drawSceneSpotlight();
           continue;
@@ -2748,6 +2847,13 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
             (annotation.kind === 'custom' && !(annotation.customIconId && findPicture(customIconLibrary, annotation.customIconId))))
         ) {
           continue;
+        }
+        const revealLook = lookOf(`${ANNOTATION_KEY}${annotation.id}`);
+        if (revealLook === null) continue;
+        if (revealLook) {
+          // A caption on screen is laid out away from its anchor point.
+          const box = onScreen && annotation.kind === 'text' ? captionLayout(annotation)?.box : undefined;
+          beginLayer(revealLook, box ? { x: box.x + box.w / 2, y: box.y + box.h / 2 } : screen);
         }
         ctx!.save();
         if (display.dimmed) ctx!.globalAlpha = ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA;
@@ -3080,6 +3186,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         ctx!.restore(); // outer per-annotation timeframe-alpha wrapper
       }
 
+      endLayer();
       const profileAnnotationsEnd = performance.now();
       mediaStore.endFrame();
 

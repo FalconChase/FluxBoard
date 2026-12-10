@@ -34,6 +34,8 @@ export type ScreenPreset = 'top' | 'center' | 'bottom-third';
 export type TimingMode = 'always' | 'timeline';
 
 export interface Annotation {
+  /** Not drawn until a Reveal cue shows it. */
+  initiallyHidden?: boolean;
   id: string;
   position: Point;
   /** Falcon, 2026-09-09 ("insert textbox feature"): 'icon' (the

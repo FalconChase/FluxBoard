@@ -23,6 +23,7 @@ import { playSfxAloud } from './sfxPlayer';
 import { BACKDROP_LIMITS } from '../skin/backdrop';
 import { findMap } from '../skin/maps';
 import { findPicture, isMultiState, moodPicture } from '../skin/reactiveCharacter';
+import { RevealFields } from './RevealFields';
 import { compassLabel } from '../skin/octagon';
 import { returnHandling } from '../core/returnHandling';
 import type { FloorLayout } from '../floor/floorLayout';
@@ -717,6 +718,9 @@ function NodeProperties({
       {node.kind === 'progress' && <ProgressFields node={node} graph={graph} skinConfig={skinConfig} getNodeState={getNodeState} onChange={patch} />}
 
       <SingleOutputSidePicker nodeId={nodeId} kind={node.kind} graph={graph} floorLayout={floorLayout} />
+
+      <div style={sectionTitleStyle}>Reveal</div>
+      <RevealFields key={`reveal-${nodeId}`} previewKey={nodeId} hidden={node.initiallyHidden === true} onChange={(hidden) => graph.setNodeInitiallyHidden(nodeId, hidden)} />
 
       <div style={sectionTitleStyle}>Sound</div>
       <NodeSoundField key={`sound-${nodeId}`} node={node} skinConfig={skinConfig} />
@@ -5155,130 +5159,134 @@ function TimingSection({
 
   return (
     <>
-      <div style={sectionTitleStyle}>Timing</div>
-      <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
-        {(
-          [
-            ['always', 'Always on Board'],
-            ['timeline', 'Timelined'],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={mode === id}
-            onClick={() => {
-              if (mode !== id) setMode(id);
-            }}
-            style={{
-              ...smallButtonStyle,
-              flex: 1,
-              fontWeight: 700,
-              color: mode === id ? theme.accentStrong : theme.text1,
-              borderColor: mode === id ? theme.accent : theme.borderStrong,
-            }}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <div style={sectionTitleStyle}>Reveal</div>
+      <RevealFields key={`reveal-${annotationId}`} previewKey={`a:${annotationId}`} hidden={a.initiallyHidden === true} onChange={(hidden) => annotationLayer.update(annotationId, { initiallyHidden: hidden || undefined })} />
+      <>
+        <div style={sectionTitleStyle}>Timing</div>
+        <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+          {(
+            [
+              ['always', 'Always on Board'],
+              ['timeline', 'Timelined'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={mode === id}
+              onClick={() => {
+                if (mode !== id) setMode(id);
+              }}
+              style={{
+                ...smallButtonStyle,
+                flex: 1,
+                fontWeight: 700,
+                color: mode === id ? theme.accentStrong : theme.text1,
+                borderColor: mode === id ? theme.accent : theme.borderStrong,
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
 
-      {mode === 'timeline' && linked && (
-        <>
+        {mode === 'timeline' && linked && (
+          <>
+            <p style={hintStyle}>
+              Follows camera scenes:{' '}
+              {windows.map((w) => `${round2(w.startSec)}s – ${w.endSec === Infinity ? 'end' : `${round2(w.endSec)}s`}`).join(', ') || 'never shown'}.
+            </p>
+            <button type="button" onClick={unlink} style={{ ...smallButtonStyle, width: '100%', marginBottom: 8 }}>
+              Unlink and set times myself
+            </button>
+          </>
+        )}
+
+        {mode === 'timeline' && !linked && (
+          <>
+            <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+              <NumberField label="Start (s)" value={start} onCommit={setStart} onNow={() => setStart(now())} />
+              <NumberField
+                label="Duration (s)"
+                value={end === undefined ? undefined : end - start}
+                placeholder="no end"
+                accepts={(n) => n >= MIN_CLIP_SEC}
+                onCommit={(n) => change({ endTimeSec: n === undefined ? undefined : round2(start + n) })}
+              />
+            </div>
+            <div style={{ display: 'flex', marginBottom: 8 }}>
+              <NumberField
+                label="End (s)"
+                value={end}
+                placeholder="no end"
+                accepts={(n) => n >= start + MIN_CLIP_SEC}
+                onCommit={(n) => change({ endTimeSec: n === undefined ? undefined : round2(n) })}
+                onNow={() => change({ endTimeSec: round2(Math.max(start + MIN_CLIP_SEC, now())) })}
+              />
+            </div>
+          </>
+        )}
+
+        {mode === 'timeline' && (
           <p style={hintStyle}>
-            Follows camera scenes:{' '}
-            {windows.map((w) => `${round2(w.startSec)}s – ${w.endSec === Infinity ? 'end' : `${round2(w.endSec)}s`}`).join(', ') || 'never shown'}.
+            Shown only inside this window during playback, Preview and export. While editing paused, outside it:
+            {a.anchorMode === 'screen' ? ' hidden unless selected (pick it on the Timeline).' : ' faintly visible.'}
           </p>
-          <button type="button" onClick={unlink} style={{ ...smallButtonStyle, width: '100%', marginBottom: 8 }}>
-            Unlink and set times myself
-          </button>
-        </>
-      )}
+        )}
 
-      {mode === 'timeline' && !linked && (
-        <>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
-            <NumberField label="Start (s)" value={start} onCommit={setStart} onNow={() => setStart(now())} />
-            <NumberField
-              label="Duration (s)"
-              value={end === undefined ? undefined : end - start}
-              placeholder="no end"
-              accepts={(n) => n >= MIN_CLIP_SEC}
-              onCommit={(n) => change({ endTimeSec: n === undefined ? undefined : round2(start + n) })}
-            />
-          </div>
-          <div style={{ display: 'flex', marginBottom: 8 }}>
-            <NumberField
-              label="End (s)"
-              value={end}
-              placeholder="no end"
-              accepts={(n) => n >= start + MIN_CLIP_SEC}
-              onCommit={(n) => change({ endTimeSec: n === undefined ? undefined : round2(n) })}
-              onNow={() => change({ endTimeSec: round2(Math.max(start + MIN_CLIP_SEC, now())) })}
-            />
-          </div>
-        </>
-      )}
+        {mode === 'timeline' && isText && (
+          <>
+            <label style={labelStyle}>Animation</label>
+            <select
+              value={a.animIn ?? (linked ? TEXT_ANIM_DEFAULT_KIND : 'none')}
+              style={{ ...inputStyle, marginBottom: 8 }}
+              onChange={(e) => change({ animIn: e.target.value as TextAnimKind })}
+            >
+              {TEXT_ANIM_KINDS.map((k) => (
+                <option key={k.id} value={k.id}>{k.label}</option>
+              ))}
+            </select>
+            <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+              <NumberField
+                label="Animation (ms)"
+                value={a.animDurationMs ?? TEXT_ANIM_DEFAULT_DURATION_MS}
+                onCommit={(n) => change({ animDurationMs: n })}
+              />
+              {linked && <NumberField label="Delay (ms)" value={a.animDelayMs ?? 0} onCommit={(n) => change({ animDelayMs: n })} />}
+            </div>
+            <label style={labelStyle}>{linked ? 'When its scenes end' : 'At the end'}</label>
+            <select
+              value={linked ? exit : exit === 'animate' ? 'animate' : 'cut'}
+              style={{ ...inputStyle, marginBottom: 10 }}
+              onChange={(e) => change({ animExit: e.target.value as TextAnimExit })}
+            >
+              {TEXT_ANIM_EXITS.filter((k) => linked || k.id !== 'stay').map((k) => (
+                <option key={k.id} value={k.id}>{k.label}</option>
+              ))}
+            </select>
+          </>
+        )}
 
-      {mode === 'timeline' && (
-        <p style={hintStyle}>
-          Shown only inside this window during playback, Preview and export. While editing paused, outside it:
-          {a.anchorMode === 'screen' ? ' hidden unless selected (pick it on the Timeline).' : ' faintly visible.'}
-        </p>
-      )}
+        {mode === 'timeline' && isText && cameraScenes.length > 0 && (
+          <>
+            <label style={labelStyle}>Follow camera scenes (optional)</label>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginBottom: 10 }}>
+              {cameraScenes.map((scene, i) => (
+                <label key={scene.id} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: theme.text1 }}>
+                  <input
+                    type="checkbox"
+                    checked={a.sceneIds?.includes(scene.id) ?? false}
+                    onChange={(e) => toggleScene(scene.id, e.target.checked)}
+                  />
+                  {i + 1}. {scene.name}
+                </label>
+              ))}
+            </div>
+          </>
+        )}
 
-      {mode === 'timeline' && isText && (
-        <>
-          <label style={labelStyle}>Animation</label>
-          <select
-            value={a.animIn ?? (linked ? TEXT_ANIM_DEFAULT_KIND : 'none')}
-            style={{ ...inputStyle, marginBottom: 8 }}
-            onChange={(e) => change({ animIn: e.target.value as TextAnimKind })}
-          >
-            {TEXT_ANIM_KINDS.map((k) => (
-              <option key={k.id} value={k.id}>{k.label}</option>
-            ))}
-          </select>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
-            <NumberField
-              label="Animation (ms)"
-              value={a.animDurationMs ?? TEXT_ANIM_DEFAULT_DURATION_MS}
-              onCommit={(n) => change({ animDurationMs: n })}
-            />
-            {linked && <NumberField label="Delay (ms)" value={a.animDelayMs ?? 0} onCommit={(n) => change({ animDelayMs: n })} />}
-          </div>
-          <label style={labelStyle}>{linked ? 'When its scenes end' : 'At the end'}</label>
-          <select
-            value={linked ? exit : exit === 'animate' ? 'animate' : 'cut'}
-            style={{ ...inputStyle, marginBottom: 10 }}
-            onChange={(e) => change({ animExit: e.target.value as TextAnimExit })}
-          >
-            {TEXT_ANIM_EXITS.filter((k) => linked || k.id !== 'stay').map((k) => (
-              <option key={k.id} value={k.id}>{k.label}</option>
-            ))}
-          </select>
-        </>
-      )}
-
-      {mode === 'timeline' && isText && cameraScenes.length > 0 && (
-        <>
-          <label style={labelStyle}>Follow camera scenes (optional)</label>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginBottom: 10 }}>
-            {cameraScenes.map((scene, i) => (
-              <label key={scene.id} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: theme.text1 }}>
-                <input
-                  type="checkbox"
-                  checked={a.sceneIds?.includes(scene.id) ?? false}
-                  onChange={(e) => toggleScene(scene.id, e.target.checked)}
-                />
-                {i + 1}. {scene.name}
-              </label>
-            ))}
-          </div>
-        </>
-      )}
-
-      {mode === 'always' && <p style={hintStyle}>This {noun} is on the board for the whole timeline.</p>}
+        {mode === 'always' && <p style={hintStyle}>This {noun} is on the board for the whole timeline.</p>}
+      </>
     </>
   );
 }
@@ -5343,6 +5351,9 @@ function EdgeProperties({
 
         </>
       )}
+
+      <div style={sectionTitleStyle}>Reveal</div>
+      <RevealFields key={`reveal-${edge.id}`} previewKey={`e:${edge.id}`} hidden={graph.getEdge(edge.laneOf ?? edge.id)?.initiallyHidden === true} onChange={(hidden) => graph.setEdgeInitiallyHidden(edge.laneOf ?? edge.id, hidden)} />
 
       <div style={sectionTitleStyle}>Danger zone</div>
       <button

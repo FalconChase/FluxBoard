@@ -160,6 +160,8 @@ Money amounts in config are whole units. Common money fields: `currencyLabel`, `
 | `do:rate` (needs `value`), `do:break` | fx |
 | `view:ladder`, `view:both`, `style:blocks`, `style:bars`, `layout:vertical`, `layout:horizontal`, `pace:slow`, `pace:normal`, `auto:on`, `auto:off`, `do:step` | orderbook |
 | `do:buy`, `do:sell`, `do:step`, `auto:on`, `auto:off` | agent |
+| `do:reveal`, `do:hide` | any node, `a:` annotation, `e:` path |
+| `do:cascade` | node (draws what is hidden downstream of it) |
 
 Only `do:level` and `do:rate` take a `value`. No cue sets an account balance.
 
@@ -171,6 +173,18 @@ Only `do:level` and `do:rate` take a `value`. No cue sets an account balance.
   { "id": "c4", "atSec": 12, "target": "fx1", "action": "do:rate", "value": 150 }
 ]
 ```
+
+**Reveal and hide.** Set `"initiallyHidden": true` on a node, edge or annotation to keep it off the board until a cue shows it (absent = shown). For a two-lane route, set it on the outgoing lane.
+
+| Field on a reveal cue | Default |
+|---|---|
+| `durationMs` | 450 (`do:hide`: 300) |
+| `easing`: `linear`, `easeIn`, `easeOut`, `easeInOut` | `easeOut` (`do:hide`: `easeInOut`) |
+| `edgeDelayMs` (cascade): node shown to its routes starting | 120 |
+| `nodePopDelayMs` (cascade): route arriving to the node popping in | 0 |
+| `glowTip`: light on the drawing end of a route | true |
+
+A route draws from its source; a node or annotation pops 0 → 1.06 → 1 while fading in. This changes only what is drawn: the sim runs hidden things too, so pair a reveal with `power:on` if money should not move before it. A build without these actions drops the cues when it loads a project.
 
 **`command` node verbs** (signal-driven, not timeline): gate `open`/`close`; source `activate`/`deactivate`/`reset`; agent `trigger`/`buy`/`sell`/`autoOn`/`autoOff`; orderbook also `shock`/`slowOn`/`slowOff`; moods `moodHappy`/`moodNeutral`/`moodWorried`/`moodSad`/`moodAuto`.
 

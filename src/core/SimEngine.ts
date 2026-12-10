@@ -5,6 +5,7 @@ import { GraphModel } from './GraphModel';
 import { NodeRuntimeStateStore } from './NodeRuntimeState';
 import { withMarketCommand, type MarketVerb, type PaceVerb } from './market';
 import { ANNOTATION_KEY, PATH_KEY, SIM_KEY, WIPE_ALL, applyCueAction, queuedEmits, releaseCueGroup, simSpeed, speedOfAction, type CueAction, type CueGroup, type ScheduledCue } from './cues';
+import { isRevealAction } from './reveal';
 import { withMood } from './nodes/mood';
 import { nodeHandlers, type Action, type NodeTickContext } from './nodes/index';
 import { emitOne } from './nodes/emit';
@@ -150,6 +151,8 @@ export class SimEngine {
 
   /** Fires one Timeline cue now. Its override lives in runtime state. */
   applyCue(key: string, action: CueAction, value?: number): void {
+    // What is drawn is none of the sim's business (reveal.ts).
+    if (isRevealAction(action)) return;
     if (action === 'do:wipe' || action === 'do:reset') {
       this.wipe(key, action === 'do:reset');
       return;

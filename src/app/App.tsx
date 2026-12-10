@@ -65,7 +65,9 @@ import { setVirtualNow } from './timeSource';
 import { chooseSaveTarget, describeDrawProfile, formatDuration, describeTimings, frameCount, runOfflineExport } from './offlineExport';
 import { CueFields } from './CueFields';
 import { actionsFor, cueGroup, isOneShot } from '../core/cues';
-import { CueRunner, cueSeekPlan, cueTargets, cueTickAt, cuesEndSec, normalizeCues, roundCueSec, scheduleCues, sortCues, type TimelineCue } from './timelineCues';
+import { buildReveal, hiddenAtStart } from '../core/reveal';
+import { RevealPreviewContext } from './RevealFields';
+import { CUE_HOLD_SEC, CueRunner, cueSeekPlan, cueTargets, cueTickAt, cuesEndSec, normalizeCues, roundCueSec, scheduleCues, sortCues, type TimelineCue } from './timelineCues';
 import { newTextTiming } from './textTiming';
 import { DEFAULT_CALLOUT, DEFAULT_CALLOUT_SEC, DEFAULT_MEDIA_FADE_SEC, loadMediaDefaults, mediaDurationFor, newOverlayTiming, saveMediaDefaults, type MediaDefaults } from './overlayEffects';
 import { mediaStore, pickMediaFile } from './mediaStore';
@@ -701,14 +703,14 @@ export function App() {
 
   function addCueAtPlayhead(): void {
     const targets = listCueTargets();
-    const picked = selection?.type === 'node' ? selection.id : selection?.type === 'annotation' ? `a:${selection.id}` : undefined;
+    const picked = selection?.type === 'node' ? selection.id : selection?.type === 'annotation' ? `a:${selection.id}` : selection?.type === 'edge' ? `e:${selection.id}` : undefined;
     const target = targets.find((t) => t.key === picked) ?? targets.find((t) => t.kinds.includes('orderbook')) ?? targets[0];
     if (!target) {
       flashMessage('Nothing for a cue to act on yet — add an Order Book, Agent, Account or character');
       return;
     }
     const id = `cue-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4).toString(36)}`;
-    const cue: TimelineCue = { id, atSec: roundCueSec(overlayClock.getElapsedSec()), target: target.key, action: actionsFor(target.kinds)[0]!.id, ...(target.rate === undefined ? {} : { value: target.rate }) };
+    const cue: TimelineCue = { id, atSec: roundCueSec(overlayClock.getElapsedSec()), target: target.key, action: target.hidden ? 'do:reveal' : actionsFor(target.kinds)[0]!.id, ...(target.rate === undefined ? {} : { value: target.rate }) };
     setCues((prev) => sortCues([...prev, cue]));
     cueRunner.forget(overlayClock.getSeek().version);
     selectCue(id);
@@ -1669,7 +1671,9 @@ export function App() {
 
   function plannedRecordingEnd(): RecordingEnd {
     const audioEnd = includeAudio ? guideAudio.getExportSources().endSec : 0;
-    const content = Math.max(timelineContentEndSec(cameraScenesRef.current, annotationLayer.getAll(), 0), cuesEndSec(cuesRef.current));
+    // A long cascade can still be drawing after the last cue's own hold.
+    const revealEndMs = buildReveal(cuesRef.current, graph, (key) => hiddenAtStart(graph, (id) => annotationLayer.get(id)?.initiallyHidden === true, key)).endMs;
+    const content = Math.max(timelineContentEndSec(cameraScenesRef.current, annotationLayer.getAll(), 0), cuesEndSec(cuesRef.current), revealEndMs > 0 ? revealEndMs / 1000 + CUE_HOLD_SEC : 0);
     const typed = recordEndText.trim() === '' ? undefined : Number(recordEndText);
     return recordingEnd(content, audioEnd, Number.isFinite(typed) ? typed : undefined);
   }
@@ -2598,7 +2602,7 @@ export function App() {
       // safe (design doc §4.4), and this guarantees editing the copy
       // (e.g. a sorter's rules array) never mutates the original's
       // config through a shared reference.
-      graph.addNode({ id: newId, kind: node.kind, config: { ...JSON.parse(JSON.stringify(node.config)), ...(node.kind === 'orderbook' ? newListing() : {}) } });
+      graph.addNode({ id: newId, kind: node.kind, config: { ...JSON.parse(JSON.stringify(node.config)), ...(node.kind === 'orderbook' ? newListing() : {}) }, ...(node.initiallyHidden ? { initiallyHidden: true } : {}) });
       floorLayout.setNodePosition(newId, pos);
       skinConfig.setNodeSound(newId, skinConfig.getNodeSound(oldId));
       skinConfig.setNodeSoundVolume(newId, skinConfig.getNodeSoundVolume(oldId));
@@ -2634,6 +2638,7 @@ export function App() {
         targetPort: newAnchors?.targetAnchor ?? edge.targetPort,
         flowRate: edge.flowRate,
         active: edge.active,
+        ...(edge.initiallyHidden ? { initiallyHidden: true } : {}),
         ...(edge.exchange ? { exchange: { ...edge.exchange } } : {}),
         // Bug fix (2026-09-18 — Falcon, after duplicating a docked
         // pair: "the wire path from counter node seems flowing item
@@ -4376,6 +4381,7 @@ export function App() {
             onLockedBackdropClick={() => flashMessage('That map is locked. Double-click it, or open Objects (bottom left), to unlock it.')}
             customIconLibrary={customIconLibrary}
             overlayClock={overlayClock}
+            cues={cues}
             sceneSpans={sceneSpans}
             multiSelectArmed={multiSelectArmed}
             quickSelectFilter={quickSelectFilter}
@@ -4394,6 +4400,7 @@ export function App() {
           />
         </div>
         <div style={editorChrome}>
+        <RevealPreviewContext.Provider value={(key) => fluxCanvasRef.current?.previewReveal(key)}>
         <PropertiesPanel
           onImportCustomIcon={handleImportCustomIcon}
           selection={selection}
@@ -4448,6 +4455,7 @@ export function App() {
             };
           })()}
         />
+        </RevealPreviewContext.Provider>
         </div>
       </div>
       <div style={editorChrome}>

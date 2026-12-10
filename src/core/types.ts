@@ -199,6 +199,8 @@ export interface NodeDef {
   // is intentionally left to be added per node type as milestone 3 builds
   // out the registry (design doc §4.2, §4.6).
   config: Record<string, unknown>;
+  /** Not drawn until a Reveal cue shows it. The sim runs it regardless. */
+  initiallyHidden?: boolean;
 }
 
 /** Pure topology + static config for one edge. No geometry, no style. */
@@ -335,4 +337,7 @@ export interface EdgeDef {
   /** Packets may ride close together (the Glow stream style fans them out
    * instead). Kept in step with the path's style by App.tsx's poll. */
   freeFlow?: boolean;
+  /** Not drawn until a Reveal or Cascade cue shows it. The sim runs it
+   * regardless. For a two-lane route the outgoing lane's flag counts. */
+  initiallyHidden?: boolean;
 }
