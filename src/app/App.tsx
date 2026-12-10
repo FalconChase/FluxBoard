@@ -1819,7 +1819,7 @@ export function App() {
     const { saved, kept, cutShort } = await take.save(recordingNameRef.current);
     const short = cutShort ? ' — the disk stopped accepting data, so the video ends early' : '';
     // A toast is gone in under three seconds; where a rescued file is must not be.
-    if (kept) window.alert(`Could not save there. The video is still in %APPDATA%\com.corelogix.fluxboard\${kept}${short}`);
+    if (kept) window.alert(`Could not save there. The video is still in %APPDATA%\\com.corelogix.fluxboard\\${kept.replace('/', '\\')}${short}`);
     else if (saved && cutShort) window.alert(`Saved ${saved}${note}${short}`);
     else flashMessage(saved ? `Saved ${saved}${note}` : 'Recording discarded');
   }
