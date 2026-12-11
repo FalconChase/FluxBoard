@@ -9,6 +9,10 @@
  * not a fixed part of the glyph.
  */
 
+import { CURRENCIES, type CurrencyCode } from '../core/money';
+import { FLAG_KEYS, flagColors, flagDrawFns, flagLabels, type FlagIconKey } from './flagIcons';
+import { animatedIconDrawFns, animatedIconColors, animatedIconLabels, type AnimatedIconKey } from './animatedIcons';
+
 export type AnnotationIconDrawFn = (ctx: CanvasRenderingContext2D, cx: number, cy: number, size: number) => void;
 
 /** Marker/pin — a classic map-pin teardrop. */
@@ -688,8 +692,38 @@ const svgLabels = Object.fromEntries(
   (Object.keys(SVG_ICON_DEFS) as SvgIconKey[]).map((k) => [k, SVG_ICON_DEFS[k].label]),
 ) as Record<SvgIconKey, string>;
 
+/** A coin carrying a currency's symbol, so two currencies on one board are
+ * told apart on the wire. The disc takes the item's color. */
+export type CoinIconKey = `coin${Capitalize<CurrencyCode>}`;
+const coinKey = (code: CurrencyCode) => `coin${code.charAt(0).toUpperCase()}${code.slice(1)}` as CoinIconKey;
+
+function coin(symbol: string): AnnotationIconDrawFn {
+  const text = symbol.trim();
+  // Longer symbols (CN¥, HK$) shrink to stay inside the disc.
+  const scale = [0.68, 0.68, 0.52, 0.42][text.length] ?? 0.34;
+  return (ctx, cx, cy, size) => {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, size / 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `700 ${size * scale}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, cx, cy + size * 0.03);
+    ctx.restore();
+  };
+}
+
+const coinDrawFns = Object.fromEntries(CURRENCIES.map((c) => [coinKey(c.value), coin(c.symbol)])) as Record<CoinIconKey, AnnotationIconDrawFn>;
+const coinColors = Object.fromEntries(CURRENCIES.map((c) => [coinKey(c.value), '#16a34a'])) as Record<CoinIconKey, string>;
+const coinLabels = Object.fromEntries(CURRENCIES.map((c) => [coinKey(c.value), `Coin ${c.label}`])) as Record<CoinIconKey, string>;
+
 export const annotationIcons: Record<
+  | CoinIconKey
+  | FlagIconKey
   | SvgIconKey
+  | AnimatedIconKey
   | 'marker'
   | 'warning'
   | 'info'
@@ -750,7 +784,10 @@ export const annotationIcons: Record<
   healthOutline,
   paperLine,
   fruitsOutline,
+  ...coinDrawFns,
+  ...flagDrawFns,
   ...svgDrawFns,
+  ...animatedIconDrawFns,
 };
 
 /** Falcon, 2026-09-09 ("also want to have it or those icons to
@@ -795,7 +832,10 @@ export const ANNOTATION_ICON_COLOR: Record<keyof typeof annotationIcons, string>
   healthOutline: '#dc2626',
   paperLine: '#71717a',
   fruitsOutline: '#9333ea',
+  ...coinColors,
+  ...flagColors,
   ...svgColors,
+  ...animatedIconColors,
 };
 
 export const ANNOTATION_ICON_LABEL: Record<keyof typeof annotationIcons, string> = {
@@ -828,7 +868,10 @@ export const ANNOTATION_ICON_LABEL: Record<keyof typeof annotationIcons, string>
   healthOutline: 'Health (outline)',
   paperLine: 'Paper (line)',
   fruitsOutline: 'Fruits (outline)',
+  ...coinLabels,
+  ...flagLabels,
   ...svgLabels,
+  ...animatedIconLabels,
 };
 
 export interface AnnotationIconCategory {
@@ -840,12 +883,18 @@ export interface AnnotationIconCategory {
 /** Icon library categories (browse/sort). Every icon should appear in exactly one. */
 export const ANNOTATION_ICON_CATEGORIES: AnnotationIconCategory[] = [
   { id: 'money', label: 'Money & Savings', kinds: ['money', 'moneyAlt', 'moneyStack', 'moneyLine', 'banknote', 'coins', 'piggyBank', 'wallet', 'creditCard', 'lock', 'calculator', 'target', 'trendUp', 'trendDown'] },
+  { id: 'currencies', label: 'Currency coins', kinds: CURRENCIES.map((c) => coinKey(c.value)) },
+  { id: 'flags', label: 'Country flags', kinds: FLAG_KEYS },
   { id: 'bills', label: 'Bills & Expenses', kinds: ['electricity', 'water', 'internet', 'rent', 'receipt', 'grocery', 'transport', 'education', 'medicine'] },
   { id: 'work', label: 'Work & Economy', kinds: ['services', 'goods', 'worker', 'cityWorker', 'briefcase', 'envelope'] },
   { id: 'people', label: 'People & Family', kinds: ['person', 'personOutline', 'people', 'family', 'heart'] },
   { id: 'places', label: 'Places & Buildings', kinds: ['bank', 'buildings', 'factory', 'house', 'farm'] },
   { id: 'life', label: 'Food, Health & Travel', kinds: ['food', 'travel', 'healthOutline', 'paperLine', 'fruitsOutline'] },
   { id: 'time', label: 'Time & Dates', kinds: ['hourglass', 'alarm', 'calendarIcon'] },
+  { id: 'machines', label: 'Machines (animated)', kinds: ['machineGear', 'machinePress', 'machineConveyor', 'machineFurnace', 'machineSmokestack', 'machineDrill', 'machineRobotArm', 'machineMixer', 'machineTank', 'machinePump', 'machineFan', 'machineCrane'] },
+  { id: 'peopleWork', label: 'People at work (animated)', kinds: ['workerHammer', 'workerShovel', 'workerBarrow', 'workerDesk', 'workerCarrier'] },
+  { id: 'outline', label: 'Outline style (animated)', kinds: ['checklist', 'characterLaptop', 'characterSupport'] },
+  { id: 'business', label: 'Business & money (animated)', kinds: ['bizCoinFlow', 'bizRegister', 'bizBarChart', 'bizStockLine', 'bizInvoicePaid', 'bizCardPayment', 'bizBankTransfer', 'bizPiggyBank', 'bizScale', 'bizCoinStack', 'bizVault', 'bizATM', 'bizBank', 'bizPercent'] },
   { id: 'markers', label: 'Markers & Video helpers', kinds: ['marker', 'warning', 'info', 'arrow', 'star', 'flag', 'check', 'cross', 'lightbulb'] },
 ];
 

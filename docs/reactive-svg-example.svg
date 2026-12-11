@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+  <!-- Shared parts: anything outside a state layer shows in every mood. -->
+  <rect x="30" y="40" width="140" height="130" rx="40" fill="#fde68a" stroke="#92400e" stroke-width="6"/>
+
+  <g data-state="neutral">
+    <circle cx="75" cy="95" r="8" fill="#1f2937"/>
+    <circle cx="125" cy="95" r="8" fill="#1f2937"/>
+    <path d="M78 132 L122 132" stroke="#1f2937" stroke-width="7" stroke-linecap="round"/>
+  </g>
+
+  <g data-state="happy">
+    <path d="M63 98 Q75 82 87 98 M113 98 Q125 82 137 98" fill="none" stroke="#1f2937" stroke-width="7" stroke-linecap="round"/>
+    <path d="M72 120 Q100 160 128 120 Z" fill="#7f1d1d"/>
+  </g>
+
+  <g data-state="worried">
+    <path d="M62 78 L88 66 M112 66 L138 78" stroke="#1f2937" stroke-width="6" stroke-linecap="round"/>
+    <circle cx="75" cy="96" r="8" fill="#1f2937"/>
+    <circle cx="125" cy="96" r="8" fill="#1f2937"/>
+    <path d="M76 136 Q84 124 92 136 T108 136 T124 136" fill="none" stroke="#1f2937" stroke-width="6" stroke-linecap="round"/>
+    <path d="M165 40 q10 15 10 22 a10 10 0 1 1 -20 0 q0 -7 10 -22z" fill="#60a5fa"/>
+  </g>
+
+  <g data-state="sad">
+    <path d="M63 94 Q75 106 87 94 M113 94 Q125 106 137 94" fill="none" stroke="#1f2937" stroke-width="7" stroke-linecap="round"/>
+    <path d="M76 146 Q100 120 124 146" fill="none" stroke="#1f2937" stroke-width="7" stroke-linecap="round"/>
+    <path d="M70 108 q8 12 8 18 a8 8 0 1 1 -16 0 q0 -6 8 -18z" fill="#60a5fa"/>
+  </g>
+</svg>

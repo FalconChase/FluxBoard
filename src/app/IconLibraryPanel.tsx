@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_ICON_LABEL, ANNOTATION_ICON_CATEGORIES, type AnnotationIconKind } from '../skin/annotationIcons';
+import { isAnimatedIcon, setIconAnimContext, resetIconAnimContext } from '../skin/animatedIcons';
 import { theme } from './theme';
 import { overflowRowStyle, overflowRowLabelStyle, overflowBackButtonStyle, overflowSectionLabelStyle } from './overflowRowStyle';
 
@@ -49,7 +50,7 @@ export function IconLibraryPanel({ onBack }: IconLibraryPanelProps) {
       }}
     >
       <button type="button" onClick={onBack} style={overflowBackButtonStyle}>
-        ← Back to Projects
+        ✕ Close panel
       </button>
       <div style={overflowSectionLabelStyle}>All icons</div>
       <p style={{ fontSize: 10, color: theme.text3, lineHeight: 1.4, margin: '0 0 2px', padding: '0 2px' }}>
@@ -62,7 +63,8 @@ export function IconLibraryPanel({ onBack }: IconLibraryPanelProps) {
         placeholder="Search icons…"
         style={{ fontSize: 12, padding: '4px 6px', borderRadius: 4, border: `1px solid ${theme.borderStrong}`, background: theme.bgPanel2, color: theme.text1 }}
       />
-      {ANNOTATION_ICON_CATEGORIES.map((cat) => {
+      {/* The marker set is not offered; boards that already hold one still draw it. */}
+      {ANNOTATION_ICON_CATEGORIES.filter((cat) => cat.id !== 'markers').map((cat) => {
         const kinds = cat.kinds.filter((k) => !q || ANNOTATION_ICON_LABEL[k].toLowerCase().includes(q) || cat.label.toLowerCase().includes(q));
         if (kinds.length === 0) return null;
         return (
@@ -81,23 +83,45 @@ export function IconLibraryPanel({ onBack }: IconLibraryPanelProps) {
 function IconRow({ kind }: { kind: AnnotationIconKind }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
+  const animated = isAnimatedIcon(kind);
+  // Animated icons get a slightly larger thumbnail so the motion reads.
+  const size = animated ? 32 : 24;
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     const dpr = window.devicePixelRatio || 1;
-    const size = 24;
     canvas.width = size * dpr;
     canvas.height = size * dpr;
     canvas.style.width = `${size}px`;
     canvas.style.height = `${size}px`;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, size, size);
-    ctx.fillStyle = ANNOTATION_ICON_COLOR[kind];
-    ctx.strokeStyle = ANNOTATION_ICON_COLOR[kind];
-    annotationIcons[kind](ctx, size / 2, size / 2, size * 0.7);
-  }, [kind]);
+    const paint = (): void => {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, size, size);
+      ctx.fillStyle = ANNOTATION_ICON_COLOR[kind];
+      ctx.strokeStyle = ANNOTATION_ICON_COLOR[kind];
+      annotationIcons[kind](ctx, size / 2, size / 2, size * 0.7);
+    };
+    if (!animated) {
+      paint();
+      return;
+    }
+    // Library thumbnails of animated icons just play (wall clock): this
+    // is a preview of the motion, not tied to any node or simulation.
+    let raf = 0;
+    const start = performance.now();
+    const frame = (now: number): void => {
+      const t = now - start;
+      setIconAnimContext({ timeMs: t, phaseMs: t, clip: 'working' });
+      paint();
+      resetIconAnimContext();
+      raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+    return () => cancelAnimationFrame(raf);
+  }, [kind, animated, size]);
 
   return (
     <button

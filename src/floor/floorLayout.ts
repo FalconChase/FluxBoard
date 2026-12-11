@@ -1,5 +1,7 @@
+import { LanePath } from './lanePath';
+import { StretchedPath } from './stretchedPath';
 import type { EdgeId, NodeId } from '../core/types';
-import { BezierPath, MultiSegmentPath, curveBetween, bendPoint, type EdgePath, type Point } from './bezier';
+import { BezierPath, MultiSegmentPath, arcBetween, curveBetween, bendPoint, type EdgePath, type Point } from './bezier';
 import {
   octagonPortAnchor,
   octagonPortDirection,
@@ -19,6 +21,23 @@ import { settleRoutes } from './routeSettle';
  * with no opinion on any particular radius) since "how big is a node"
  * is a floor-layer fact, same as position. */
 export const NODE_RADIUS = 22;
+/** A chamber's floor plan, as far as its route ports are concerned. */
+const CHAMBER_HALF_HEIGHT = 45;
+const CHAMBER_HALF_WIDTH = 55;
+/** Where each usable port sits along the ceiling, left to right: 3 5 6 2 7 1. */
+const CHAMBER_PORT_X: Record<number, number> = { 3: -45, 5: -27, 6: -9, 2: 9, 7: 27, 1: 45 };
+const CHAMBER_STUB = 18;
+const SKY_STUB = 34;
+
+/** Where a scene layout draws a node. */
+export interface NodePose {
+  x: number;
+  y: number;
+  scale: number;
+  /** Degrees, clockwise. */
+  rotation: number;
+  opacity: number;
+}
 
 interface EdgeAnchors {
   sourceNodeId: NodeId;
@@ -118,7 +137,7 @@ export class FloorLayout {
    * choice, not logic-layer topology, and EdgeDef already has no
    * `bow` field for exactly that reason). Persisted the same way bow
    * is, via persistence.ts's EdgeGeometry record, not via GraphModel. */
-  private edgeRouteKind = new Map<EdgeId, 'pcb'>();
+  private edgeRouteKind = new Map<EdgeId, 'pcb' | 'arc'>();
   /** Falcon, 2026-09-05 ("one continuous path... treating it as
    * simple paths connected as one"): an edge converted from a
    * MULTI-segment sketch carries interior shape points here, same
@@ -172,7 +191,73 @@ export class FloorLayout {
    * (Falcon, 2026-09-03: max 8 connections per node, one per side). */
   hasFreeAnchorSlot(nodeId: NodeId): boolean {
     const used = this.nodeAnchorUsage.get(nodeId);
-    return !used || used.size < OCTAGON_PORT_COUNT;
+    return !used || used.size < (this.isChamber(nodeId) ? OCTAGON_PORT_COUNT - 2 : OCTAGON_PORT_COUNT);
+  }
+
+  /** Says which nodes are chambers: rectangles whose routes use only the
+   * ceiling, leaving the sides to people's paths. */
+  isChamber: (nodeId: NodeId) => boolean = () => false;
+  /** SkyCity: routes between chambers fly straight over the roofs. */
+  isSky: () => boolean = () => false;
+
+  /** East and west (ports 0 and 4) are a chamber's side walls. */
+  private portAllowed(nodeId: NodeId, index: number): boolean {
+    return !this.isChamber(nodeId) || index % 4 !== 0;
+  }
+
+  private portPoint(nodeId: NodeId, center: Point, index: number): Point {
+    if (!this.isChamber(nodeId)) return octagonPortAnchor(center, NODE_RADIUS, index);
+    return { x: center.x + (CHAMBER_PORT_X[index] ?? 0), y: center.y - CHAMBER_HALF_HEIGHT };
+  }
+
+  /** The free ceiling port nearest the other end. */
+  private chamberPort(nodeId: NodeId, towardPoint: Point): number | undefined {
+    const center = this.nodePositions.get(nodeId)!;
+    const far = (i: number): number => Math.abs(this.portPoint(nodeId, center, i).x - towardPoint.x);
+    return [6, 5, 7, 2, 3, 1].filter((i) => !this.isAnchorOccupied(nodeId, i)).sort((a, b) => far(a) - far(b))[0];
+  }
+
+  /** A route into a ceiling from underneath goes up beside the chamber, not
+   * through it. `stub` is just above its port, `other` the far end. */
+  private aroundCeiling(center: Point, stub: Point, other: Point): Point[] | undefined {
+    const reach = CHAMBER_HALF_WIDTH + CHAMBER_STUB;
+    if (other.y <= center.y + CHAMBER_HALF_HEIGHT || Math.abs(other.x - center.x) >= reach) return undefined;
+    const side = center.x + (other.x < center.x ? -reach : reach);
+    const turn = Math.max(center.y + CHAMBER_HALF_HEIGHT + CHAMBER_STUB, other.y - CHAMBER_STUB);
+    return [{ x: other.x, y: turn }, { x: side, y: turn }, { x: side, y: stub.y }];
+  }
+
+  /** Waypoints leaving and entering a chamber vertically. */
+  private chamberWaypoints(edgeId: EdgeId, from: Point, to: Point): Point[] | undefined {
+    const anchors = this.edgeAnchors.get(edgeId);
+    if (!anchors) return undefined;
+    const leaves = this.isChamber(anchors.sourceNodeId) ? -1 : 0;
+    const enters = this.isChamber(anchors.targetNodeId) ? -1 : 0;
+    if (!leaves && !enters) return undefined;
+    const flies = this.isSky() && !!leaves && !!enters;
+    const rise = flies ? SKY_STUB : CHAMBER_STUB;
+    const a = { x: from.x, y: from.y + leaves * rise };
+    const b = { x: to.x, y: to.y + enters * rise };
+    const source = this.nodePositions.get(anchors.sourceNodeId)!;
+    const target = this.nodePositions.get(anchors.targetNodeId)!;
+    let bends: Point[];
+    const intoTarget = enters ? this.aroundCeiling(target, b, a) : undefined;
+    const outOfSource = leaves ? this.aroundCeiling(source, a, b) : undefined;
+    if (intoTarget) bends = intoTarget;
+    else if (outOfSource) bends = outOfSource.reverse();
+    else if (flies) bends = [];
+    else if (leaves && enters) {
+      // Up and over the higher of the two.
+      const y = Math.min(a.y, b.y);
+      bends = [{ x: a.x, y }, { x: b.x, y }];
+    } else {
+      // One end is an ordinary node: a single elbow to the chamber's stub.
+      const stub = leaves ? a : b;
+      const other = leaves ? b : a;
+      bends = other.y >= stub.y ? [{ x: other.x, y: stub.y }] : [{ x: stub.x, y: other.y }];
+    }
+    const line = [from, a, ...bends, b, to];
+    return line.filter((p, i) => i === 0 || Math.hypot(p.x - line[i - 1]!.x, p.y - line[i - 1]!.y) > 0.5);
   }
 
   /** The anchor index (0-7) on `nodeId` nearest to `towardPoint`,
@@ -197,12 +282,13 @@ export class FloorLayout {
   private nearestFreeAnchor(nodeId: NodeId, towardPoint: Point): number | undefined {
     const center = this.nodePositions.get(nodeId);
     if (!center) return undefined;
+    if (this.isChamber(nodeId)) return this.chamberPort(nodeId, towardPoint);
     const used = this.nodeAnchorUsage.get(nodeId);
     let best: number | undefined;
     let bestDist = Infinity;
     for (let i = 0; i < OCTAGON_PORT_COUNT; i++) {
       if (used?.has(i)) continue;
-      const anchor = octagonPortAnchor(center, NODE_RADIUS, i);
+      const anchor = this.portPoint(nodeId, center, i);
       const dist = Math.hypot(anchor.x - towardPoint.x, anchor.y - towardPoint.y);
       if (dist < bestDist) {
         bestDist = dist;
@@ -240,7 +326,7 @@ export class FloorLayout {
   getAnchorPoint(nodeId: NodeId, anchorIndex: number): Point | undefined {
     const center = this.nodePositions.get(nodeId);
     if (!center) return undefined;
-    return octagonPortAnchor(center, NODE_RADIUS, anchorIndex);
+    return this.portPoint(nodeId, center, anchorIndex);
   }
 
   /** The exact point on `nodeId`'s own octagon BODY (not one of the 8
@@ -279,7 +365,8 @@ export class FloorLayout {
     let best: Omit<AnchorHit, 'nodeId'> | undefined;
     let bestDist = maxDistance;
     for (let i = 0; i < OCTAGON_PORT_COUNT; i++) {
-      const anchorPoint = octagonPortAnchor(center, NODE_RADIUS, i);
+      if (!this.portAllowed(nodeId, i)) continue;
+      const anchorPoint = this.portPoint(nodeId, center, i);
       const dist = Math.hypot(anchorPoint.x - point.x, anchorPoint.y - point.y);
       if (dist <= bestDist) {
         bestDist = dist;
@@ -367,8 +454,18 @@ export class FloorLayout {
     // routing -- this is the "auto-routing is only for edges that
     // aren't manually sketched" call made during that build's design
     // conversation, gotten for free by checking interior points first.
+    const upright = this.chamberWaypoints(edgeId, fromPoint, toPoint);
+    if (upright) return new ChamferedRoutePath(upright);
     const waypoints = this.computePcbWaypoints(edgeId, fromPoint, toPoint);
     if (waypoints) return new ChamferedRoutePath(waypoints);
+    // A map arc ignores the port sides and runs center to center (the ends
+    // sit under the nodes), so it looks the same in every direction.
+    const anchors = this.edgeAnchors.get(edgeId);
+    if (anchors && this.edgeRouteKind.get(edgeId) === 'arc') {
+      const from = this.nodePositions.get(anchors.sourceNodeId) ?? fromPoint;
+      const to = this.nodePositions.get(anchors.targetNodeId) ?? toPoint;
+      return new BezierPath(arcBetween(from, to, bow));
+    }
     return new BezierPath(curveBetween(fromPoint, toPoint, bow));
   }
 
@@ -392,6 +489,7 @@ export class FloorLayout {
   private computePcbWaypoints(edgeId: EdgeId, fromPoint: Point, toPoint: Point): Point[] | undefined {
     const anchors = this.edgeAnchors.get(edgeId);
     if (this.edgeRouteKind.get(edgeId) !== 'pcb' || !anchors) return undefined;
+    if (this.isChamber(anchors.sourceNodeId) || this.isChamber(anchors.targetNodeId)) return undefined;
     return computeRouteWaypoints({
       edgeId,
       sourceNodeId: anchors.sourceNodeId,
@@ -437,8 +535,8 @@ export class FloorLayout {
       const fromPos = this.nodePositions.get(anchors.sourceNodeId);
       const toPos = this.nodePositions.get(anchors.targetNodeId);
       if (!fromPos || !toPos) continue;
-      const fromPoint = octagonPortAnchor(fromPos, NODE_RADIUS, anchors.sourceAnchor);
-      const toPoint = octagonPortAnchor(toPos, NODE_RADIUS, anchors.targetAnchor);
+      const fromPoint = this.portPoint(anchors.sourceNodeId, fromPos, anchors.sourceAnchor);
+      const toPoint = this.portPoint(anchors.targetNodeId, toPos, anchors.targetAnchor);
       const waypoints = this.computePcbWaypoints(edgeId, fromPoint, toPoint);
       if (waypoints) candidates.set(edgeId, waypoints);
     }
@@ -482,7 +580,7 @@ export class FloorLayout {
   /** Which geometry `edgeId`'s curve is built from -- 'bezier' when
    * nothing was ever set, same "absent means the default" convention
    * getEdgeBow already uses. */
-  getEdgeRouteKind(edgeId: EdgeId): 'bezier' | 'pcb' {
+  getEdgeRouteKind(edgeId: EdgeId): 'bezier' | 'pcb' | 'arc' {
     return this.edgeRouteKind.get(edgeId) ?? 'bezier';
   }
 
@@ -491,17 +589,17 @@ export class FloorLayout {
    * same rebuild-in-place pattern setEdgeBow/setEdgeSegments already
    * use, a no-op on the curve itself (but still remembered) if the
    * edge has no recorded anchors yet. */
-  setEdgeRouteKind(edgeId: EdgeId, routeKind: 'bezier' | 'pcb'): void {
-    if (routeKind === 'pcb') this.edgeRouteKind.set(edgeId, 'pcb');
-    else this.edgeRouteKind.delete(edgeId);
+  setEdgeRouteKind(edgeId: EdgeId, routeKind: 'bezier' | 'pcb' | 'arc'): void {
+    if (routeKind === 'bezier') this.edgeRouteKind.delete(edgeId);
+    else this.edgeRouteKind.set(edgeId, routeKind);
 
     const anchors = this.edgeAnchors.get(edgeId);
     if (!anchors) return;
     const fromPos = this.nodePositions.get(anchors.sourceNodeId);
     const toPos = this.nodePositions.get(anchors.targetNodeId);
     if (!fromPos || !toPos) return;
-    const fromPoint = octagonPortAnchor(fromPos, NODE_RADIUS, anchors.sourceAnchor);
-    const toPoint = octagonPortAnchor(toPos, NODE_RADIUS, anchors.targetAnchor);
+    const fromPoint = this.portPoint(anchors.sourceNodeId, fromPos, anchors.sourceAnchor);
+    const toPoint = this.portPoint(anchors.targetNodeId, toPos, anchors.targetAnchor);
     const bow = this.edgeBow.get(edgeId) ?? 0;
     this.edgeCurves.set(edgeId, this.buildEdgeGeometry(edgeId, fromPoint, toPoint, bow));
   }
@@ -539,6 +637,7 @@ export class FloorLayout {
     this.releaseEdgeAnchors(edgeId);
 
     let sourceAnchor = explicitAnchors?.sourceAnchor;
+    if (sourceAnchor !== undefined && !this.portAllowed(fromNodeId, sourceAnchor)) sourceAnchor = undefined;
     if (sourceAnchor === undefined) {
       sourceAnchor = this.nearestFreeAnchor(fromNodeId, to);
     } else if (this.isAnchorOccupied(fromNodeId, sourceAnchor)) {
@@ -546,6 +645,7 @@ export class FloorLayout {
     }
 
     let targetAnchor = explicitAnchors?.targetAnchor;
+    if (targetAnchor !== undefined && !this.portAllowed(toNodeId, targetAnchor)) targetAnchor = undefined;
     if (targetAnchor === undefined) {
       targetAnchor = this.nearestFreeAnchor(toNodeId, from);
     } else if (this.isAnchorOccupied(toNodeId, targetAnchor)) {
@@ -558,8 +658,8 @@ export class FloorLayout {
     this.occupyAnchor(toNodeId, targetAnchor);
     this.edgeAnchors.set(edgeId, { sourceNodeId: fromNodeId, sourceAnchor, targetNodeId: toNodeId, targetAnchor });
 
-    const fromAnchorPoint = octagonPortAnchor(from, NODE_RADIUS, sourceAnchor);
-    const toAnchorPoint = octagonPortAnchor(to, NODE_RADIUS, targetAnchor);
+    const fromAnchorPoint = this.portPoint(fromNodeId, from, sourceAnchor);
+    const toAnchorPoint = this.portPoint(toNodeId, to, targetAnchor);
     this.edgeCurves.set(edgeId, this.buildEdgeGeometry(edgeId, fromAnchorPoint, toAnchorPoint, bow));
     this.edgeBow.set(edgeId, bow);
     return true;
@@ -581,13 +681,120 @@ export class FloorLayout {
       throw new Error(`FloorLayout.recomputeEdgeCurve: missing node position for edge "${edgeId}"`);
     }
     const anchors = this.edgeAnchors.get(edgeId);
-    const fromPoint = anchors ? octagonPortAnchor(from, NODE_RADIUS, anchors.sourceAnchor) : from;
-    const toPoint = anchors ? octagonPortAnchor(to, NODE_RADIUS, anchors.targetAnchor) : to;
+    const fromPoint = anchors ? this.portPoint(anchors.sourceNodeId, from, anchors.sourceAnchor) : from;
+    const toPoint = anchors ? this.portPoint(anchors.targetNodeId, to, anchors.targetAnchor) : to;
     this.edgeCurves.set(edgeId, this.buildEdgeGeometry(edgeId, fromPoint, toPoint, bow));
   }
 
+  // --- Posed view: how a scene layout draws the board. Everything above is
+  // the resting board, which saving, editing and the sim keep reading. ---
+  private poses: ReadonlyMap<NodeId, NodePose> = new Map();
+  private posedBows: ReadonlyMap<EdgeId, number> = new Map();
+  private posedCurves = new Map<EdgeId, EdgePath | undefined>();
+
+  /** Set once per drawn frame; empty maps mean the resting board. */
+  setPose(nodes: ReadonlyMap<NodeId, NodePose>, bows: ReadonlyMap<EdgeId, number>): void {
+    this.poses = nodes;
+    this.posedBows = bows;
+    this.posedCurves = new Map();
+  }
+
+  isPosed(): boolean {
+    return this.poses.size > 0 || this.posedBows.size > 0;
+  }
+
+  getNodePose(nodeId: NodeId): NodePose | undefined {
+    return this.poses.get(nodeId);
+  }
+
+  getShownPosition(nodeId: NodeId): Point | undefined {
+    const pose = this.poses.get(nodeId);
+    return pose ? { x: pose.x, y: pose.y } : this.nodePositions.get(nodeId);
+  }
+
+  /** The bend a path is drawn with at rest (an arc left at 0 picks its own). */
+  getEffectiveBow(edgeId: EdgeId): number {
+    const bow = this.edgeBow.get(edgeId) ?? 0;
+    if (bow !== 0 || this.edgeRouteKind.get(edgeId) !== 'arc') return bow;
+    const anchors = this.edgeAnchors.get(edgeId);
+    const from = anchors && this.nodePositions.get(anchors.sourceNodeId);
+    const to = anchors && this.nodePositions.get(anchors.targetNodeId);
+    if (!from || !to) return bow;
+    return to.x > from.x || (to.x === from.x && to.y > from.y) ? 0.25 : 0.14;
+  }
+
+  /** The path as drawn: tethered to the posed ports. The resting curve
+   * itself (the same object) when nothing about this path is posed. */
+  getShownCurve(edgeId: EdgeId): EdgePath | undefined {
+    if (!this.isPosed()) return this.getEdgeCurve(edgeId);
+    const lane = this.laneProvider(edgeId);
+    const baseId = lane && this.edgeCurves.has(lane.primary) ? lane.primary : edgeId;
+    if (!this.posedCurves.has(baseId)) this.posedCurves.set(baseId, this.buildPosedCurve(baseId));
+    const base = this.posedCurves.get(baseId);
+    if (!base || base === this.edgeCurves.get(baseId)) return this.getEdgeCurve(edgeId);
+    return lane && baseId === lane.primary ? new LanePath(base, lane.returning) : base;
+  }
+
+  private posedPort(nodeId: NodeId, index: number): Point | undefined {
+    const rest = this.nodePositions.get(nodeId);
+    if (!rest) return undefined;
+    const pose = this.poses.get(nodeId);
+    if (!pose) return this.portPoint(nodeId, rest, index);
+    const port = this.portPoint(nodeId, pose, index);
+    const angle = (pose.rotation * Math.PI) / 180;
+    const dx = (port.x - pose.x) * pose.scale;
+    const dy = (port.y - pose.y) * pose.scale;
+    return { x: pose.x + dx * Math.cos(angle) - dy * Math.sin(angle), y: pose.y + dx * Math.sin(angle) + dy * Math.cos(angle) };
+  }
+
+  private buildPosedCurve(edgeId: EdgeId): EdgePath | undefined {
+    const rest = this.edgeCurves.get(edgeId);
+    const anchors = this.edgeAnchors.get(edgeId);
+    if (!rest || !anchors) return rest;
+    const { sourceNodeId, sourceAnchor, targetNodeId, targetAnchor } = anchors;
+    const moved = this.poses.has(sourceNodeId) || this.poses.has(targetNodeId);
+    const bow = this.posedBows.get(edgeId);
+    if (!moved && bow === undefined) return rest;
+    const a = this.posedPort(sourceNodeId, sourceAnchor);
+    const b = this.posedPort(targetNodeId, targetAnchor);
+    const restFrom = this.nodePositions.get(sourceNodeId);
+    const restTo = this.nodePositions.get(targetNodeId);
+    if (!a || !b || !restFrom || !restTo) return rest;
+    const restA = this.portPoint(sourceNodeId, restFrom, sourceAnchor);
+    const restB = this.portPoint(targetNodeId, restTo, targetAnchor);
+    const startShift = { x: a.x - restA.x, y: a.y - restA.y };
+    const endShift = { x: b.x - restB.x, y: b.y - restB.y };
+
+    const interior = this.edgeInteriorPoints.get(edgeId);
+    if (interior && interior.length > 0) {
+      // Bend points follow the ends, each by how far along it is.
+      const points = interior.map((p, i) => {
+        const along = (i + 1) / (interior.length + 1);
+        return { x: p.x + startShift.x * (1 - along) + endShift.x * along, y: p.y + startShift.y * (1 - along) + endShift.y * along };
+      });
+      return new MultiSegmentPath([a, ...points, b], this.edgeSegmentBows.get(edgeId) ?? [...interior.map(() => 0), 0]);
+    }
+    const kind = this.edgeRouteKind.get(edgeId) ?? 'bezier';
+    // Routed lines are stretched, not re-routed, so they never jump to a new
+    // route half way through a move.
+    if (kind === 'pcb' || this.isChamber(sourceNodeId) || this.isChamber(targetNodeId)) return new StretchedPath(rest, startShift, endShift);
+    const effective = bow ?? this.getEffectiveBow(edgeId);
+    if (kind === 'arc') {
+      const from = this.poses.get(sourceNodeId) ?? restFrom;
+      const to = this.poses.get(targetNodeId) ?? restTo;
+      return new BezierPath(arcBetween(from, to, effective));
+    }
+    return new BezierPath(curveBetween(a, b, effective));
+  }
+
+  /** For a lane of a two-lane route: which edge gives the line, and whether
+   * this is the lane coming back. */
+  laneProvider: (edgeId: EdgeId) => { primary: EdgeId; returning: boolean } | undefined = () => undefined;
+
   getEdgeCurve(edgeId: EdgeId): EdgePath | undefined {
-    return this.edgeCurves.get(edgeId);
+    const lane = this.laneProvider(edgeId);
+    const base = lane && this.edgeCurves.get(lane.primary);
+    return lane && base ? new LanePath(base, lane.returning) : this.edgeCurves.get(edgeId);
   }
 
   /** Which anchor (0-7) an edge is attached to at each end — read-only
@@ -615,7 +822,7 @@ export class FloorLayout {
     if (oldAnchorIndex === newAnchorIndex) return true;
 
     const used = this.nodeAnchorUsage.get(nodeId);
-    if (used?.has(newAnchorIndex)) return false;
+    if (used?.has(newAnchorIndex) || !this.portAllowed(nodeId, newAnchorIndex)) return false;
 
     used?.delete(oldAnchorIndex);
     this.occupyAnchor(nodeId, newAnchorIndex);
@@ -626,8 +833,8 @@ export class FloorLayout {
     const fromPos = this.nodePositions.get(anchors.sourceNodeId);
     const toPos = this.nodePositions.get(anchors.targetNodeId);
     if (fromPos && toPos) {
-      const fromPoint = octagonPortAnchor(fromPos, NODE_RADIUS, anchors.sourceAnchor);
-      const toPoint = octagonPortAnchor(toPos, NODE_RADIUS, anchors.targetAnchor);
+      const fromPoint = this.portPoint(anchors.sourceNodeId, fromPos, anchors.sourceAnchor);
+      const toPoint = this.portPoint(anchors.targetNodeId, toPos, anchors.targetAnchor);
       this.edgeCurves.set(edgeId, this.buildEdgeGeometry(edgeId, fromPoint, toPoint, bow));
     }
     return true;
@@ -657,8 +864,8 @@ export class FloorLayout {
     const fromPos = this.nodePositions.get(anchors.sourceNodeId);
     const toPos = this.nodePositions.get(anchors.targetNodeId);
     if (!fromPos || !toPos) return;
-    const fromPoint = octagonPortAnchor(fromPos, NODE_RADIUS, anchors.sourceAnchor);
-    const toPoint = octagonPortAnchor(toPos, NODE_RADIUS, anchors.targetAnchor);
+    const fromPoint = this.portPoint(anchors.sourceNodeId, fromPos, anchors.sourceAnchor);
+    const toPoint = this.portPoint(anchors.targetNodeId, toPos, anchors.targetAnchor);
     this.edgeCurves.set(edgeId, this.buildEdgeGeometry(edgeId, fromPoint, toPoint, bow));
   }
 
@@ -686,6 +893,13 @@ export class FloorLayout {
 
     this.releaseEdgeAnchors(edgeId);
 
+    // A saved side port on a chamber moves to the nearest top or bottom one.
+    const resnap = (id: NodeId, port: number, other: NodeId): number => {
+      if (!this.isChamber(id) || (this.portAllowed(id, port) && !this.isAnchorOccupied(id, port))) return port;
+      return this.chamberPort(id, this.nodePositions.get(other)!) ?? port;
+    };
+    sourceAnchor = resnap(fromNodeId, sourceAnchor, toNodeId);
+    targetAnchor = resnap(toNodeId, targetAnchor, fromNodeId);
     const sourceTaken = this.nodeAnchorUsage.get(fromNodeId)?.has(sourceAnchor);
     const targetTaken = this.nodeAnchorUsage.get(toNodeId)?.has(targetAnchor);
     if (sourceTaken || targetTaken) return false;
@@ -694,8 +908,8 @@ export class FloorLayout {
     this.occupyAnchor(toNodeId, targetAnchor);
     this.edgeAnchors.set(edgeId, { sourceNodeId: fromNodeId, sourceAnchor, targetNodeId: toNodeId, targetAnchor });
 
-    const fromAnchorPoint = octagonPortAnchor(from, NODE_RADIUS, sourceAnchor);
-    const toAnchorPoint = octagonPortAnchor(to, NODE_RADIUS, targetAnchor);
+    const fromAnchorPoint = this.portPoint(fromNodeId, from, sourceAnchor);
+    const toAnchorPoint = this.portPoint(toNodeId, to, targetAnchor);
     this.edgeCurves.set(edgeId, this.buildEdgeGeometry(edgeId, fromAnchorPoint, toAnchorPoint, bow));
     this.edgeBow.set(edgeId, bow);
     return true;
@@ -735,8 +949,8 @@ export class FloorLayout {
     const fromPos = this.nodePositions.get(anchors.sourceNodeId);
     const toPos = this.nodePositions.get(anchors.targetNodeId);
     if (!fromPos || !toPos) return;
-    const fromPoint = octagonPortAnchor(fromPos, NODE_RADIUS, anchors.sourceAnchor);
-    const toPoint = octagonPortAnchor(toPos, NODE_RADIUS, anchors.targetAnchor);
+    const fromPoint = this.portPoint(anchors.sourceNodeId, fromPos, anchors.sourceAnchor);
+    const toPoint = this.portPoint(anchors.targetNodeId, toPos, anchors.targetAnchor);
     const bow = this.edgeBow.get(edgeId) ?? 0;
     this.edgeCurves.set(edgeId, this.buildEdgeGeometry(edgeId, fromPoint, toPoint, bow));
   }
@@ -769,8 +983,8 @@ export class FloorLayout {
     const fromPos = this.nodePositions.get(anchors.sourceNodeId);
     const toPos = this.nodePositions.get(anchors.targetNodeId);
     if (!fromPos || !toPos) return;
-    const fromPoint = octagonPortAnchor(fromPos, NODE_RADIUS, anchors.sourceAnchor);
-    const toPoint = octagonPortAnchor(toPos, NODE_RADIUS, anchors.targetAnchor);
+    const fromPoint = this.portPoint(anchors.sourceNodeId, fromPos, anchors.sourceAnchor);
+    const toPoint = this.portPoint(anchors.targetNodeId, toPos, anchors.targetAnchor);
     this.edgeCurves.set(edgeId, new MultiSegmentPath([fromPoint, ...interior, toPoint], nextBows));
   }
 
@@ -786,8 +1000,8 @@ export class FloorLayout {
     const toPos = this.nodePositions.get(anchors.targetNodeId);
     if (!fromPos || !toPos) return undefined;
     return {
-      from: octagonPortAnchor(fromPos, NODE_RADIUS, anchors.sourceAnchor),
-      to: octagonPortAnchor(toPos, NODE_RADIUS, anchors.targetAnchor),
+      from: this.portPoint(anchors.sourceNodeId, fromPos, anchors.sourceAnchor),
+      to: this.portPoint(anchors.targetNodeId, toPos, anchors.targetAnchor),
     };
   }
 

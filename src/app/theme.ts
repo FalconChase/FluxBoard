@@ -38,7 +38,7 @@ export const theme = {
  * CanvasSettings.canvasBackground (persistence.ts); 'white' is the
  * default for both a brand-new project and any pre-existing save that
  * predates this field. */
-export type CanvasBackground = 'white' | 'dark' | 'blueprint' | 'blackboard';
+export type CanvasBackground = 'white' | 'dark' | 'blueprint' | 'blackboard' | 'greenscreen';
 
 export const CANVAS_THEMES: Record<CanvasBackground, { background: string; grid: string }> = {
   white: { background: '#ffffff', grid: '#e9e9ee' },
@@ -46,6 +46,11 @@ export const CANVAS_THEMES: Record<CanvasBackground, { background: string; grid:
   blueprint: { background: '#1a3a5c', grid: '#3d6a95' },
   // Classroom blackboard: deep slate-green with a faint chalk grid.
   blackboard: { background: '#1f2d28', grid: '#34463f' },
+  // Falcon, 2026-10-28 (wants the nodes to look like they float over other
+  // footage): pure chroma-key green (#00ff00) so CapCut's Chroma key can
+  // remove it. The grid is the same color as the background on purpose, so
+  // no grid lines are left behind to key out.
+  greenscreen: { background: '#00ff00', grid: '#00ff00' },
 };
 
 export const CANVAS_BACKGROUND_LABELS: Record<CanvasBackground, string> = {
@@ -53,6 +58,7 @@ export const CANVAS_BACKGROUND_LABELS: Record<CanvasBackground, string> = {
   dark: 'Dark',
   blueprint: 'Blueprint',
   blackboard: 'Blackboard',
+  greenscreen: 'Green screen',
 };
 
-export const CANVAS_BACKGROUND_ORDER: CanvasBackground[] = ['white', 'dark', 'blueprint', 'blackboard'];
+export const CANVAS_BACKGROUND_ORDER: CanvasBackground[] = ['white', 'dark', 'blueprint', 'blackboard', 'greenscreen'];

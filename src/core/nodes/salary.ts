@@ -1,6 +1,7 @@
+import { burstLags, roll, rolledBurst, variation, vary } from './burst';
 import type { Item } from '../types';
 import type { NodeBehavior, PerTickHook } from './contract';
-import { pesoToCentavos } from '../money';
+import { pesoToCentavos, isCurrency } from '../money';
 
 /**
  * Salary (Economics, Falcon 2026-10-24) — Source-like, but periodic:
@@ -97,13 +98,22 @@ const trySpawn: PerTickHook = (node, state, outputEdges, _dt, makeItemId, ctx) =
   const base = { ...state, day, lastDay: day, nextDay };
 
   if (pending > 0 && target && hasRoom) {
-    const item: Item = { id: makeItemId(), type: itemType, value: pesoToCentavos(amount) };
+    // A burst splits the payday: the same money in more packets.
+    const paid = vary(amount, variation(node.config, 'amountVariation'), roll(node.id, node.config, paidCount, 'amount'));
+    const total = pesoToCentavos(paid);
+    const count = Math.max(1, Math.min(rolledBurst(node.id, node.config, paidCount), total));
+    const lags = burstLags(node.id, node.config, paidCount, count);
+    const share = Math.floor(total / count);
     const label = node.config.currencyLabel;
-    if (label === 'peso' || label === 'dollar') item.currency = label;
-    if (node.config.showTokenValue === false) item.hideValue = true;
+    const actions = Array.from({ length: count }, (_, i) => {
+      const item: Item = { id: makeItemId(), type: itemType, value: i === 0 ? total - share * (count - 1) : share };
+      if (isCurrency(label)) item.currency = label;
+      if (node.config.showTokenValue === false) item.hideValue = true;
+      return { type: 'send' as const, edgeId: target.id, item, lag: lags[i] };
+    });
     return {
       newState: { ...base, pending: pending - 1, paidCount: paidCount + 1 },
-      actions: [{ type: 'send', edgeId: target.id, item }],
+      actions,
     };
   }
   return { newState: { ...base, pending, paidCount }, actions: [] };

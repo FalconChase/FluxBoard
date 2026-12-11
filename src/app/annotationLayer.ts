@@ -1,5 +1,11 @@
+import type { MotionSettings } from '../core/motion';
 import type { Point } from '../floor/bezier';
 import type { AnnotationIconKind } from '../skin/annotationIcons';
+import type { ReactiveSettings } from '../skin/reactiveCharacter';
+import type { BackdropSettings } from '../skin/backdrop';
+import type { NodeId } from '../core/types';
+import type { NumberStyleConfig } from '../skin/numberAnimator';
+import type { OfficeSettings, WalkwaySettings } from '../skin/crowd';
 
 /** Falcon, 2026-09-09: the INSERT tab's long-deferred "icon/label
  * overlays for explaining a flow" concept, scoped down to its first,
@@ -21,7 +27,54 @@ import type { AnnotationIconKind } from '../skin/annotationIcons';
  * in this file's own Annotation interface. */
 export type { AnnotationIconKind };
 
+import type { TextAnimKind, TextAnimExit } from './textAnimation';
+import type { CalloutSettings, MediaSettings } from './overlayEffects';
+
+export type AnchorMode = 'board' | 'screen' | 'world';
+export type ScreenPreset = 'top' | 'center' | 'bottom-third';
+export type TimingMode = 'always' | 'timeline';
+
+export type FrameShape = 'cutout' | 'oval' | 'book' | 'pill';
+export type CaptionStyle = 'pill' | 'under' | 'off';
+
+/** A media insert frame: a decorative picture of an author, a book or a
+ * company. The picture is in `media`, the caption in `label`. Sizes are in
+ * annotation size units; no ports, no simulation meaning. */
+export interface FrameSettings {
+  shape: FrameShape;
+  width: number;
+  height: number;
+  /** Resting turn in degrees, clockwise. */
+  rotation: number;
+  /** 'cover' fills the shape and crops; 'contain' shows the whole picture. */
+  fit: 'cover' | 'contain';
+  /** Picture size inside the frame; 1 = just fitted. */
+  zoom: number;
+  /** -1..1: where the picture sits in the room it has to move. */
+  offsetX: number;
+  offsetY: number;
+  /** Cutout only: what lifts it off the background. */
+  effect: 'none' | 'shadow' | 'glow';
+  glowColor: string;
+  border: boolean;
+  borderColor: string;
+  /** Behind a see-through picture. Empty = nothing. */
+  background: string;
+  /** Rounded rectangle only: 0 = square corners, 1 = full pill. */
+  roundness: number;
+  /** Living motion; absent = holds still. */
+  motion?: MotionSettings;
+  captionStyle: CaptionStyle;
+  captionSize: number;
+  pillColor: string;
+  pillTextColor: string;
+  /** Text underneath. Empty = dark or light, to suit the canvas. */
+  underColor: string;
+}
+
 export interface Annotation {
+  /** Not drawn until a Reveal cue shows it. */
+  initiallyHidden?: boolean;
   id: string;
   position: Point;
   /** Falcon, 2026-09-09 ("insert textbox feature"): 'icon' (the
@@ -35,7 +88,21 @@ export interface Annotation {
    * customIconLibrary.ts) instead of a built-in glyph — looked up by
    * `customIconId` at render time so deleting/renaming a library
    * entry never requires touching every annotation that uses it. */
-  kind?: 'icon' | 'text' | 'custom' | 'calendar';
+  kind?: 'icon' | 'text' | 'custom' | 'calendar' | 'callout' | 'media' | 'frame' | 'walkway' | 'office';
+  /** 'walkway' only: a line that scenery people walk; `position` anchors it. */
+  walkway?: WalkwaySettings;
+  /** 'office' only: a room of desks for them; `position` its centre. */
+  office?: OfficeSettings;
+  /** Board annotations only: stays bright when a camera scene's spotlight
+   * dims the board around it. Callout rings always do. */
+  aboveSpotlight?: boolean;
+  /** 'callout' only: the animated ring around something worth looking at. */
+  callout?: CalloutSettings;
+  /** 'media': a temporary image, GIF or video clip (mediaStore.ts).
+   * 'frame': the picture inside it. */
+  media?: MediaSettings;
+  /** 'frame' only. */
+  frame?: FrameSettings;
   /** Only meaningful when kind is 'icon' (or absent) — ignored for a
    * plain text box or a custom icon. */
   icon?: AnnotationIconKind;
@@ -45,6 +112,12 @@ export interface Annotation {
    * silently vanishing or crashing (same "never render as nothing"
    * spirit as ObjectRegistry.resolve()'s fallback). */
   customIconId?: string;
+  /** 'custom' only: drawn as a map or illustration behind the whole board,
+   * `position` its centre. Absent = an ordinary annotation. */
+  backdrop?: BackdropSettings;
+  /** 'custom' only: how a reactive character picks its mood. A multi-
+   * state picture reacts even without this (as 'auto'). */
+  reactive?: ReactiveSettings;
   /** Free text shown next to the icon (icon kind) or AS the whole
    * annotation (text kind) — optional for an icon annotation (an icon
    * alone is valid), effectively the whole point for a text one. */
@@ -90,17 +163,24 @@ export interface Annotation {
    * color. Optional, defaults to white when badge is on but this is
    * unset (matches the badge's original always-on look). */
   badgeColor?: string;
-  /** Falcon, 2026-09-16 ("the text like overlays with timeframe"):
-   * 'world' (the default, unchanged behavior) keeps `position` a
-   * point on the canvas -- pans/zooms with the graph, good for
-   * pointing at a specific node/area. 'screen' instead treats
-   * `position` as a 0..1 FRACTION of the current canvas viewport's
-   * width/height -- stays fixed in the same spot on screen regardless
-   * of pan/zoom, good for a caption/title-card overlay. Optional so
-   * every annotation created before this existed parses as 'world'
-   * unchanged (FluxCanvas/PropertiesPanel treat a missing anchorMode
-   * as 'world', same convention as a missing `kind` meaning 'icon'). */
-  anchorMode?: 'world' | 'screen';
+  /** What the annotation is attached to. 'board' (the default) keeps
+   * `position` a point on the canvas that pans and zooms with the graph.
+   * 'screen' makes `position` a 0..1 fraction of the export frame (the
+   * whole view for the Window format), sized relative to that frame and
+   * unaffected by the camera -- see screenCaption.ts. 'world' is what
+   * older boards saved for 'board'; only 'screen' is ever tested for. */
+  anchorMode?: AnchorMode;
+  /** Screen mode: where it sat on the board, restored by switching back. */
+  boardPosition?: Point;
+  /** Screen mode: the alignment preset last applied; cleared by dragging. */
+  screenPreset?: ScreenPreset;
+  /** Screen mode, text only: wrap width as a share of the frame width. */
+  maxWidthPct?: number;
+  /** 'always' = on the board at every moment; 'timeline' = only during its
+   * time window (textTiming.ts). Absent on older boards: see timingMode.
+   * Start/end and scenes are kept while 'always', so switching back
+   * restores them. */
+  timing?: TimingMode;
   /** Independent start/end timeframe (Falcon: "lets try independent
    * start/end time" -- explicitly NOT tied to Camera Scenes playback
    * and NOT the sim tick clock, see overlayClock.ts) in SECONDS on
@@ -112,23 +192,29 @@ export interface Annotation {
    * always visible, exactly like today. */
   startTimeSec?: number;
   endTimeSec?: number;
+  /** Scene-triggered text animation (2026-11): ids of the Camera Scenes
+   * this text box follows. Its time window then comes from those scenes
+   * and it animates in as each run of them starts (textTiming.ts).
+   * Absent/empty = timed by its own start/end. Text kind only. */
+  sceneIds?: string[];
+  animIn?: TextAnimKind;
+  animDurationMs?: number;
+  animDelayMs?: number;
+  animExit?: TextAnimExit;
+  /** Text only: show a live number from this node (its badge value, e.g. a
+   * Counter's count or an Account's balance). `{value}` in `label` marks
+   * where it goes; without it the number is the whole caption. */
+  bindNodeId?: NodeId;
+  /** Text only: how a bound number counts and pops (skin/numberAnimator.ts).
+   * Absent = instant, no pop, exactly as before. */
+  numberStyle?: NumberStyleConfig;
 }
 
-/** Pure timeframe check shared by FluxCanvas's render/hit-test and
- * PropertiesPanel -- both bounds optional and independently
- * inclusive, so an annotation with neither set is always visible. */
-export function isWithinAnnotationTimeframe(a: Annotation, timeSec: number): boolean {
-  if (a.startTimeSec !== undefined && timeSec < a.startTimeSec) return false;
-  if (a.endTimeSec !== undefined && timeSec > a.endTimeSec) return false;
-  return true;
-}
-
-/** True when the annotation has any timeframe restriction at all --
- * used to decide whether the "outside its window" dimmed treatment
- * applies, so the overwhelming majority of annotations (no timeframe
- * set at all) never pay for the edge-case rendering path. */
-export function hasAnnotationTimeframe(a: Annotation): boolean {
-  return a.startTimeSec !== undefined || a.endTimeSec !== undefined;
+/** The annotation's timing, inferred for boards saved before `timing`
+ * existed: anything with a time frame or scenes was timed. */
+export function timingMode(a: Pick<Annotation, 'timing' | 'startTimeSec' | 'endTimeSec' | 'sceneIds'>): TimingMode {
+  if (a.timing) return a.timing;
+  return a.startTimeSec !== undefined || a.endTimeSec !== undefined || (a.sceneIds?.length ?? 0) > 0 ? 'timeline' : 'always';
 }
 
 /**
@@ -139,12 +225,20 @@ export function hasAnnotationTimeframe(a: Annotation): boolean {
  */
 export class AnnotationLayer {
   private annotations = new Map<string, Annotation>();
+  private version = 0;
+
+  /** Changes whenever anything is added, edited or removed. */
+  getVersion(): number {
+    return this.version;
+  }
 
   add(annotation: Annotation): void {
+    this.version++;
     this.annotations.set(annotation.id, annotation);
   }
 
   remove(id: string): void {
+    this.version++;
     this.annotations.delete(id);
   }
 
@@ -163,6 +257,7 @@ export class AnnotationLayer {
   update(id: string, patch: Partial<Annotation>): void {
     const existing = this.annotations.get(id);
     if (!existing) return;
+    this.version++;
     this.annotations.set(id, { ...existing, ...patch });
   }
 }

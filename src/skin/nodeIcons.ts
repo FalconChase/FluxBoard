@@ -286,25 +286,22 @@ const operation: IconDrawFn = (ctx, cx, cy, size) => {
   ctx.stroke();
 };
 
-/** Salary (Economics, 2026-10-24) — a peso sign: a P-shaped stem and
- * bowl with two horizontal bars through it. */
+/** Salary (Economics, 2026-10-24) — a US dollar sign (default currency
+ * glyph): an S-curve with one vertical bar through it. */
 const salary: IconDrawFn = (ctx, cx, cy, size) => {
   const s = size * 0.5;
   ctx.lineWidth = Math.max(1.5, size * 0.13);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.beginPath();
-  ctx.moveTo(cx - s * 0.45, cy + s);
-  ctx.lineTo(cx - s * 0.45, cy - s);
-  ctx.lineTo(cx + s * 0.15, cy - s);
-  ctx.arc(cx + s * 0.15, cy - s * 0.4, s * 0.6, -Math.PI / 2, Math.PI / 2);
-  ctx.lineTo(cx - s * 0.45, cy + s * 0.2);
+  ctx.moveTo(cx + s * 0.55, cy - s * 0.55);
+  ctx.bezierCurveTo(cx + s * 0.4, cy - s * 0.95, cx - s * 0.6, cy - s * 1.0, cx - s * 0.6, cy - s * 0.4);
+  ctx.bezierCurveTo(cx - s * 0.6, cy + s * 0.1, cx + s * 0.6, cy - s * 0.05, cx + s * 0.6, cy + s * 0.45);
+  ctx.bezierCurveTo(cx + s * 0.6, cy + s * 1.0, cx - s * 0.4, cy + s * 0.95, cx - s * 0.55, cy + s * 0.55);
   ctx.stroke();
   ctx.beginPath();
-  ctx.moveTo(cx - s * 0.95, cy - s * 0.55);
-  ctx.lineTo(cx + s * 0.95, cy - s * 0.55);
-  ctx.moveTo(cx - s * 0.95, cy - s * 0.2);
-  ctx.lineTo(cx + s * 0.95, cy - s * 0.2);
+  ctx.moveTo(cx, cy - s * 1.2);
+  ctx.lineTo(cx, cy + s * 1.2);
   ctx.stroke();
 };
 
@@ -418,6 +415,129 @@ const yieldIcon: IconDrawFn = (ctx, cx, cy, size) => {
   ctx.stroke();
 };
 
+/** Debt (Economics, 2026-10-28) -- a coin with a downward arrow. */
+const debtIcon: IconDrawFn = (ctx, cx, cy, size) => {
+  const s = size * 0.5;
+  ctx.lineWidth = Math.max(1.5, size * 0.12);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.arc(cx - s * 0.2, cy - s * 0.2, s * 0.62, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(cx + s * 0.55, cy + s * 0.05);
+  ctx.lineTo(cx + s * 0.55, cy + s * 0.85);
+  ctx.moveTo(cx + s * 0.2, cy + s * 0.5);
+  ctx.lineTo(cx + s * 0.55, cy + s * 0.85);
+  ctx.lineTo(cx + s * 0.9, cy + s * 0.5);
+  ctx.stroke();
+};
+
+const agentIcon: IconDrawFn = (ctx, cx, cy, size) => {
+  const s = size * 0.5;
+  ctx.beginPath();
+  ctx.arc(cx, cy - s * 0.38, s * 0.34, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(cx, cy + s * 0.72, s * 0.66, Math.PI, Math.PI * 2);
+  ctx.closePath();
+  ctx.fill();
+};
+
+/** Three candlesticks. */
+const orderBookIcon: IconDrawFn = (ctx, cx, cy, size) => {
+  const s = size * 0.5;
+  ctx.lineWidth = Math.max(1, size * 0.07);
+  for (const [dx, top, bottom] of [
+    [-0.55, -0.1, 0.6],
+    [0, -0.55, 0.25],
+    [0.55, -0.75, -0.05],
+  ] as const) {
+    ctx.beginPath();
+    ctx.moveTo(cx + dx * s, cy + (top - 0.18) * s);
+    ctx.lineTo(cx + dx * s, cy + (bottom + 0.18) * s);
+    ctx.stroke();
+    ctx.fillRect(cx + (dx - 0.16) * s, cy + top * s, 0.32 * s, (bottom - top) * s);
+  }
+};
+
+/** Three seats feeding one line. */
+const deskIcon: IconDrawFn = (ctx, cx, cy, size) => {
+  const s = size * 0.5;
+  ctx.lineWidth = Math.max(1, size * 0.08);
+  ctx.beginPath();
+  for (const dx of [-0.65, 0, 0.65]) {
+    ctx.moveTo(cx + dx * s, cy - 0.45 * s);
+    ctx.lineTo(cx, cy + 0.2 * s);
+  }
+  ctx.moveTo(cx, cy + 0.2 * s);
+  ctx.lineTo(cx, cy + 0.75 * s);
+  ctx.stroke();
+  for (const dx of [-0.65, 0, 0.65]) {
+    ctx.beginPath();
+    ctx.arc(cx + dx * s, cy - 0.55 * s, 0.2 * s, 0, Math.PI * 2);
+    ctx.fill();
+  }
+};
+
+/** A rising line under a dashed goal. */
+const progressIcon: IconDrawFn = (ctx, cx, cy, size) => {
+  const s = size * 0.55;
+  ctx.lineWidth = Math.max(1.5, size * 0.12);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx - s * 0.75, cy + s * 0.6);
+  ctx.lineTo(cx - s * 0.25, cy + s * 0.1);
+  ctx.lineTo(cx + s * 0.15, cy + s * 0.35);
+  ctx.lineTo(cx + s * 0.75, cy - s * 0.3);
+  ctx.stroke();
+  ctx.lineWidth = Math.max(1, size * 0.07);
+  ctx.setLineDash([size * 0.12, size * 0.14]);
+  ctx.beginPath();
+  ctx.moveTo(cx - s * 0.75, cy - s * 0.65);
+  ctx.lineTo(cx + s * 0.75, cy - s * 0.65);
+  ctx.stroke();
+  ctx.setLineDash([]);
+};
+
+/** Chamber node: a window with a counter under it. */
+const stationIcon: IconDrawFn = (ctx, cx, cy, size) => {
+  const s = size * 0.5;
+  ctx.lineWidth = Math.max(1.5, size * 0.12);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.rect(cx - s * 0.6, cy - s * 0.8, s * 1.2, s * 1.05);
+  ctx.moveTo(cx - s * 0.9, cy + s * 0.55);
+  ctx.lineTo(cx + s * 0.9, cy + s * 0.55);
+  ctx.moveTo(cx - s * 0.65, cy + s * 0.55);
+  ctx.lineTo(cx - s * 0.65, cy + s * 0.9);
+  ctx.moveTo(cx + s * 0.65, cy + s * 0.55);
+  ctx.lineTo(cx + s * 0.65, cy + s * 0.9);
+  ctx.stroke();
+};
+
+/** Currency Exchange: two arrows swapping places. */
+const fxIcon: IconDrawFn = (ctx, cx, cy, size) => {
+  const s = size * 0.5;
+  ctx.lineWidth = Math.max(1.5, size * 0.13);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx - s * 0.85, cy - s * 0.4);
+  ctx.lineTo(cx + s * 0.8, cy - s * 0.4);
+  ctx.moveTo(cx + s * 0.4, cy - s * 0.8);
+  ctx.lineTo(cx + s * 0.8, cy - s * 0.4);
+  ctx.lineTo(cx + s * 0.4, cy);
+  ctx.moveTo(cx + s * 0.85, cy + s * 0.4);
+  ctx.lineTo(cx - s * 0.8, cy + s * 0.4);
+  ctx.moveTo(cx - s * 0.4, cy);
+  ctx.lineTo(cx - s * 0.8, cy + s * 0.4);
+  ctx.lineTo(cx - s * 0.4, cy + s * 0.8);
+  ctx.stroke();
+};
+
 export const nodeIcons = {
   source,
   sink,
@@ -439,4 +559,11 @@ export const nodeIcons = {
   yield: yieldIcon,
   price: priceIcon,
   deductive: deductiveIcon,
+  debt: debtIcon,
+  agent: agentIcon,
+  desk: deskIcon,
+  orderbook: orderBookIcon,
+  progress: progressIcon,
+  fx: fxIcon,
+  station: stationIcon,
 } as const;

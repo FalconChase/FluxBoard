@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { SECTORS, sectorInfo, stationSettings, storageSettings, type Flow } from '../core/nodes/station';
+import { MAX_BURST, burstMax, burstSize, variation } from '../core/nodes/burst';
+import { ItemIconSelect } from './ItemIconSelect';
+import { TankFields } from './TankFields';
+import { defaultNodeGlyph } from '../skin/nodeGlyphs';
+import { CURRENCIES } from '../core/money';
+import { FxFields } from './FxFields';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { isAnimatedIcon } from '../skin/animatedIcons';
 import { GraphModel } from '../core/GraphModel';
 import type { EdgeDef, NodeDef } from '../core/types';
 import { annualFromMonthlyPct, monthlyFromAnnualPct } from '../core/nodes/yield';
@@ -6,16 +14,35 @@ import { salaryNextPayday, salaryFirstPayday, salaryPayDayInPeriod, salaryPeriod
 import { getPortCapacity } from '../core/nodes/portCapacity';
 import { scheduleMonthDays, scheduleAmounts } from '../core/nodes/account';
 import { hasSignalInput, watchedNodeIds, defaultVerbForTargetKind, resolveOperandEdges } from '../core/nodes/index';
+import { MOOD_VERBS, isMoodVerb } from '../core/nodes/mood';
+import { NodeCharacterFields, ReactiveFields, type ImportPicture } from './CharacterFields';
+import { BackdropFields } from './BackdropFields';
+import { SFX_OPTIONS, isSfxId, nodeSfx } from '../skin/sfx';
+import { CrowdFields } from './CrowdFields';
+import { playSfxAloud } from './sfxPlayer';
+import { BACKDROP_LIMITS } from '../skin/backdrop';
+import { findMap } from '../skin/maps';
+import { findPicture, isMultiState, moodPicture } from '../skin/reactiveCharacter';
+import { RevealFields } from './RevealFields';
+import { MotionFields } from './MotionFields';
+import { MediaFrameFields } from './MediaFrameFields';
 import { compassLabel } from '../skin/octagon';
+import { returnHandling } from '../core/returnHandling';
 import type { FloorLayout } from '../floor/floorLayout';
-import type { SkinConfig } from '../skin/SkinConfig';
+import { type SkinConfig } from '../skin/SkinConfig';
 import type { EdgeStyle, ItemOrientationMode } from '../skin/pathSkin';
 import type { ObjectRegistry } from '../skin/ObjectRegistry';
 import type { Selection } from './selection';
 import type { Sketch, SketchLayer } from './sketchLayer';
-import type { AnnotationLayer } from './annotationLayer';
+import { timingMode, type Annotation, type AnnotationLayer, type ScreenPreset, type TimingMode } from './annotationLayer';
+import { DEFAULT_CAPTION_WIDTH, MAX_CAPTION_WIDTH, MIN_CAPTION_WIDTH, SCREEN_PRESETS, clampCaptionWidth } from './screenCaption';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
-import type { CameraScene } from './cameraScenes';
+import { cameraSceneTimings, sceneMode, type CameraScene } from './cameraScenes';
+import { CameraSceneModeFields } from './CameraSceneModeFields';
+import type { ObjectSources } from './objectList';
+import { CALLOUT_COLORS, type CalloutSettings, type MediaSettings } from './overlayEffects';
+import { DEFAULT_CLIP_SEC, MIN_CLIP_SEC, annotationWindows, followsScenes, newTextTiming } from './textTiming';
+import { TEXT_ANIM_KINDS, TEXT_ANIM_EXITS, TEXT_ANIM_DEFAULT_KIND, TEXT_ANIM_DEFAULT_DURATION_MS, type TextAnimExit, type TextAnimKind } from './textAnimation';
 import type { OverlayClock } from './overlayClock';
 import {
   ANNOTATION_ICON_LABEL,
@@ -25,8 +52,20 @@ import {
   type AnnotationIconKind,
 } from '../skin/annotationIcons';
 import { theme } from './theme';
+import { MARKET_VERBS, PACE_VERBS, isPaceVerb, type MarketVerb, type PaceVerb } from '../core/market';
+import { isSideEdge } from '../core/nodes/margin';
+import { ProgressFields } from './ProgressFields';
+import { AgentFields, DeskFields, NumberStyleFields, OrderBookFields } from './MarketFields';
+import { numberStyleOf, type NumberStyleConfig } from '../skin/numberAnimator';
+import { nodeKindLabel } from '../skin/nodeSkin';
 
 interface PropertiesPanelProps {
+  /** The selected Timeline cue's editor; nothing else is selected then. */
+  cueEditor?: { id: string; content: ReactNode };
+  /** The selected scene's layout controls. */
+  sceneLayoutSection?: ReactNode;
+  /** The selected element's values in the scene layout being edited. */
+  sceneElementFields?: ReactNode;
   /** Falcon, 2026-09-04 (comparing the real port against the approved
    * mockup): "the rest are kind of missing in the UI" — the mockup's
    * PROPERTIES panel is a permanent right-docked column with an idle
@@ -40,12 +79,18 @@ interface PropertiesPanelProps {
   /** Canvas annotations (INSERT tab, 2026-09-09) — free-floating
    * icon+label markers, no simulation meaning. */
   annotationLayer: AnnotationLayer;
+  cameraScenes: CameraScene[];
+  /** Triggers a Market Agent (or every Agent on an Order Book) right now. */
+  onMarketCommand: (nodeId: string, verb: MarketVerb | PaceVerb) => void;
+  getNodeState: (nodeId: string) => Record<string, unknown> | undefined;
   /** Edits an annotation's free-text label in place. */
   onUpdateAnnotationLabel: (id: string, label: string) => void;
   /** Custom icon library (2026-09-09) — only read here to show a
    * 'custom'-kind annotation's icon name/preview; importing/deleting
    * lives in the Ribbon's INSERT tab, not this panel. */
   customIconLibrary: CustomIconLibrary;
+  /** Adds a picture to that library; returns its id. */
+  onImportCustomIcon: ImportPicture;
   /** Falcon, 2026-09-16 ("the text like overlays with timeframe"):
    * only read here for its current elapsed time, so AnnotationProperties'
    * "Set to now" buttons can stamp a timeframe bound from wherever the
@@ -128,6 +173,10 @@ interface PropertiesPanelProps {
     transitionSpeed: CameraScene['transitionSpeed'],
   ) => void;
   onDeleteCameraScene: (id: string) => void;
+  onUpdateCameraScene: (id: string, patch: Partial<CameraScene>) => void;
+  onSetGlideEnd: (id: string) => void;
+  onRecordCameraScene: (id: string) => void;
+  recordingBusy: boolean;
 }
 
 const labelStyle: CSSProperties = { fontSize: 11, fontWeight: 600, color: theme.text2, display: 'block', marginBottom: 3 };
@@ -142,6 +191,9 @@ const inputStyle: CSSProperties = {
   boxSizing: 'border-box',
 };
 const rowStyle: CSSProperties = { marginBottom: 10 };
+
+/** Nodes whose badge is a live number a caption can show. */
+const BINDABLE_KINDS: readonly NodeDef['kind'][] = ['counter', 'buffer', 'source', 'time', 'operation', 'salary', 'account', 'yield', 'debt'];
 const sectionTitleStyle: CSSProperties = {
   fontSize: 11,
   fontWeight: 700,
@@ -170,6 +222,7 @@ export function PropertiesPanel({
   floorLayout,
   sketchLayer,
   annotationLayer,
+  cameraScenes,
   onUpdateAnnotationLabel,
   customIconLibrary,
   overlayClock,
@@ -188,6 +241,16 @@ export function PropertiesPanel({
   onUpdateCameraSceneDelay,
   onUpdateCameraSceneTransition,
   onDeleteCameraScene,
+  onUpdateCameraScene,
+  onSetGlideEnd,
+  onRecordCameraScene,
+  recordingBusy,
+  onMarketCommand,
+  getNodeState,
+  onImportCustomIcon,
+  cueEditor,
+  sceneLayoutSection,
+  sceneElementFields,
 }: PropertiesPanelProps) {
   // Keys just the selection-editing block, not the whole panel — so
   // every field inside NodeProperties/EdgeProperties can hold plain
@@ -196,7 +259,9 @@ export function PropertiesPanel({
   // stays permanently mounted. A selected camera scene is mutually
   // exclusive with a canvas `selection` (App.tsx's `updateSelection`
   // wrapper enforces it) so it's folded into the same key space here.
-  const selectionKey = selectedCameraScene
+  const selectionKey = cueEditor
+    ? `cue:${cueEditor.id}`
+    : selectedCameraScene
     ? `cameraScene:${selectedCameraScene.id}`
     : selection
       ? selection.type === 'multi'
@@ -231,7 +296,9 @@ export function PropertiesPanel({
         Properties
       </div>
       <div key={selectionKey}>
-        {selection === null && selectedCameraScene === null && (
+        {cueEditor?.content}
+        {sceneElementFields}
+        {selection === null && selectedCameraScene === null && !cueEditor && (
           <p style={{ fontSize: 12, color: theme.text3, lineHeight: 1.5 }}>
             Select a node or path to edit its properties.
           </p>
@@ -246,6 +313,12 @@ export function PropertiesPanel({
             onUpdateDelay={onUpdateCameraSceneDelay}
             onUpdateTransition={onUpdateCameraSceneTransition}
             onDelete={onDeleteCameraScene}
+            onUpdate={onUpdateCameraScene}
+            onSetGlideEnd={onSetGlideEnd}
+            onRecord={onRecordCameraScene}
+            recordingBusy={recordingBusy}
+            layoutSection={sceneLayoutSection}
+            sources={{ graph, floorLayout, skinConfig, sketchLayer, annotationLayer, customIconLibrary }}
           />
         )}
         {selection?.type === 'node' && (
@@ -257,6 +330,10 @@ export function PropertiesPanel({
             objectRegistry={objectRegistry}
             onDelete={onDelete}
             onDuplicate={onDuplicate}
+            onMarketCommand={onMarketCommand}
+            getNodeState={getNodeState}
+            customIconLibrary={customIconLibrary}
+            onImportCustomIcon={onImportCustomIcon}
           />
         )}
         {selection?.type === 'multi' && (
@@ -281,6 +358,7 @@ export function PropertiesPanel({
             skinConfig={skinConfig}
             floorLayout={floorLayout}
             onDelete={onDelete}
+            objectRegistry={objectRegistry}
           />
         )}
         {selection?.type === 'sketch' && (
@@ -296,9 +374,13 @@ export function PropertiesPanel({
         )}
         {selection?.type === 'annotation' && (
           <AnnotationProperties
+            key={selection.id}
             annotationId={selection.id}
             annotationLayer={annotationLayer}
+            cameraScenes={cameraScenes}
             customIconLibrary={customIconLibrary}
+            graph={graph}
+            onImportCustomIcon={onImportCustomIcon}
             overlayClock={overlayClock}
             onUpdateLabel={onUpdateAnnotationLabel}
             onDelete={onDelete}
@@ -333,6 +415,12 @@ function CameraSceneProperties({
   onUpdateDelay,
   onUpdateTransition,
   onDelete,
+  onUpdate,
+  onSetGlideEnd,
+  onRecord,
+  recordingBusy,
+  sources,
+  layoutSection,
 }: {
   scene: CameraScene;
   onClose: () => void;
@@ -342,7 +430,14 @@ function CameraSceneProperties({
   onUpdateDelay: (id: string, delayMs: number) => void;
   onUpdateTransition: (id: string, kind: CameraScene['transitionKind'], speed: CameraScene['transitionSpeed']) => void;
   onDelete: (id: string) => void;
+  onUpdate: (id: string, patch: Partial<CameraScene>) => void;
+  onSetGlideEnd: (id: string) => void;
+  onRecord: (id: string) => void;
+  recordingBusy: boolean;
+  sources: ObjectSources;
+  layoutSection?: ReactNode;
 }) {
+  const mode = sceneMode(scene);
   return (
     <div>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 2, gap: 6 }}>
@@ -366,8 +461,13 @@ function CameraSceneProperties({
       </div>
       <div style={{ fontSize: 11, color: theme.text3, marginBottom: 4 }}>Camera scene</div>
 
+      {layoutSection}
+
+      <CameraSceneModeFields scene={scene} sources={sources} onUpdate={onUpdate} onSetGlideEnd={onSetGlideEnd} />
+
+      {(mode === 'static' || mode === 'glide') && (
       <div style={rowStyle}>
-        <label style={labelStyle}>Position</label>
+        <label style={labelStyle}>{mode === 'glide' ? 'Start position' : 'Position'}</label>
         <p style={{ fontSize: 12, color: theme.text2, fontFamily: 'monospace' }}>
           x {Math.round(scene.x)}, y {Math.round(scene.y)}, zoom {scene.zoom.toFixed(2)}
         </p>
@@ -378,6 +478,7 @@ function CameraSceneProperties({
           Overwrites this scene with the camera's CURRENT position and zoom — navigate to where you want it first.
         </p>
       </div>
+      )}
 
       <div style={rowStyle}>
         <label style={labelStyle}>Transition</label>
@@ -425,7 +526,10 @@ function CameraSceneProperties({
 
       <div style={rowStyle}>
         <button type="button" onClick={() => onJump(scene.id)} style={smallButtonStyle}>
-          Jump here
+          {mode === 'static' ? 'Jump here' : 'Preview'}
+        </button>
+        <button type="button" disabled={recordingBusy} onClick={() => onRecord(scene.id)} style={{ ...smallButtonStyle, color: theme.danger }}>
+          ● Record This Scene
         </button>
       </div>
 
@@ -472,6 +576,54 @@ const smallButtonStyle: CSSProperties = {
   cursor: 'pointer',
 };
 
+function NodeSoundField({ node, skinConfig }: { node: NodeDef; skinConfig: SkinConfig }) {
+  const [, setRevision] = useState(0);
+  const { sound, volume } = nodeSfx(skinConfig, node);
+  // A node that is turned off is still previewed at full, to choose by ear.
+  const preview = volume > 0 ? volume : 1;
+
+  function choose(value: string): void {
+    if (!isSfxId(value)) return;
+    skinConfig.setNodeSound(node.id, value);
+    playSfxAloud(value, preview);
+    setRevision((n) => n + 1);
+  }
+
+  return (
+    <div style={rowStyle}>
+      <label style={labelStyle}>{node.kind === 'source' ? 'When it sends an item' : 'When an item arrives'}</label>
+      <div style={{ display: 'flex', gap: 6 }}>
+        <select value={sound} style={{ ...inputStyle, flex: 1, minWidth: 0 }} onChange={(e) => choose(e.target.value)}>
+          {SFX_OPTIONS.map((o) => (
+            <option key={o.id} value={o.id}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+        <button type="button" style={{ ...inputStyle, width: 'auto', cursor: 'pointer' }} onClick={() => playSfxAloud(sound, preview)}>
+          Play
+        </button>
+      </div>
+      <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, marginTop: 6 }}>
+        Volume
+        <input
+          type="range"
+          min={0}
+          max={100}
+          step={5}
+          value={Math.round(volume * 100)}
+          style={{ flex: 1, minWidth: 0 }}
+          onChange={(e) => {
+            skinConfig.setNodeSoundVolume(node.id, Number(e.target.value) / 100);
+            setRevision((n) => n + 1);
+          }}
+        />
+        {volume > 0 ? `${Math.round(volume * 100)}%` : 'Off'}
+      </label>
+    </div>
+  );
+}
+
 function NodeProperties({
   nodeId,
   graph,
@@ -480,40 +632,69 @@ function NodeProperties({
   objectRegistry,
   onDelete,
   onDuplicate,
+  onMarketCommand,
+  getNodeState,
+  customIconLibrary,
+  onImportCustomIcon,
 }: {
   nodeId: string;
+  customIconLibrary: CustomIconLibrary;
+  onImportCustomIcon: ImportPicture;
   graph: GraphModel;
   skinConfig: SkinConfig;
   floorLayout: FloorLayout;
   objectRegistry: ObjectRegistry;
   onDelete: () => void;
   onDuplicate: () => void;
+  onMarketCommand: (nodeId: string, verb: MarketVerb | PaceVerb) => void;
+  getNodeState: (nodeId: string) => Record<string, unknown> | undefined;
 }) {
+  // The graph is mutated in place, so a config edit has to ask for a redraw
+  // or the controls below keep showing the old value.
+  const [, setRevision] = useState(0);
   const node = graph.getNode(nodeId);
   if (!node) return <p style={{ fontSize: 12, color: theme.danger }}>Node no longer exists.</p>;
 
   function patch(fields: Record<string, unknown>): void {
     graph.updateNodeConfig(nodeId, fields);
+    setRevision((n) => n + 1);
   }
 
   return (
     <div>
-      <div style={{ fontSize: 13, fontWeight: 700, textTransform: 'capitalize', marginBottom: 2 }}>{node.kind}</div>
+      <div style={{ fontSize: 13, fontWeight: 700, textTransform: 'capitalize', marginBottom: 2 }}>{nodeKindLabel(node.kind)}</div>
       <div style={{ fontSize: 11, color: theme.text3, marginBottom: 4 }}>{node.id}</div>
 
       {node.kind === 'source' && <SourceFields node={node} graph={graph} onChange={patch} objectRegistry={objectRegistry} />}
       {node.kind !== 'source' && graph.outputEdges(node.id).some((e) => e.twoWay) && (
-        <div style={rowStyle}>
-          <label style={labelStyle}>Token sent back to this node</label>
-          <select
-            value={node.config.onReturn === 'hold' ? 'hold' : 'absorb'}
-            style={inputStyle}
-            onChange={(e) => patch({ onReturn: e.target.value })}
-          >
-            <option value="absorb">Absorb it (default)</option>
-            <option value="hold">Hold it (red badge)</option>
-          </select>
-        </div>
+        <>
+          <div style={rowStyle}>
+            <label style={labelStyle}>Returned tokens</label>
+            <select
+              value={returnHandling(node)}
+              style={inputStyle}
+              onChange={(e) => patch({ onReturn: e.target.value })}
+            >
+              <option value="absorb">Absorb it</option>
+              <option value="hold">Hold it (red badge)</option>
+              <option value="deposit">Deposit it (treat as a normal arrival)</option>
+            </select>
+          </div>
+          <div style={rowStyle}>
+            <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6 }}>
+              <input
+                type="checkbox"
+                checked={node.config.showWarning !== false}
+                onChange={(e) => patch({ showWarning: e.target.checked })}
+              />
+              Show warning when tokens get stuck
+            </label>
+            <div style={{ fontSize: 11, color: theme.text3 }}>
+              If this node can't take a returned token in, the token is held (never lost), retried every tick, and the node
+              turns red until it clears. The View tab's Node warnings switch hides every warning at once.
+            </div>
+          </div>
+        </>
       )}
       {node.kind === 'distributor' && <DistributorFields node={node} onChange={patch} graph={graph} />}
       {node.kind === 'merger' && (
@@ -534,17 +715,42 @@ function NodeProperties({
       {node.kind === 'time' && <TimeFields node={node} graph={graph} onChange={patch} />}
       {node.kind === 'transform' && <TransformFields node={node} onChange={patch} objectRegistry={objectRegistry} />}
       {node.kind === 'operation' && <OperationFields node={node} graph={graph} onChange={patch} />}
+      {node.kind === 'station' && <StationFields key={`station-${node.id}`} node={node} graph={graph} onChange={patch} objectRegistry={objectRegistry} />}
       {node.kind === 'salary' && <SalaryFields node={node} onChange={patch} objectRegistry={objectRegistry} />}
       {node.kind === 'allocator' && <AllocatorFields node={node} onChange={patch} graph={graph} />}
       {node.kind === 'deductive' && <DeductiveFields node={node} onChange={patch} graph={graph} />}
       {node.kind === 'price' && <PriceFields node={node} onChange={patch} objectRegistry={objectRegistry} />}
       {node.kind === 'yield' && <YieldFields node={node} onChange={patch} graph={graph} objectRegistry={objectRegistry} />}
+      {node.kind === 'debt' && <DebtFields node={node} onChange={patch} graph={graph} objectRegistry={objectRegistry} />}
       {node.kind === 'account' && <AccountFields node={node} onChange={patch} graph={graph} objectRegistry={objectRegistry} />}
+      {node.kind === 'desk' && <DeskFields node={node} graph={graph} />}
+      {node.kind === 'fx' && <FxFields node={node} graph={graph} onChange={patch} />}
+      {node.kind === 'tank' && <TankFields key={`tank-${node.id}`} node={node} onChange={patch} />}
+      {node.kind === 'agent' && <AgentFields node={node} onChange={patch} graph={graph} getNodeState={getNodeState} onCommand={(verb) => onMarketCommand(nodeId, verb)} />}
+      {node.kind === 'orderbook' && <OrderBookFields node={node} onChange={patch} graph={graph} onCommand={(verb) => onMarketCommand(nodeId, verb)} />}
+
+      {node.kind === 'progress' && <ProgressFields node={node} graph={graph} skinConfig={skinConfig} getNodeState={getNodeState} onChange={patch} />}
 
       <SingleOutputSidePicker nodeId={nodeId} kind={node.kind} graph={graph} floorLayout={floorLayout} />
 
+      <div style={sectionTitleStyle}>Reveal</div>
+      <RevealFields key={`reveal-${nodeId}`} previewKey={nodeId} hidden={node.initiallyHidden === true} onChange={(hidden) => graph.setNodeInitiallyHidden(nodeId, hidden)} />
+
+      <div style={sectionTitleStyle}>Sound</div>
+      <NodeSoundField key={`sound-${nodeId}`} node={node} skinConfig={skinConfig} />
+
+      <div style={sectionTitleStyle}>Reactive character</div>
+      <NodeCharacterFields nodeId={nodeId} graph={graph} skinConfig={skinConfig} library={customIconLibrary} onImport={onImportCustomIcon} />
+
       <div style={sectionTitleStyle}>Icon</div>
-      <NodeIconFields nodeId={nodeId} skinConfig={skinConfig} />
+      <NodeIconFields key={nodeId} node={node} skinConfig={skinConfig} />
+
+      {node.kind !== 'station' && (
+        <>
+          <div style={sectionTitleStyle}>Living motion</div>
+          <NodeMotionFields key={`motion-${nodeId}`} nodeId={nodeId} skinConfig={skinConfig} />
+        </>
+      )}
 
       <div style={sectionTitleStyle}>Z-order</div>
       <ZOrderButtons nodeId={nodeId} graph={graph} skinConfig={skinConfig} />
@@ -578,11 +784,14 @@ function NodeProperties({
  * (skin-owned, purely cosmetic) and drawn on top of the node's own
  * octagon body by nodeSkin.ts's drawNode. "None" clears the override
  * back to the node kind's plain default icon. */
-function NodeIconFields({ nodeId, skinConfig }: { nodeId: string; skinConfig: SkinConfig }) {
+function NodeIconFields({ node, skinConfig }: { node: NodeDef; skinConfig: SkinConfig }) {
+  const nodeId = node.id;
   const current = skinConfig.getNodeIcon(nodeId);
   const [icon, setIcon] = useState<AnnotationIconKind | ''>(current?.icon ?? '');
-  const [iconSize, setIconSize] = useState(current?.iconSize ?? 50);
-  const [badge, setBadge] = useState(current?.badge ?? false);
+  const [iconSize, setIconSize] = useState(current?.iconSize ?? defaultNodeGlyph(node).size);
+  // Falcon, 2026-11-15: a newly added glyph starts with its badge ON.
+  // An icon that already exists keeps whatever it was saved with.
+  const [badge, setBadge] = useState(current ? (current.badge ?? false) : true);
   const [badgeColor, setBadgeColor] = useState(current?.badgeColor ?? '#ffffff');
   const [label, setLabel] = useState(current?.label ?? '');
   const [fontSize, setFontSize] = useState(current?.fontSize ?? 14);
@@ -590,6 +799,7 @@ function NodeIconFields({ nodeId, skinConfig }: { nodeId: string; skinConfig: Sk
   const [color, setColor] = useState(current?.color ?? '#1f2430');
   const [bold, setBold] = useState(current?.bold ?? false);
   const [italic, setItalic] = useState(current?.italic ?? false);
+  const [animMode, setAnimMode] = useState<'triggered' | 'continuous'>(current?.animMode ?? 'triggered');
 
   return (
     <div style={{ marginBottom: 10 }}>
@@ -604,7 +814,7 @@ function NodeIconFields({ nodeId, skinConfig }: { nodeId: string; skinConfig: Sk
           else skinConfig.setNodeIcon(nodeId, { icon: next, iconSize, badge, badgeColor });
         }}
       >
-        <option value="">None (kind default)</option>
+        <option value="">Automatic (covers the node)</option>
         {ANNOTATION_ICON_CATEGORIES.map((cat) => (
           <optgroup key={cat.id} label={cat.label}>
             {cat.kinds.map((kind) => (
@@ -618,6 +828,24 @@ function NodeIconFields({ nodeId, skinConfig }: { nodeId: string; skinConfig: Sk
 
       {icon !== '' && (
         <>
+          {isAnimatedIcon(icon) && (
+            <div style={{ marginTop: 8 }}>
+              <label style={labelStyle}>Animation</label>
+              <select
+                value={animMode}
+                style={inputStyle}
+                title="Triggered: moves while the node is working, holds still when idle, shudders when blocked. Always playing: loops regardless of logic."
+                onChange={(e) => {
+                  const next = e.target.value as 'triggered' | 'continuous';
+                  setAnimMode(next);
+                  skinConfig.setNodeIcon(nodeId, { icon, animMode: next });
+                }}
+              >
+                <option value="triggered">Triggered by node activity</option>
+                <option value="continuous">Always playing</option>
+              </select>
+            </div>
+          )}
           <div style={{ marginTop: 8 }}>
             <label style={labelStyle}>Size</label>
             <input
@@ -819,7 +1047,7 @@ function MultiProperties({
   const pathStyles = new Set(bulkEdgeIds.map((id) => skinConfig.getEdgeSkin(id).style));
   const sharedRoute = routeKinds.size === 1 ? [...routeKinds][0]! : '';
   const sharedStyle = pathStyles.size === 1 ? [...pathStyles][0]! : '';
-  function applyRouteStyle(next: 'bezier' | 'pcb'): void {
+  function applyRouteStyle(next: 'bezier' | 'pcb' | 'arc'): void {
     for (const id of bulkEdgeIds) floorLayout.setEdgeRouteKind(id, next);
     forceRender((n) => n + 1);
   }
@@ -878,15 +1106,16 @@ function MultiProperties({
             <select
               value={sharedRoute}
               style={inputStyle}
-              onChange={(e) => applyRouteStyle(e.target.value as 'bezier' | 'pcb')}
+              onChange={(e) => applyRouteStyle(e.target.value as 'bezier' | 'pcb' | 'arc')}
             >
               {sharedRoute === '' && <option value="" disabled>— mixed —</option>}
               <option value="bezier">Bezier curve</option>
               <option value="pcb">PCB (chamfered)</option>
+              <option value="arc">Map arc (any direction)</option>
             </select>
           </div>
           <div style={rowStyle}>
-            <label style={labelStyle}>Path style</label>
+            <label style={labelStyle}>Route style</label>
             <select
               value={sharedStyle}
               style={inputStyle}
@@ -897,6 +1126,7 @@ function MultiProperties({
               <option value="conveyor">Conveyor</option>
               <option value="glassTube">Glass tube</option>
               <option value="trace">Trace</option>
+              <option value="glow">Glow stream</option>
               {sharedStyle === 'copper' && <option value="copper">Copper (auto — Sensor signal path)</option>}
             </select>
           </div>
@@ -910,12 +1140,13 @@ function MultiProperties({
         <>
           <div style={sectionTitleStyle}>Convert to path</div>
           <div style={rowStyle}>
-            <label style={labelStyle}>Path style</label>
+            <label style={labelStyle}>Route style</label>
             <select value={batchStyle} style={inputStyle} onChange={(e) => setBatchStyle(e.target.value as EdgeStyle)}>
               <option value="transparent">Transparent</option>
               <option value="conveyor">Conveyor</option>
               <option value="glassTube">Glass tube</option>
               <option value="trace">Trace</option>
+              <option value="glow">Glow stream</option>
             </select>
           </div>
           <button
@@ -989,7 +1220,8 @@ function SingleOutputSidePicker({
   floorLayout: FloorLayout;
 }) {
   const capacity = getPortCapacity(kind);
-  const outputEdges = graph.outputEdges(nodeId);
+  // Side links (Progress Graph, margin repayment) don't use up the node's one output.
+  const outputEdges = graph.outputEdges(nodeId).filter((e) => !isSideEdge(e, (id) => graph.getNode(id)));
   const [, forceRender] = useState(0);
 
   if (capacity.maxOutputs !== 1 || outputEdges.length !== 1) return null;
@@ -1229,10 +1461,19 @@ function ItemTypeSelect({
     <select value={value} style={inputStyle} onChange={(e) => onChange(e.target.value)}>
       {allowEmpty && <option value="">— none —</option>}
       {!valueIsRegistered && <option value={value}>{value} (unregistered)</option>}
-      {types.map((t) => (
+      {types.filter((t) => !t.group).map((t) => (
         <option key={t.id} value={t.id}>
           {t.name}
         </option>
+      ))}
+      {[...new Set(types.flatMap((t) => (t.group ? [t.group] : [])))].map((group) => (
+        <optgroup key={group} label={group}>
+          {types.filter((t) => t.group === group).map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.name}
+            </option>
+          ))}
+        </optgroup>
       ))}
     </select>
   );
@@ -1275,6 +1516,57 @@ function PortSelect({
         </option>
       ))}
     </select>
+  );
+}
+
+/** How many packets one spawn or payday releases. */
+function BurstField({ node, label, amount, onChange }: { node: NodeDef; label: string; amount?: boolean; onChange: (patch: Record<string, unknown>) => void }) {
+  const [burst, setBurst] = useState(burstSize(node.config));
+  const [max, setMax] = useState(burstMax(node.config));
+  const [timing, setTiming] = useState(Math.round(variation(node.config, 'timingVariation') * 100));
+  const [spread, setSpread] = useState(Math.round(variation(node.config, 'amountVariation') * 100));
+  const [seed, setSeed] = useState(typeof node.config.randomSeed === 'number' ? node.config.randomSeed : 1);
+  const field = (text: string, value: number, lo: number, hi: number, set: (v: number) => void) => (
+    <div style={rowStyle}>
+      <label style={labelStyle}>{text}</label>
+      <input
+        type="number"
+        min={lo}
+        max={hi}
+        value={value}
+        style={inputStyle}
+        onChange={(e) => set(Math.min(hi, Math.max(lo, Math.round(Number(e.target.value)) || lo)))}
+      />
+    </div>
+  );
+  return (
+    <>
+      {field(label, burst, 1, MAX_BURST, (v) => {
+        // The upper end follows while the two are equal (not random).
+        const top = max === burst ? v : Math.max(v, max);
+        setBurst(v);
+        setMax(top);
+        onChange({ burst: v, burstMax: top });
+      })}
+      {field('Random burst, up to', max, 1, MAX_BURST, (v) => {
+        setMax(v);
+        onChange({ burstMax: v });
+      })}
+      {field(amount ? 'Packet gaps vary by (%)' : 'Timing varies by (%)', timing, 0, 100, (v) => {
+        setTiming(v);
+        onChange({ timingVariation: v });
+      })}
+      {amount &&
+        field('Amount varies by (%)', spread, 0, 100, (v) => {
+          setSpread(v);
+          onChange({ amountVariation: v });
+        })}
+      {(max > burst || timing > 0 || (amount && spread > 0)) &&
+        field('Random seed (same seed, same run)', seed, 1, 9999, (v) => {
+          setSeed(v);
+          onChange({ randomSeed: v });
+        })}
+    </>
   );
 }
 
@@ -1411,6 +1703,7 @@ function SourceFields({
           }}
         />
       </div>
+      <BurstField key={node.id} node={node} label="Burst (packets per spawn)" onChange={onChange} />
       <div style={rowStyle}>
         <label style={labelStyle}>Item type</label>
         <ItemTypeSelect
@@ -2007,8 +2300,11 @@ function BufferFields({ node, onChange, graph }: { node: NodeDef; onChange: (fie
           onChange={(e) => onChange({ currencyLabel: e.target.value })}
         >
           <option value="none">None (numbers only)</option>
-          <option value="peso">₱ Peso</option>
-          <option value="dollar">$ Dollar</option>
+          {CURRENCIES.map((c) => (
+            <option key={c.value} value={c.value}>
+              {c.label}
+            </option>
+          ))}
         </select>
       </div>
     </>
@@ -2092,12 +2388,20 @@ const COMMAND_VERB_OPTIONS: Partial<Record<NodeDef['kind'], { value: string; lab
   gate: [
     { value: 'open', label: 'Open' },
     { value: 'close', label: 'Close' },
+    ...MOOD_VERBS,
   ],
   source: [
     { value: 'activate', label: 'Activate' },
     { value: 'deactivate', label: 'Deactivate' },
     { value: 'reset', label: 'Reset spawn count' },
+    ...MOOD_VERBS,
   ],
+  agent: [...MARKET_VERBS, ...MOOD_VERBS],
+  orderbook: [{ value: 'shock', label: 'Price shock' }, ...PACE_VERBS, ...MARKET_VERBS, ...MOOD_VERBS],
+  account: [...MOOD_VERBS],
+  yield: [...MOOD_VERBS],
+  debt: [...MOOD_VERBS],
+  sink: [...MOOD_VERBS],
 };
 
 /** Command (2026-09-10 follow-up — Falcon: "sensor node only senses
@@ -2145,10 +2449,13 @@ function CommandFields({
   const targetNode = attachedEdge ? graph.getNode(attachedEdge.target) : undefined;
   const targetKind = targetNode?.kind;
 
-  const verb = typeof node.config.verb === 'string' ? node.config.verb : defaultVerbForTargetKind(targetKind);
+  const verbOptions = targetKind ? COMMAND_VERB_OPTIONS[targetKind] : undefined;
+  const stored = typeof node.config.verb === 'string' ? node.config.verb : undefined;
+  // A verb left over from a previous target falls back to the default.
+  const verb = stored && verbOptions?.some((o) => o.value === stored) ? stored : defaultVerbForTargetKind(targetKind);
   const duration = node.config.duration === 'pulse' ? 'pulse' : 'latch';
   const inverted = verb === 'close' || verb === 'deactivate';
-  const verbOptions = targetKind ? COMMAND_VERB_OPTIONS[targetKind] : undefined;
+  const isMarket = targetKind === 'agent' || targetKind === 'orderbook';
   // Source's "Reset spawn count" verb (2026-09-11 follow-up): a
   // separate momentary action, same "duration doesn't apply" shape as
   // Counter/Time below — no Duration dropdown to show for it.
@@ -2159,7 +2466,8 @@ function CommandFields({
       <p style={{ fontSize: 12, color: theme.text3, lineHeight: 1.5 }}>
         Command relays whatever its Sensor last told it, every tick, onto whatever it's attached to. A Gate or
         Source target gets a configurable Verb + Duration below; a Counter or Time target always just resets on the
-        signal's rising edge — nothing to configure for those two.
+        signal's rising edge — nothing to configure for those two. Wired to an Account, Yield, Debt or Sink, it sets the mood of a
+        reactive character.
       </p>
       {sensorConnected ? (
         <p style={{ fontSize: 11, color: theme.success, marginBottom: 2 }}>
@@ -2176,7 +2484,7 @@ function CommandFields({
         </p>
       ) : (
         <p style={{ fontSize: 11, color: theme.danger, marginBottom: 8 }}>
-          ⚠ Not attached to a Gate, Source, Counter, or Time node — this Command has nothing to act on.
+          ⚠ Not attached to a Gate, Source, Counter, Time, Order Book, Market Agent, Account, Yield, Debt or Sink node — this Command has nothing to act on.
         </p>
       )}
       {verbOptions ? (
@@ -2191,7 +2499,45 @@ function CommandFields({
               ))}
             </select>
           </div>
-          {isSourceReset ? (
+          {isMoodVerb(verb) ? (
+            <>
+              {verb !== 'moodAuto' && (
+                <div style={rowStyle}>
+                  <label style={labelStyle}>Duration</label>
+                  <select value={duration} style={inputStyle} onChange={(e) => onChange({ duration: e.target.value })}>
+                    <option value="latch">Hold while the condition is true</option>
+                    <option value="pulse">Switch once and keep it</option>
+                  </select>
+                </div>
+              )}
+              <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4 }}>
+                Sets the mood of the character on this node, and of any character reacting to it. A mood picked by hand in
+                the character's own settings wins over a Command.
+              </p>
+            </>
+          ) : targetKind === 'orderbook' && isPaceVerb(verb) ? (
+            <>
+              <div style={rowStyle}>
+                <label style={labelStyle}>Duration</label>
+                <select aria-label="Duration" value={duration} style={inputStyle} onChange={(e) => onChange({ duration: e.target.value })}>
+                  <option value="latch">Hold while the condition is true</option>
+                  <option value="pulse">Switch once and keep it</option>
+                </select>
+              </div>
+              <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4 }}>
+                {verb === 'slowOn' ? "Drops the Order Book to its Slow-Mo cue speed" : 'Runs the Order Book at normal speed'}
+                {duration === 'latch'
+                  ? ', then hands back to the book’s own setting when the condition turns false.'
+                  : ' each time the condition turns true, until another cue or Reset.'}
+              </p>
+            </>
+          ) : isMarket ? (
+            <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4 }}>
+              {verb === 'shock'
+                ? "Fires the Order Book's signal shock each time the Sensor's condition turns true. Set its size and direction on the Order Book."
+                : `Sent once each time the Sensor's condition turns true${targetKind === 'orderbook' ? ', to every Agent wired to this Order Book' : ''}.`}
+            </p>
+          ) : isSourceReset ? (
             <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4 }}>
               Resets this Source's spawn count to 0 on every rising edge of the Sensor's condition — a separate,
               momentary action, same as Counter/Time's reset. No Duration to configure. Wire this Command to its own
@@ -2245,6 +2591,9 @@ const SENSOR_METRIC_LABEL: Record<string, string> = {
   count: 'Count (items passed)',
   timeValue: 'Time value (clock reading)',
   spawnedCount: 'Spawned count (Source)',
+  marginCall: 'Margin call (Market Agent, 1 while on)',
+  tradedUnits: 'Units traded this tick (Order Book)',
+  price: 'Last price (Order Book)',
 };
 
 /** Sensor (design doc §4.8; auto-watch extended §5.7, 2026-09-09
@@ -2338,7 +2687,11 @@ function SensorFields({
                     ? 'timeValue'
                     : picked?.kind === 'source'
                       ? 'spawnedCount'
-                      : 'queueLength';
+                      : picked?.kind === 'agent'
+                        ? 'marginCall'
+                        : picked?.kind === 'orderbook'
+                          ? 'tradedUnits'
+                          : 'queueLength';
               setMetric(nextMetric);
               onChange({ watchNodeId: id || undefined, metric: nextMetric });
             }}
@@ -2519,6 +2872,7 @@ function CounterFields({
         />
         Hide digit display
       </label>
+      <NumberStyleFields value={numberStyleOf(node.config.numberStyle)} onChange={(numberStyle) => onChange({ numberStyle })} />
     </div>
   );
 }
@@ -2660,7 +3014,7 @@ function AccountScheduleRow({
       )}
       {kind !== 'none' && (
         <div style={rowStyle}>
-          <label style={labelStyle}>Amount(s) (₱)</label>
+          <label style={labelStyle}>Amount(s) ($)</label>
           <input
             type="text"
             value={amountText}
@@ -2712,7 +3066,7 @@ function PriceFields({
         <ItemTypeSelect value={inputType} objectRegistry={objectRegistry} onChange={(v) => onChange({ inputType: v })} />
       </div>
       <div style={rowStyle}>
-        <label style={labelStyle}>Price ₱ (each)</label>
+        <label style={labelStyle}>Price $ (each)</label>
         <input
           type="number"
           min={0}
@@ -2737,8 +3091,11 @@ function PriceFields({
           onChange={(e) => onChange({ currencyLabel: e.target.value })}
         >
           <option value="none">None (numbers only)</option>
-          <option value="peso">₱ Peso</option>
-          <option value="dollar">$ Dollar</option>
+          {CURRENCIES.map((c) => (
+            <option key={c.value} value={c.value}>
+              {c.label}
+            </option>
+          ))}
         </select>
       </div>
       <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginBottom: 8 }}>
@@ -2795,7 +3152,7 @@ function DeductiveFields({
       {outputPorts.map((port) => (
         <div key={port} style={rowStyle}>
           <label style={labelStyle}>
-            {compassLabel(port)} amount ₱{typeof amounts[String(port)] !== 'number' ? ' — OVERFLOW' : ''}
+            {compassLabel(port)} amount ${typeof amounts[String(port)] !== 'number' ? ' — OVERFLOW' : ''}
           </label>
           <input
             type="number"
@@ -2888,14 +3245,14 @@ function YieldFields({
           style={inputStyle}
           onChange={(e) => onChange({ withdrawMode: e.target.value })}
         >
-          <option value="amount">Amount (₱)</option>
+          <option value="amount">Amount ($)</option>
           <option value="percent">Percentage of capital</option>
           <option value="all">All</option>
         </select>
       </div>
       {withdrawMode === 'amount' && (
         <div style={rowStyle}>
-          <label style={labelStyle}>Amount ₱</label>
+          <label style={labelStyle}>Amount $</label>
           <input
             type="number"
             min={0}
@@ -2948,8 +3305,11 @@ function YieldFields({
           onChange={(e) => onChange({ currencyLabel: e.target.value })}
         >
           <option value="none">None (numbers only)</option>
-          <option value="peso">₱ Peso</option>
-          <option value="dollar">$ Dollar</option>
+          {CURRENCIES.map((c) => (
+            <option key={c.value} value={c.value}>
+              {c.label}
+            </option>
+          ))}
         </select>
       </div>
       <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginBottom: 8 }}>
@@ -2963,6 +3323,162 @@ function YieldFields({
       <p style={{ fontSize: 10, color: theme.text3 }}>
         Effective rates: the annual and monthly boxes convert both ways (monthly = (1 + annual)^(1/12) − 1). Interest
         is credited every 30-day month on the capital at that moment, rounded to the centavo.
+      </p>
+    </>
+  );
+}
+
+function DebtFields({
+  node,
+  onChange,
+  graph,
+  objectRegistry,
+}: {
+  node: NodeDef;
+  onChange: (fields: Record<string, unknown>) => void;
+  graph: GraphModel;
+  objectRegistry: ObjectRegistry;
+}) {
+  const fmt = (n: number): string => String(Math.round(n * 10000) / 10000);
+  const baseRate = typeof node.config.rate === 'number' ? node.config.rate : 0;
+  const baseAnnual = node.config.rateInput === 'monthly' ? annualFromMonthlyPct(baseRate) : baseRate;
+  const [annual, setAnnual] = useState(fmt(baseAnnual));
+  const [monthly, setMonthly] = useState(fmt(monthlyFromAnnualPct(baseAnnual)));
+  const itemType = typeof node.config.itemType === 'string' ? node.config.itemType : 'money';
+  const inEdge = graph.inputEdges(node.id).find((e) => e.edgeKind !== 'signal' && e.edgeKind !== 'dock');
+  const hasOutput = graph.outputEdges(node.id).some((e) => e.edgeKind !== 'signal' && e.edgeKind !== 'dock');
+  const hasLane = !!inEdge || hasOutput;
+  const margin =
+    graph.inputEdges(node.id).some((e) => graph.getNode(e.source)?.kind === 'agent') ||
+    graph.outputEdges(node.id).some((e) => graph.getNode(e.target)?.kind === 'agent');
+
+  return (
+    <>
+      {margin ? (
+        <p style={{ fontSize: 11, color: theme.success }}>✓ Margin lender to a Market Agent: the loan funds its trades, and a margin call's repayment comes back along the same path.</p>
+      ) : inEdge ? (
+        <p style={{ fontSize: 11, color: theme.success }}>
+          ✓ Wired to the borrower: repayments come in, the loan goes back out along the same path.
+        </p>
+      ) : hasOutput ? (
+        <p style={{ fontSize: 11, color: theme.text2 }}>The loan goes out through the output wire (no repayment wire yet).</p>
+      ) : (
+        <p style={{ fontSize: 11, color: theme.danger }}>⚠ Draw a path from the borrower's account to this node.</p>
+      )}
+      {!margin && inEdge && !inEdge.twoWay && (
+        <p style={{ fontSize: 10, color: theme.accentStrong }}>
+          Tip: switch that path to two-way so it draws arrows both ways.
+        </p>
+      )}
+      <div style={sectionTitleStyle}>Loan</div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Amount $</label>
+        <input
+          type="number"
+          min={0}
+          step="0.01"
+          defaultValue={typeof node.config.loanAmount === 'number' ? node.config.loanAmount : 10000}
+          style={inputStyle}
+          onChange={(e) => {
+            const n = Number(e.target.value);
+            if (Number.isFinite(n) && n >= 0) onChange({ loanAmount: n });
+          }}
+        />
+      </div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Term (months)</label>
+        <input
+          type="number"
+          min={1}
+          step={1}
+          defaultValue={typeof node.config.termMonths === 'number' ? node.config.termMonths : 12}
+          style={inputStyle}
+          onChange={(e) => {
+            const n = Number(e.target.value);
+            if (Number.isFinite(n) && n >= 1) onChange({ termMonths: Math.round(n) });
+          }}
+        />
+      </div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Rate per annum (%)</label>
+        <input
+          type="number"
+          step="any"
+          min={0}
+          value={annual}
+          style={inputStyle}
+          onChange={(e) => {
+            setAnnual(e.target.value);
+            const n = Number(e.target.value);
+            if (e.target.value !== '' && Number.isFinite(n) && n >= 0) {
+              setMonthly(fmt(monthlyFromAnnualPct(n)));
+              onChange({ rateInput: 'annual', rate: n });
+            }
+          }}
+        />
+      </div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Rate per month (%)</label>
+        <input
+          type="number"
+          step="any"
+          min={0}
+          value={monthly}
+          style={inputStyle}
+          onChange={(e) => {
+            setMonthly(e.target.value);
+            const n = Number(e.target.value);
+            if (e.target.value !== '' && Number.isFinite(n) && n >= 0) {
+              setAnnual(fmt(annualFromMonthlyPct(n)));
+              onChange({ rateInput: 'monthly', rate: n });
+            }
+          }}
+        />
+      </div>
+      <button
+        type="button"
+        disabled={!hasLane}
+        title={hasLane ? 'Lend the amount once, now (only while nothing is owed)' : 'Draw a path first'}
+        onClick={() => onChange({ loanSeq: (typeof node.config.loanSeq === 'number' ? node.config.loanSeq : 0) + 1 })}
+        style={{ ...smallButtonStyle, width: '100%', fontWeight: 700, marginBottom: 8, opacity: hasLane ? 1 : 0.5 }}
+      >
+        Send loan
+      </button>
+      <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
+        <input type="checkbox" checked={node.config.lendAtStart === true} onChange={(e) => onChange({ lendAtStart: e.target.checked })} />
+        Also lend automatically from Day 1 (so Reset and replays borrow again)
+      </label>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Item type</label>
+        <ItemTypeSelect value={itemType} objectRegistry={objectRegistry} onChange={(v) => onChange({ itemType: v })} />
+      </div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Money label</label>
+        <select
+          value={typeof node.config.currencyLabel === 'string' ? node.config.currencyLabel : 'none'}
+          style={inputStyle}
+          onChange={(e) => onChange({ currencyLabel: e.target.value })}
+        >
+          <option value="none">None (numbers only)</option>
+          {CURRENCIES.map((c) => (
+            <option key={c.value} value={c.value}>
+              {c.label}
+            </option>
+          ))}
+        </select>
+      </div>
+      <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginBottom: 8 }}>
+        <input
+          type="checkbox"
+          checked={node.config.showTokenValue !== false}
+          onChange={(e) => onChange({ showTokenValue: e.target.checked })}
+        />
+        Show amount on the item
+      </label>
+      <p style={{ fontSize: 10, color: theme.text3 }}>
+        The badge shows what is still owed (⚠ while behind schedule). Interest is added every 30 days from the loan day
+        and compounds on unpaid interest. Payments go to interest first, then principal; an overpayment clears the debt
+        and the extra comes straight back. One loan at a time: repay it to lend again.
       </p>
     </>
   );
@@ -3016,7 +3532,7 @@ function AccountFields({
       {inflows === 0 ? (
         <p style={{ fontSize: 11, color: theme.danger }}>⚠ Needs at least one inflow — wire a Salary or Allocator into it.</p>
       ) : (
-        <p style={{ fontSize: 11, color: theme.success }}>✓ {inflows} inflow{inflows > 1 ? 's' : ''} connected (starts at ₱0).</p>
+        <p style={{ fontSize: 11, color: theme.success }}>✓ {inflows} inflow{inflows > 1 ? 's' : ''} connected (starts at $0).</p>
       )}
       <div style={rowStyle}>
         <label style={labelStyle}>Item type</label>
@@ -3050,7 +3566,7 @@ function AccountFields({
       </label>
       {allowOverdraft && (
         <div style={rowStyle}>
-          <label style={labelStyle}>Overdraft limit (₱)</label>
+          <label style={labelStyle}>Overdraft limit ($)</label>
           <input
             type="text"
             inputMode="decimal"
@@ -3081,8 +3597,11 @@ function AccountFields({
           onChange={(e) => onChange({ currencyLabel: e.target.value })}
         >
           <option value="none">None (numbers only)</option>
-          <option value="peso">₱ Peso</option>
-          <option value="dollar">$ Dollar</option>
+          {CURRENCIES.map((c) => (
+            <option key={c.value} value={c.value}>
+              {c.label}
+            </option>
+          ))}
         </select>
       </div>
       <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginBottom: 8 }}>
@@ -3170,7 +3689,7 @@ function AllocatorFields({
   return (
     <>
       <p style={{ fontSize: 10, color: theme.text3, marginTop: -6, marginBottom: 8 }}>
-        Splits each arriving item's value across the outputs by weight — e.g. 1 / 1 / 1 turns ₱1.00 into 33 / 33 / 33
+        Splits each arriving item's value across the outputs by weight — e.g. 1 / 1 / 1 turns $1.00 into 33 / 33 / 33
         centavos. Leftover centavos are kept here and added to the next value, so nothing is lost. Unset = 1; 0 skips
         that output.
       </p>
@@ -3205,6 +3724,154 @@ function AllocatorFields({
 /** Salary (Economics, 2026-10-24) — periodic valued-item source. The
  * amount is typed in pesos and rounded to 2 decimals; the item
  * itself carries it as integer centavos (core/money.ts). */
+function StationFields({ node, graph, onChange, objectRegistry }: { node: NodeDef; graph: GraphModel; onChange: (fields: Record<string, unknown>) => void; objectRegistry: ObjectRegistry }) {
+  const rule = stationSettings(node.config);
+  const home = rule.sector === 'residential';
+  const shown = (flow: Flow, qty: number): number => (flow === 'money' ? qty / 100 : qty);
+  const [takeText, setTakeText] = useState(String(shown(rule.takes, rule.takeQty)));
+  const [giveText, setGiveText] = useState(String(shown(rule.gives, rule.giveQty)));
+  // Numbered so two of a kind can be told apart.
+  const count = new Map<string, number>();
+  const workplaces = graph.getAllNodes().flatMap((n) => {
+    if (n.kind !== 'station') return [];
+    const { label, value } = sectorInfo(stationSettings(n.config).sector);
+    count.set(label, (count.get(label) ?? 0) + 1);
+    return value === 'residential' || value === 'elevator' || value === 'storage' ? [] : [{ id: n.id, label: `${label} ${count.get(label)}` }];
+  });
+  const tasks = Array.isArray(node.config.tasks) ? (node.config.tasks as string[]) : [];
+  const amount = (label: string, flow: Flow, text: string, setText: (t: string) => void, key: 'takeQty' | 'giveQty') =>
+    flow !== 'nothing' && (
+      <div style={rowStyle}>
+        <label style={labelStyle}>
+          {label} {flow === 'money' ? 'amount' : 'count'}
+        </label>
+        <input
+          type="text"
+          inputMode="decimal"
+          value={text}
+          style={inputStyle}
+          onChange={(e) => {
+            setText(e.target.value);
+            const v = Number(e.target.value);
+            if (Number.isFinite(v) && v > 0) onChange({ [key]: Math.round(v * 100) / 100 });
+          }}
+        />
+      </div>
+    );
+  const flow = (label: string, value: Flow, key: 'takes' | 'gives') => (
+    <div style={rowStyle}>
+      <label style={labelStyle}>{label}</label>
+      <select value={value} style={inputStyle} onChange={(e) => onChange({ [key]: e.target.value })}>
+        <option value="nothing">Nothing</option>
+        <option value="money">Money</option>
+        <option value="goods">Goods</option>
+      </select>
+    </div>
+  );
+  return (
+    <div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Sector</label>
+        <select
+          value={rule.sector}
+          style={inputStyle}
+          onChange={(e) => onChange({ sector: e.target.value, takes: undefined, takeQty: undefined, gives: undefined, giveQty: undefined, giveItem: undefined, needsWorker: undefined, workSec: undefined })}
+        >
+          {SECTORS.map((s) => (
+            <option key={s.value} value={s.value}>
+              {s.label}
+            </option>
+          ))}
+        </select>
+      </div>
+      <p style={hintStyle}>{sectorInfo(rule.sector).title}</p>
+      {home && (
+        <div style={rowStyle}>
+          <label style={labelStyle}>Works at, in order</label>
+          {tasks.map((task, i) => (
+            <div key={i} style={{ display: 'flex', gap: 4, marginBottom: 4 }}>
+              <select value={task} style={inputStyle} onChange={(e) => onChange({ tasks: tasks.map((t, k) => (k === i ? e.target.value : t)) })}>
+                {!workplaces.some((c) => c.id === task) && <option value={task}>(removed)</option>}
+                {workplaces.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+              <button type="button" title="Remove" onClick={() => onChange({ tasks: tasks.filter((_, k) => k !== i) })}>
+                ✕
+              </button>
+            </div>
+          ))}
+          <button type="button" disabled={workplaces.length === 0} onClick={() => onChange({ tasks: [...tasks, workplaces[0]!.id] })}>
+            + Add workplace
+          </button>
+          <p style={hintStyle}>{tasks.length > 0 ? 'Then home, and again.' : 'No workplace: the worker stays home.'} A path must connect each stop.</p>
+        </div>
+      )}
+      {rule.sector !== 'elevator' && (
+        <div style={rowStyle}>
+          <label style={labelStyle}>Item icon (what it sends out)</label>
+          <ItemIconSelect value={(node.config.itemIcon as string) ?? ''} registry={objectRegistry} style={inputStyle} onChange={(id) => onChange({ itemIcon: id })} />
+        </div>
+      )}
+      {rule.sector === 'storage' && (
+        <>
+          <div style={rowStyle}>
+            <label style={labelStyle}>Max capacity: {storageSettings(node.config).capacity} units</label>
+            <input type="range" min={5} max={100} step={5} value={storageSettings(node.config).capacity} style={{ width: '100%' }} onChange={(e) => onChange({ capacity: Number(e.target.value) })} />
+          </div>
+          <div style={rowStyle}>
+            <label style={labelStyle}>Accepts</label>
+            <select value={storageSettings(node.config).accepts} style={inputStyle} onChange={(e) => onChange({ accepts: e.target.value })}>
+              <option value="any">Anything</option>
+              <option value="goods">Any goods</option>
+              <option value="crop">Crops</option>
+              <option value="product">Products</option>
+              <option value="money">Money</option>
+            </select>
+          </div>
+        </>
+      )}
+      {rule.sector !== 'elevator' && rule.sector !== 'storage' && (
+        <>
+      {flow('Takes in (by route)', rule.takes, 'takes')}
+      {amount('Input', rule.takes, takeText, setTakeText, 'takeQty')}
+      {flow('Sends out (by route)', rule.gives, 'gives')}
+      {amount('Output', rule.gives, giveText, setGiveText, 'giveQty')}
+      {rule.gives === 'goods' && (
+        <div style={rowStyle}>
+          <label style={labelStyle}>Goods made</label>
+          <input type="text" value={typeof node.config.giveItem === 'string' ? node.config.giveItem : rule.giveItem} style={inputStyle} onChange={(e) => onChange({ giveItem: e.target.value })} />
+        </div>
+      )}
+      {!home && (
+        <label style={{ ...rowStyle, display: 'flex', gap: 6 }}>
+          <input type="checkbox" checked={rule.needsWorker} onChange={(e) => onChange({ needsWorker: e.target.checked })} />
+          <span style={labelStyle}>Only when a worker finishes a shift</span>
+        </label>
+      )}
+        </>
+      )}
+      <div style={rowStyle}>
+        <label style={labelStyle}>Door style</label>
+        <select value={node.config.doorStyle === 'swing' ? 'swing' : 'sliding'} style={inputStyle} onChange={(e) => onChange({ doorStyle: e.target.value })}>
+          <option value="sliding">Sliding</option>
+          <option value="swing">Swing</option>
+        </select>
+      </div>
+      {rule.sector !== 'elevator' && rule.sector !== 'storage' && (
+      <div style={rowStyle}>
+        <label style={labelStyle}>
+          {home ? 'Time at home' : 'Shift length'}: {rule.workSec} s
+        </label>
+        <input type="range" min={1} max={30} step={1} value={rule.workSec} style={{ width: '100%' }} onChange={(e) => onChange({ workSec: Number(e.target.value) })} />
+      </div>
+      )}
+    </div>
+  );
+}
+
 function SalaryFields({
   node,
   onChange,
@@ -3258,7 +3925,7 @@ function SalaryFields({
         />
       </div>
       <div style={rowStyle}>
-        <label style={labelStyle}>Amount per payday (₱)</label>
+        <label style={labelStyle}>Amount per payday ($)</label>
         <input
           type="text"
           inputMode="decimal"
@@ -3274,6 +3941,7 @@ function SalaryFields({
           onBlur={() => setAmountText(String(amount))}
         />
       </div>
+      <BurstField key={node.id} node={node} label="Burst (split into packets)" amount onChange={onChange} />
       <div style={rowStyle}>
         <label style={labelStyle}>Item type</label>
         <ItemTypeSelect value={itemType} objectRegistry={objectRegistry} onChange={(v) => onChange({ itemType: v })} />
@@ -3286,8 +3954,11 @@ function SalaryFields({
           onChange={(e) => onChange({ currencyLabel: e.target.value })}
         >
           <option value="none">None (numbers only)</option>
-          <option value="peso">₱ Peso</option>
-          <option value="dollar">$ Dollar</option>
+          {CURRENCIES.map((c) => (
+            <option key={c.value} value={c.value}>
+              {c.label}
+            </option>
+          ))}
         </select>
       </div>
       <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginBottom: 8 }}>
@@ -3356,7 +4027,7 @@ function SalaryFields({
         })()}
       </p>
       <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4 }}>
-        Paydays follow the shared calendar (View tab → Simulation → Seconds per day). The label rides on the item, so Allocator shares keep it. Releases one item worth ₱{amount.toFixed(2)} each payday (kept as whole centavos, max 2 decimals). The badge
+        Paydays follow the shared calendar (View tab → Simulation → Seconds per day). The label rides on the item, so Allocator shares keep it. Releases one item worth ${amount.toFixed(2)} each payday (kept as whole centavos, max 2 decimals). The badge
         counts days to the next payday. If the path is full, the payday waits instead of being lost.
       </p>
     </div>
@@ -3441,7 +4112,7 @@ function OperationFields({
   const operation = node.config.operation === 'add' ? 'add' : 'subtract';
   const format = node.config.format === 'currency' ? 'currency' : 'number';
   const currencySymbol =
-    typeof node.config.currencySymbol === 'string' && node.config.currencySymbol.length > 0 ? node.config.currencySymbol : '₱';
+    typeof node.config.currencySymbol === 'string' && node.config.currencySymbol.length > 0 ? node.config.currencySymbol : '$';
   // hideBadge (Falcon, 2026-09-18) -- see BufferFields' own comment on
   // this same flag; unset/false keeps showing the live result badge.
   const [hideBadge, setHideBadge] = useState(node.config.hideBadge === true);
@@ -3630,12 +4301,13 @@ function SketchProperties({
         <>
           <div style={sectionTitleStyle}>Convert to path</div>
           <div style={rowStyle}>
-            <label style={labelStyle}>Path style</label>
+            <label style={labelStyle}>Route style</label>
             <select value={style} style={inputStyle} onChange={(e) => setStyle(e.target.value as EdgeStyle)}>
               <option value="transparent">Transparent</option>
               <option value="conveyor">Conveyor</option>
               <option value="glassTube">Glass tube</option>
               <option value="trace">Trace</option>
+              <option value="glow">Glow stream</option>
             </select>
           </div>
           <button
@@ -3803,13 +4475,19 @@ function SketchSegmentProperties({
 function AnnotationProperties({
   annotationId,
   annotationLayer,
+  cameraScenes,
   customIconLibrary,
+  graph,
+  onImportCustomIcon,
   overlayClock,
   onUpdateLabel,
   onDelete,
 }: {
+  graph: GraphModel;
+  onImportCustomIcon: ImportPicture;
   annotationId: string;
   annotationLayer: AnnotationLayer;
+  cameraScenes: CameraScene[];
   customIconLibrary: CustomIconLibrary;
   overlayClock: OverlayClock;
   onUpdateLabel: (id: string, label: string) => void;
@@ -3817,15 +4495,8 @@ function AnnotationProperties({
 }) {
   const annotation = annotationLayer.get(annotationId);
   const [label, setLabel] = useState(annotation?.label ?? '');
-  // Falcon, 2026-09-16 ("the text like overlays with timeframe"):
-  const [anchorMode, setAnchorMode] = useState<'world' | 'screen'>(annotation?.anchorMode ?? 'world');
-  // Raw-text buffers, not numbers -- an empty field means "no bound"
-  // (undefined), and typing needs to allow a momentarily-empty/partial
-  // value without instantly snapping back (same typing-friction lesson
-  // as the sketch/edge curvature fix: never derive UI state from the
-  // committed value on every keystroke).
-  const [startTimeText, setStartTimeText] = useState(annotation?.startTimeSec !== undefined ? String(annotation.startTimeSec) : '');
-  const [endTimeText, setEndTimeText] = useState(annotation?.endTimeSec !== undefined ? String(annotation.endTimeSec) : '');
+  const [anchorMode, setAnchorMode] = useState<'board' | 'screen'>(annotation?.anchorMode === 'screen' ? 'screen' : 'board');
+  const [screenPreset, setScreenPreset] = useState(annotation?.screenPreset);
   const [fontSize, setFontSize] = useState(annotation?.fontSize ?? 14);
   const [fontFamily, setFontFamily] = useState(annotation?.fontFamily ?? ANNOTATION_DEFAULT_FONT_FAMILY);
   const [color, setColor] = useState(annotation?.color ?? '#1f2430');
@@ -3835,18 +4506,116 @@ function AnnotationProperties({
   const [iconSize, setIconSize] = useState(annotation?.iconSize ?? 18);
   const [badge, setBadge] = useState(annotation?.badge ?? false);
   const [badgeColor, setBadgeColor] = useState(annotation?.badgeColor ?? '#ffffff');
+  const [bindNodeId, setBindNodeId] = useState(annotation?.bindNodeId ?? '');
+  const [numberStyle, setNumberStyle] = useState<NumberStyleConfig | undefined>(numberStyleOf(annotation?.numberStyle));
+  const [, setReactiveRevision] = useState(0);
+
+  // Dragging and resizing on the canvas change these too.
+  useEffect(() => {
+    setFontSize(annotation?.fontSize ?? 14);
+    setScreenPreset(annotation?.screenPreset);
+  }, [annotation?.fontSize, annotation?.screenPreset]);
 
   if (!annotation) return <p style={{ fontSize: 12, color: theme.danger }}>Annotation no longer exists.</p>;
+
+  function attachTo(mode: 'board' | 'screen', preset: ScreenPreset = 'center'): void {
+    setAnchorMode(mode);
+    if (mode === 'board') {
+      const back = annotationLayer.get(annotationId)?.boardPosition;
+      annotationLayer.update(annotationId, { anchorMode: mode, ...(back ? { position: back } : {}) });
+      return;
+    }
+    setScreenPreset(preset);
+    const current = annotationLayer.get(annotationId);
+    annotationLayer.update(annotationId, {
+      ...(current && current.anchorMode !== 'screen' ? { boardPosition: current.position } : {}),
+      anchorMode: mode,
+      screenPreset: preset,
+      position: { ...SCREEN_PRESETS.find((p) => p.id === preset)!.position },
+    });
+  }
 
   const isText = annotation.kind === 'text';
   const isCustom = annotation.kind === 'custom';
   const isCalendar = annotation.kind === 'calendar';
-  const customEntry = isCustom && annotation.customIconId ? customIconLibrary.get(annotation.customIconId) : undefined;
+  const customEntry = isCustom && annotation.customIconId ? findPicture(customIconLibrary, annotation.customIconId) : undefined;
+  const isCharacter = !!customEntry && isMultiState(customIconLibrary, customEntry.id);
+
+  if (annotation.walkway || annotation.office) {
+    return (
+      <div>
+        <CrowdFields key={`crowd-${annotationId}`} annotationId={annotationId} annotationLayer={annotationLayer} graph={graph} />
+        <TimingSection annotationId={annotationId} annotationLayer={annotationLayer} cameraScenes={cameraScenes} overlayClock={overlayClock} />
+        <div style={sectionTitleStyle}>Danger zone</div>
+        <button type="button" onClick={onDelete} style={{ ...smallButtonStyle, width: '100%', color: theme.danger, borderColor: theme.dangerSoft }}>
+          Delete {annotation.walkway ? 'path' : 'desk scene'}
+        </button>
+      </div>
+    );
+  }
+
+  if (annotation.callout || annotation.media || annotation.frame) {
+    const noun = annotation.callout ? 'callout' : annotation.frame ? 'frame' : 'overlay';
+    return (
+      <div>
+        {annotation.frame ? (
+          <MediaFrameFields key={`frame-${annotationId}`} annotationId={annotationId} annotationLayer={annotationLayer} />
+        ) : (
+          <OverlayFields annotationId={annotationId} annotationLayer={annotationLayer} onChange={() => setReactiveRevision((n) => n + 1)} />
+        )}
+        <div style={sectionTitleStyle}>Attach to</div>
+        <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+          {(['board', 'screen'] as const).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              onClick={() => {
+                if (mode !== anchorMode) attachTo(mode);
+              }}
+              title={mode === 'board' ? 'Pinned to the board, pans and zooms with it' : 'Fixed inside the video frame, whatever the camera does'}
+              style={{ ...smallButtonStyle, flex: 1, fontWeight: 700, textTransform: 'capitalize', color: anchorMode === mode ? theme.accentStrong : theme.text1, borderColor: anchorMode === mode ? theme.accent : theme.borderStrong }}
+            >
+              {mode}
+            </button>
+          ))}
+        </div>
+        <TimingSection annotationId={annotationId} annotationLayer={annotationLayer} cameraScenes={cameraScenes} overlayClock={overlayClock} />
+        <div style={sectionTitleStyle}>Danger zone</div>
+        <button type="button" onClick={onDelete} style={{ ...smallButtonStyle, width: '100%', color: theme.danger, borderColor: theme.dangerSoft }}>
+          Delete {noun}
+        </button>
+      </div>
+    );
+  }
+
+  /** Turns a picture into a locked map behind the board. */
+  function lockAsBackground(): void {
+    const a = annotationLayer.get(annotationId);
+    if (!a) return;
+    const position = a.anchorMode === 'screen' ? (a.boardPosition ?? { x: 0, y: 0 }) : a.position;
+    annotationLayer.update(annotationId, { anchorMode: 'board', position, reactive: undefined, backdrop: { width: BACKDROP_LIMITS.defaultW, locked: true } });
+    setReactiveRevision((n) => n + 1);
+  }
+
+  if (annotation.backdrop && customEntry) {
+    return (
+      <div>
+        <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 2 }}>Map / backdrop · {customEntry.name}</div>
+        <p style={{ fontSize: 12, color: theme.text3, lineHeight: 1.5 }}>An illustration behind the board — no ports, no simulation effect.</p>
+        <BackdropFields annotationId={annotationId} annotationLayer={annotationLayer} dataUrl={customEntry.dataUrl} removable={!findMap(customEntry.id)} onRemoved={() => setReactiveRevision((n) => n + 1)} />
+        <TimingSection annotationId={annotationId} annotationLayer={annotationLayer} cameraScenes={cameraScenes} overlayClock={overlayClock} />
+        <div style={sectionTitleStyle}>Danger zone</div>
+        <button type="button" onClick={onDelete} style={{ ...smallButtonStyle, width: '100%', color: theme.danger, borderColor: theme.dangerSoft }}>
+          Delete map
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div>
       <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 2 }}>
-        {isCalendar ? 'Calendar' : isText ? 'Text box' : isCustom ? 'Custom icon' : 'Annotation'}
+        {isCalendar ? 'Calendar' : isText ? 'Text box' : isCharacter ? 'Reactive character' : isCustom ? 'Custom icon' : 'Annotation'}
       </div>
       <p style={{ fontSize: 12, color: theme.text3, lineHeight: 1.5 }}>
         {isCalendar
@@ -3862,8 +4631,35 @@ function AnnotationProperties({
 
       {isCustom && customEntry && (
         <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 10 }}>
-          <img src={customEntry.dataUrl} alt={customEntry.name} style={{ width: 48, height: 48, objectFit: 'contain' }} />
+          <img src={moodPicture(customIconLibrary, customEntry.id, undefined, 'neutral')} alt={customEntry.name} style={{ width: 48, height: 48, objectFit: 'contain', background: isCharacter ? '#ffffff' : undefined, borderRadius: 6 }} />
         </div>
+      )}
+
+      {isCustom && customEntry && !isCharacter && (
+        <>
+          <button type="button" onClick={lockAsBackground} style={{ ...smallButtonStyle, width: '100%', fontWeight: 700, marginBottom: 4 }}>
+            🔓 Lock as Background
+          </button>
+          <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5 }}>For a map or illustration: enlarges it behind all nodes and wires, with its own width, line opacity and tint.</p>
+        </>
+      )}
+
+      {isCustom && customEntry && (
+        <>
+          <div style={sectionTitleStyle}>Mood</div>
+          <ReactiveFields
+            character={customEntry.id}
+            settings={annotation.reactive ?? {}}
+            host={undefined}
+            graph={graph}
+            library={customIconLibrary}
+            onImport={onImportCustomIcon}
+            onChange={(patch) => {
+              annotationLayer.update(annotationId, { reactive: { ...annotationLayer.get(annotationId)?.reactive, ...patch } });
+              setReactiveRevision((n) => n + 1);
+            }}
+          />
+        </>
       )}
 
       {isCalendar && (
@@ -3962,6 +4758,45 @@ function AnnotationProperties({
         />
       </div>
 
+      {isText && (
+        <>
+          <div style={rowStyle}>
+            <label style={labelStyle}>Bind value to node</label>
+            <select
+              aria-label="Bind value to node"
+              value={graph.getNode(bindNodeId) ? bindNodeId : ''}
+              style={inputStyle}
+              onChange={(e) => {
+                setBindNodeId(e.target.value);
+                annotationLayer.update(annotationId, { bindNodeId: e.target.value || undefined });
+              }}
+            >
+              <option value="">None (plain text)</option>
+              {graph
+                .getAllNodes()
+                .filter((n) => BINDABLE_KINDS.includes(n.kind))
+                .map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {`${nodeKindLabel(n.kind)} (${n.id})`}
+                  </option>
+                ))}
+            </select>
+            <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, margin: '4px 0 0' }}>
+              Shows that node's live number. Put {'{value}'} in the text to place it (e.g. “Balance: {'{value}'}”); with no text, the number is the whole caption.
+            </p>
+          </div>
+          {bindNodeId && (
+            <NumberStyleFields
+              value={numberStyle}
+              onChange={(next) => {
+                setNumberStyle(next);
+                annotationLayer.update(annotationId, { numberStyle: next });
+              }}
+            />
+          )}
+        </>
+      )}
+
       <div style={sectionTitleStyle}>Font</div>
       <div style={rowStyle}>
         <label style={labelStyle}>Style</label>
@@ -4051,32 +4886,16 @@ function AnnotationProperties({
         </>
       )}
 
-      <div style={sectionTitleStyle}>Anchor</div>
-      <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4, marginBottom: 6 }}>
-        World pans/zooms with the canvas -- good for pointing at a node or area. Screen stays fixed in the same
-        viewport spot regardless of pan/zoom -- good for a caption or title card.
-      </p>
-      <div style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
-        {(['world', 'screen'] as const).map((mode) => (
+      <div style={sectionTitleStyle}>Attach to</div>
+      <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+        {(['board', 'screen'] as const).map((mode) => (
           <button
             key={mode}
             type="button"
             onClick={() => {
-              setAnchorMode(mode);
-              // Falcon, 2026-09-16: switching TO screen anchoring
-              // re-centers it (0.5, 0.5) rather than reinterpreting
-              // its current world coordinates as a fraction, which
-              // would fling it wildly off-screen; switching back to
-              // world just keeps whatever world position it already
-              // had (its last on-screen spot has no obvious world
-              // equivalent without the live camera, which this panel
-              // doesn't have -- close enough, and it's draggable).
-              annotationLayer.update(annotationId, {
-                anchorMode: mode,
-                position: mode === 'screen' ? { x: 0.5, y: 0.5 } : annotation.position,
-              });
+              if (mode !== anchorMode) attachTo(mode);
             }}
-            title={mode === 'world' ? 'Pinned to the canvas, pans/zooms with it' : 'Fixed to the viewport regardless of pan/zoom'}
+            title={mode === 'board' ? 'Pinned to the board, pans and zooms with it' : 'Fixed inside the video frame, whatever the camera does'}
             style={{
               ...smallButtonStyle,
               flex: 1,
@@ -4090,84 +4909,63 @@ function AnnotationProperties({
           </button>
         ))}
       </div>
+      {anchorMode === 'screen' && (
+        <>
+          <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+            {SCREEN_PRESETS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => attachTo('screen', p.id)}
+                style={{
+                  ...smallButtonStyle,
+                  flex: 1,
+                  color: screenPreset === p.id ? theme.accentStrong : theme.text1,
+                  borderColor: screenPreset === p.id ? theme.accent : theme.borderStrong,
+                }}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+          {isText && (
+            <div style={rowStyle}>
+              <label style={labelStyle}>Max width (% of frame)</label>
+              <input
+                key={annotation.maxWidthPct ?? DEFAULT_CAPTION_WIDTH}
+                type="number"
+                min={MIN_CAPTION_WIDTH * 100}
+                max={MAX_CAPTION_WIDTH * 100}
+                defaultValue={Math.round((annotation.maxWidthPct ?? DEFAULT_CAPTION_WIDTH) * 100)}
+                style={inputStyle}
+                onBlur={(e) => {
+                  const n = Number(e.target.value);
+                  if (Number.isFinite(n) && n > 0) annotationLayer.update(annotationId, { maxWidthPct: clampCaptionWidth(n / 100) });
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.currentTarget.blur();
+                }}
+              />
+            </div>
+          )}
+        </>
+      )}
 
-      <div style={sectionTitleStyle}>Timeframe</div>
-      <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4, marginBottom: 6 }}>
-        Shows this {isText ? 'text box' : 'annotation'} only while the MANAGE tab's overlay clock is within this
-        window (independent of Camera Scenes and the simulation clock). Leave a field blank for no bound on that
-        side -- both blank means always visible, same as before this existed. Outside its window it still renders,
-        dimmed, so it stays findable while scrubbing.
-      </p>
-      <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
-        <div style={{ flex: 1 }}>
-          <label style={labelStyle}>Start (s)</label>
-          <div style={{ display: 'flex', gap: 4 }}>
-            <input
-              type="text"
-              inputMode="decimal"
-              placeholder="none"
-              value={startTimeText}
-              style={inputStyle}
-              onChange={(e) => {
-                const text = e.target.value;
-                setStartTimeText(text);
-                if (text.trim() === '') {
-                  annotationLayer.update(annotationId, { startTimeSec: undefined });
-                  return;
-                }
-                const n = Number(text);
-                if (Number.isFinite(n)) annotationLayer.update(annotationId, { startTimeSec: Math.max(0, n) });
-              }}
-            />
-            <button
-              type="button"
-              title="Set to the overlay clock's current position"
-              onClick={() => {
-                const now = Math.max(0, Math.round(overlayClock.getElapsedSec() * 10) / 10);
-                setStartTimeText(String(now));
-                annotationLayer.update(annotationId, { startTimeSec: now });
-              }}
-              style={{ ...smallButtonStyle, padding: '0 8px' }}
-            >
-              Now
-            </button>
-          </div>
-        </div>
-        <div style={{ flex: 1 }}>
-          <label style={labelStyle}>End (s)</label>
-          <div style={{ display: 'flex', gap: 4 }}>
-            <input
-              type="text"
-              inputMode="decimal"
-              placeholder="none"
-              value={endTimeText}
-              style={inputStyle}
-              onChange={(e) => {
-                const text = e.target.value;
-                setEndTimeText(text);
-                if (text.trim() === '') {
-                  annotationLayer.update(annotationId, { endTimeSec: undefined });
-                  return;
-                }
-                const n = Number(text);
-                if (Number.isFinite(n)) annotationLayer.update(annotationId, { endTimeSec: Math.max(0, n) });
-              }}
-            />
-            <button
-              type="button"
-              title="Set to the overlay clock's current position"
-              onClick={() => {
-                const now = Math.max(0, Math.round(overlayClock.getElapsedSec() * 10) / 10);
-                setEndTimeText(String(now));
-                annotationLayer.update(annotationId, { endTimeSec: now });
-              }}
-              style={{ ...smallButtonStyle, padding: '0 8px' }}
-            >
-              Now
-            </button>
-          </div>
-        </div>
-      </div>
+      {isText && anchorMode !== 'screen' && (
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: theme.text1, marginBottom: 10 }}>
+          <input
+            type="checkbox"
+            checked={!!annotation.aboveSpotlight}
+            onChange={(e) => {
+              annotationLayer.update(annotationId, { aboveSpotlight: e.target.checked || undefined });
+              setReactiveRevision((n) => n + 1);
+            }}
+          />
+          Stay bright in spotlight scenes
+        </label>
+      )}
+
+      <TimingSection annotationId={annotationId} annotationLayer={annotationLayer} cameraScenes={cameraScenes} overlayClock={overlayClock} />
 
       <div style={sectionTitleStyle}>Danger zone</div>
       <button
@@ -4182,18 +4980,356 @@ function AnnotationProperties({
 }
 
 
+const round2 = (x: number): number => Math.round(x * 100) / 100;
+
+/** The settings of a circle callout or a media overlay. */
+function OverlayFields({ annotationId, annotationLayer, onChange }: { annotationId: string; annotationLayer: AnnotationLayer; onChange: () => void }) {
+  const a = annotationLayer.get(annotationId);
+  const ring = a?.callout;
+  const media = a?.media;
+  const setRing = (patch: Partial<CalloutSettings>): void => {
+    annotationLayer.update(annotationId, { callout: { ...annotationLayer.get(annotationId)!.callout!, ...patch } });
+    onChange();
+  };
+  const setMedia = (patch: Partial<MediaSettings>): void => {
+    annotationLayer.update(annotationId, { media: { ...annotationLayer.get(annotationId)!.media!, ...patch } });
+    onChange();
+  };
+  const row = { display: 'flex', gap: 8, marginBottom: 8 } as const;
+  if (ring) {
+    return (
+      <>
+        <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 2 }}>Circle callout</div>
+        <p style={{ fontSize: 12, color: theme.text3, lineHeight: 1.5 }}>Draws itself at its Start time and fades out at its End. Drag the ring to move it.</p>
+        <div style={sectionTitleStyle}>Ring</div>
+        <div style={row}>
+          <NumberField label="Width" value={ring.radiusX * 2} accepts={(n) => n >= 10} onCommit={(n) => setRing({ radiusX: n! / 2 })} />
+          <NumberField label="Height" value={ring.radiusY * 2} accepts={(n) => n >= 10} onCommit={(n) => setRing({ radiusY: n! / 2 })} />
+        </div>
+        <label style={labelStyle}>Stroke color</label>
+        <div style={{ display: 'flex', gap: 6, marginBottom: 8, alignItems: 'center' }}>
+          {CALLOUT_COLORS.map((c) => (
+            <button
+              key={c.value}
+              type="button"
+              title={c.label}
+              aria-label={c.label}
+              onClick={() => setRing({ strokeColor: c.value })}
+              style={{ width: 20, height: 20, borderRadius: '50%', background: c.value, cursor: 'pointer', border: ring.strokeColor === c.value ? `2px solid ${theme.accentStrong}` : `1px solid ${theme.borderStrong}` }}
+            />
+          ))}
+          <input type="color" aria-label="Custom stroke color" value={ring.strokeColor} onChange={(e) => setRing({ strokeColor: e.target.value })} style={{ ...inputStyle, width: 40, padding: 2, height: 26 }} />
+        </div>
+        <div style={row}>
+          <NumberField label="Stroke width" value={ring.strokeWidth} accepts={(n) => n >= 0.5} onCommit={(n) => setRing({ strokeWidth: n! })} />
+          <NumberField label="Sweep (%)" value={ring.sweep * 100} accepts={(n) => n >= 5 && n <= 200} onCommit={(n) => setRing({ sweep: n! / 100 })} />
+        </div>
+        <div style={row}>
+          <NumberField label="Draw (ms)" value={ring.drawDurationMs} onCommit={(n) => setRing({ drawDurationMs: n! })} />
+          <NumberField label="Fade out (ms)" value={ring.fadeOutMs} onCommit={(n) => setRing({ fadeOutMs: n! })} />
+        </div>
+        <label style={labelStyle}>Line</label>
+        <select value={ring.style} onChange={(e) => setRing({ style: e.target.value as CalloutSettings['style'] })} style={{ ...inputStyle, marginBottom: 10 }}>
+          <option value="hand">Hand-drawn</option>
+          <option value="clean">Architectural</option>
+        </select>
+      </>
+    );
+  }
+  if (!media) return null;
+  const kind = media.type === 'video' ? 'Video clip' : media.type === 'gif' ? 'GIF' : 'Image';
+  return (
+    <>
+      <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 2 }}>{kind} overlay</div>
+      <p style={{ fontSize: 12, color: theme.text3, lineHeight: 1.5, overflowWrap: 'anywhere' }}>
+        {media.name}
+        {media.type === 'video' ? ' — plays without its own sound.' : ''}
+      </p>
+      <div style={row}>
+        <NumberField label="Width" value={media.width} accepts={(n) => n >= 10} onCommit={(n) => setMedia({ width: n! })} />
+        <NumberField label="Fade in/out (s)" value={media.fadeSec} onCommit={(n) => setMedia({ fadeSec: n! })} />
+      </div>
+      {media.type !== 'image' && (
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: theme.text1, marginBottom: 10 }}>
+          <input type="checkbox" checked={media.loop} onChange={(e) => setMedia({ loop: e.target.checked })} />
+          Loop if shorter than its time on screen
+        </label>
+      )}
+    </>
+  );
+}
+
+const hintStyle = { fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: 0, marginBottom: 8 } as const;
+
+/** A number box that commits as you type and follows outside changes (a
+ * drag on the Timeline) without fighting a half-typed value. */
+function NumberField({
+  label,
+  value,
+  placeholder,
+  accepts = (n) => n >= 0,
+  onCommit,
+  onNow,
+}: {
+  label: string;
+  value: number | undefined;
+  placeholder?: string;
+  accepts?: (n: number) => boolean;
+  /** undefined = the box was emptied (only sent when there's a placeholder). */
+  onCommit: (n: number | undefined) => void;
+  onNow?: () => void;
+}) {
+  const shown = value === undefined ? '' : String(round2(value));
+  const [text, setText] = useState(shown);
+  useEffect(() => {
+    setText((t) => (t.trim() !== '' && Number(t) === Number(shown) && shown !== '' ? t : shown));
+  }, [shown]);
+  return (
+    <div style={{ flex: 1, minWidth: 0 }}>
+      <label style={labelStyle}>{label}</label>
+      <div style={{ display: 'flex', gap: 4 }}>
+        <input
+          type="text"
+          inputMode="decimal"
+          aria-label={label}
+          placeholder={placeholder}
+          value={text}
+          style={{ ...inputStyle, minWidth: 0 }}
+          onChange={(e) => {
+            const next = e.target.value;
+            setText(next);
+            if (next.trim() === '') {
+              if (placeholder !== undefined) onCommit(undefined);
+              return;
+            }
+            const n = Number(next);
+            if (Number.isFinite(n) && accepts(n)) onCommit(n);
+          }}
+          onBlur={() => setText(shown)}
+        />
+        {onNow && (
+          <button type="button" title="Set to the playhead's position" onClick={onNow} style={{ ...smallButtonStyle, padding: '0 8px' }}>
+            Now
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Timing of one annotation: on the board always, or timed on the Timeline
+ * (by its own start/end, or by following camera scenes), plus a text box's
+ * enter/exit animation. Independent of what it is attached to. */
+function TimingSection({
+  annotationId,
+  annotationLayer,
+  cameraScenes,
+  overlayClock,
+}: {
+  annotationId: string;
+  annotationLayer: AnnotationLayer;
+  cameraScenes: CameraScene[];
+  overlayClock: OverlayClock;
+}) {
+  const [, setRevision] = useState(0);
+  const a = annotationLayer.get(annotationId);
+  if (!a) return null;
+  const change = (patch: Partial<Annotation>): void => {
+    annotationLayer.update(annotationId, patch);
+    setRevision((r) => r + 1);
+  };
+  const now = (): number => Math.max(0, Math.round(overlayClock.getElapsedSec() * 10) / 10);
+
+  const isText = a.kind === 'text';
+  const mode = timingMode(a);
+  const spans = cameraSceneTimings(cameraScenes).map((t) => ({ id: t.scene.id, startSec: t.startSec, endSec: t.endSec }));
+  const linked = followsScenes(a, spans);
+  const start = a.startTimeSec ?? 0;
+  const end = a.endTimeSec;
+  const noun = isText ? 'text' : 'annotation';
+
+  function setMode(next: TimingMode): void {
+    const current = annotationLayer.get(annotationId)!;
+    const untimed = current.startTimeSec === undefined && current.endTimeSec === undefined && !followsScenes(current, spans);
+    if (next === 'timeline' && untimed) {
+      const fresh = newTextTiming(now());
+      change(isText && !current.animIn ? fresh : { timing: next, startTimeSec: fresh.startTimeSec, endTimeSec: fresh.endTimeSec });
+    } else change({ timing: next });
+  }
+
+  /** Keeps the clip's length when its start moves. */
+  function setStart(n: number | undefined): void {
+    const s = n ?? 0;
+    change({ startTimeSec: round2(s), ...(end !== undefined ? { endTimeSec: round2(s + Math.max(MIN_CLIP_SEC, end - start)) } : {}) });
+  }
+
+  /** Leaves the scenes, keeping the time it currently shows at. */
+  function unlink(): void {
+    const w = annotationWindows(annotationLayer.get(annotationId)!, spans)?.[0];
+    const s = w?.startSec ?? now();
+    const e = w && w.endSec !== Infinity ? w.endSec : s + DEFAULT_CLIP_SEC;
+    change({ sceneIds: undefined, startTimeSec: round2(s), endTimeSec: round2(e), animDelayMs: undefined });
+  }
+
+  function toggleScene(sceneId: string, on: boolean): void {
+    const ids = a!.sceneIds ?? [];
+    const next = on ? [...ids, sceneId] : ids.filter((id) => id !== sceneId);
+    if (next.length === 0) unlink();
+    // Scenes take over the timing, so an own start/end would only clip it.
+    else change({ sceneIds: next, ...(linked ? {} : { startTimeSec: undefined, endTimeSec: undefined }) });
+  }
+
+  const windows = linked ? (annotationWindows(a, spans) ?? []) : [];
+  const exit = a.animExit ?? 'stay';
+
+  return (
+    <>
+      <div style={sectionTitleStyle}>Reveal</div>
+      <RevealFields key={`reveal-${annotationId}`} previewKey={`a:${annotationId}`} hidden={a.initiallyHidden === true} onChange={(hidden) => annotationLayer.update(annotationId, { initiallyHidden: hidden || undefined })} />
+      <>
+        <div style={sectionTitleStyle}>Timing</div>
+        <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+          {(
+            [
+              ['always', 'Always on Board'],
+              ['timeline', 'Timelined'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={mode === id}
+              onClick={() => {
+                if (mode !== id) setMode(id);
+              }}
+              style={{
+                ...smallButtonStyle,
+                flex: 1,
+                fontWeight: 700,
+                color: mode === id ? theme.accentStrong : theme.text1,
+                borderColor: mode === id ? theme.accent : theme.borderStrong,
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {mode === 'timeline' && linked && (
+          <>
+            <p style={hintStyle}>
+              Follows camera scenes:{' '}
+              {windows.map((w) => `${round2(w.startSec)}s – ${w.endSec === Infinity ? 'end' : `${round2(w.endSec)}s`}`).join(', ') || 'never shown'}.
+            </p>
+            <button type="button" onClick={unlink} style={{ ...smallButtonStyle, width: '100%', marginBottom: 8 }}>
+              Unlink and set times myself
+            </button>
+          </>
+        )}
+
+        {mode === 'timeline' && !linked && (
+          <>
+            <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+              <NumberField label="Start (s)" value={start} onCommit={setStart} onNow={() => setStart(now())} />
+              <NumberField
+                label="Duration (s)"
+                value={end === undefined ? undefined : end - start}
+                placeholder="no end"
+                accepts={(n) => n >= MIN_CLIP_SEC}
+                onCommit={(n) => change({ endTimeSec: n === undefined ? undefined : round2(start + n) })}
+              />
+            </div>
+            <div style={{ display: 'flex', marginBottom: 8 }}>
+              <NumberField
+                label="End (s)"
+                value={end}
+                placeholder="no end"
+                accepts={(n) => n >= start + MIN_CLIP_SEC}
+                onCommit={(n) => change({ endTimeSec: n === undefined ? undefined : round2(n) })}
+                onNow={() => change({ endTimeSec: round2(Math.max(start + MIN_CLIP_SEC, now())) })}
+              />
+            </div>
+          </>
+        )}
+
+        {mode === 'timeline' && (
+          <p style={hintStyle}>
+            Shown only inside this window during playback, Preview and export. While editing paused, outside it:
+            {a.anchorMode === 'screen' ? ' hidden unless selected (pick it on the Timeline).' : ' faintly visible.'}
+          </p>
+        )}
+
+        {mode === 'timeline' && isText && (
+          <>
+            <label style={labelStyle}>Animation</label>
+            <select
+              value={a.animIn ?? (linked ? TEXT_ANIM_DEFAULT_KIND : 'none')}
+              style={{ ...inputStyle, marginBottom: 8 }}
+              onChange={(e) => change({ animIn: e.target.value as TextAnimKind })}
+            >
+              {TEXT_ANIM_KINDS.map((k) => (
+                <option key={k.id} value={k.id}>{k.label}</option>
+              ))}
+            </select>
+            <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+              <NumberField
+                label="Animation (ms)"
+                value={a.animDurationMs ?? TEXT_ANIM_DEFAULT_DURATION_MS}
+                onCommit={(n) => change({ animDurationMs: n })}
+              />
+              {linked && <NumberField label="Delay (ms)" value={a.animDelayMs ?? 0} onCommit={(n) => change({ animDelayMs: n })} />}
+            </div>
+            <label style={labelStyle}>{linked ? 'When its scenes end' : 'At the end'}</label>
+            <select
+              value={linked ? exit : exit === 'animate' ? 'animate' : 'cut'}
+              style={{ ...inputStyle, marginBottom: 10 }}
+              onChange={(e) => change({ animExit: e.target.value as TextAnimExit })}
+            >
+              {TEXT_ANIM_EXITS.filter((k) => linked || k.id !== 'stay').map((k) => (
+                <option key={k.id} value={k.id}>{k.label}</option>
+              ))}
+            </select>
+          </>
+        )}
+
+        {mode === 'timeline' && isText && cameraScenes.length > 0 && (
+          <>
+            <label style={labelStyle}>Follow camera scenes (optional)</label>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginBottom: 10 }}>
+              {cameraScenes.map((scene, i) => (
+                <label key={scene.id} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: theme.text1 }}>
+                  <input
+                    type="checkbox"
+                    checked={a.sceneIds?.includes(scene.id) ?? false}
+                    onChange={(e) => toggleScene(scene.id, e.target.checked)}
+                  />
+                  {i + 1}. {scene.name}
+                </label>
+              ))}
+            </div>
+          </>
+        )}
+
+        {mode === 'always' && <p style={hintStyle}>This {noun} is on the board for the whole timeline.</p>}
+      </>
+    </>
+  );
+}
+
 function EdgeProperties({
   edgeId,
   graph,
   skinConfig,
   floorLayout,
   onDelete,
+  objectRegistry,
 }: {
   edgeId: string;
   graph: GraphModel;
   skinConfig: SkinConfig;
   floorLayout: FloorLayout;
   onDelete: () => void;
+  objectRegistry: ObjectRegistry;
 }) {
   const edge = graph.getEdge(edgeId);
   if (!edge) return <p style={{ fontSize: 12, color: theme.danger }}>Edge no longer exists.</p>;
@@ -4216,10 +5352,16 @@ function EdgeProperties({
         {edge.source} → {edge.target}
       </div>
 
+      {graph.getNode(edge.target)?.kind === 'progress' ? (
+        <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5 }}>
+          Tracking link: the Progress Graph reads {edge.source}; nothing travels along it. Its color is set on the graph.
+        </p>
+      ) : (
+        <>
       <div style={sectionTitleStyle}>Logic (design doc §5.4)</div>
-      <EdgeLogicFields edge={edge} graph={graph} floorLayout={floorLayout} />
+      <EdgeLogicFields key={edge.id} edge={edge} graph={graph} floorLayout={floorLayout} objectRegistry={objectRegistry} />
 
-      <div style={sectionTitleStyle}>Path shape (design doc §5.1)</div>
+      <div style={sectionTitleStyle}>Route shape</div>
       {isMultiSegmentPath ? (
         <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5 }}>
           Multi-segment path — {(interiorPoints?.length ?? 0) + 1} legs, converted from a sketch shape. Per-leg
@@ -4230,7 +5372,13 @@ function EdgeProperties({
       )}
 
       <div style={sectionTitleStyle}>Skin (design doc §5.2, §5.3)</div>
-      <EdgeSkinFields edgeId={edgeId} skinConfig={skinConfig} />
+      <EdgeSkinFields edgeId={edgeId} skinConfig={skinConfig} objectRegistry={objectRegistry} />
+
+        </>
+      )}
+
+      <div style={sectionTitleStyle}>Reveal</div>
+      <RevealFields key={`reveal-${edge.id}`} previewKey={`e:${edge.id}`} hidden={graph.getEdge(edge.laneOf ?? edge.id)?.initiallyHidden === true} onChange={(hidden) => graph.setEdgeInitiallyHidden(edge.laneOf ?? edge.id, hidden)} />
 
       <div style={sectionTitleStyle}>Danger zone</div>
       <button
@@ -4291,7 +5439,7 @@ function PathShapeField({ edgeId, floorLayout }: { edgeId: string; floorLayout: 
   // pattern as bow -- floorLayout.setEdgeRouteKind rebuilds the curve
   // right away, FluxCanvas picks it up on its next paint same as any
   // other FloorLayout mutation.
-  const [routeStyle, setRouteStyle] = useState<'bezier' | 'pcb'>(floorLayout.getEdgeRouteKind(edgeId));
+  const [routeStyle, setRouteStyle] = useState<'bezier' | 'pcb' | 'arc'>(floorLayout.getEdgeRouteKind(edgeId));
 
   function commitBow(nextBow: number): void {
     setBow(nextBow);
@@ -4324,7 +5472,7 @@ function PathShapeField({ edgeId, floorLayout }: { edgeId: string; floorLayout: 
     }
   }
 
-  function handleRouteStyleChange(next: 'bezier' | 'pcb'): void {
+  function handleRouteStyleChange(next: 'bezier' | 'pcb' | 'arc'): void {
     setRouteStyle(next);
     floorLayout.setEdgeRouteKind(edgeId, next);
   }
@@ -4336,13 +5484,19 @@ function PathShapeField({ edgeId, floorLayout }: { edgeId: string; floorLayout: 
         <select
           value={routeStyle}
           style={inputStyle}
-          onChange={(e) => handleRouteStyleChange(e.target.value as 'bezier' | 'pcb')}
+          onChange={(e) => handleRouteStyleChange(e.target.value as 'bezier' | 'pcb' | 'arc')}
         >
           <option value="bezier">Bezier curve</option>
           <option value="pcb">PCB (chamfered)</option>
+          <option value="arc">Map arc (any direction)</option>
         </select>
       </div>
-      {routeStyle === 'pcb' ? (
+      {routeStyle === 'arc' ? (
+        <div style={rowStyle}>
+          <label style={labelStyle}>Arc height (0 = automatic, negative = downward)</label>
+          <input type="number" step={0.05} value={bowText} style={inputStyle} onChange={(e) => handleBowTextChange(e.target.value)} />
+        </div>
+      ) : routeStyle === 'pcb' ? (
         <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5 }}>
           PCB routing uses its own straight, chamfered geometry with breakout stubs and lane separation -- path
           type and curvature below don't apply while this is selected.
@@ -4350,7 +5504,7 @@ function PathShapeField({ edgeId, floorLayout }: { edgeId: string; floorLayout: 
       ) : (
         <>
           <div style={rowStyle}>
-            <label style={labelStyle}>Path type</label>
+            <label style={labelStyle}>Route type</label>
             <select
               value={pathType}
               style={inputStyle}
@@ -4453,11 +5607,18 @@ function EdgeLogicFields({
   edge,
   graph,
   floorLayout,
+  objectRegistry,
 }: {
   edge: EdgeDef;
   graph: GraphModel;
   floorLayout: FloorLayout;
+  objectRegistry: ObjectRegistry;
 }) {
+  const [exchange, setExchange] = useState(edge.exchange);
+  const trade = (next: EdgeDef['exchange']) => {
+    setExchange(next);
+    graph.setEdgeExchange(edge.id, next);
+  };
   const [sourcePort, setSourcePort] = useState(edge.sourcePort);
   const [targetPort, setTargetPort] = useState(edge.targetPort);
   const [flowRate, setFlowRate] = useState(edge.flowRate);
@@ -4517,7 +5678,7 @@ function EdgeLogicFields({
         </div>
       </div>
       <div style={rowStyle}>
-        <label style={labelStyle}>Edge kind (design doc \u00a75.5)</label>
+        <label style={labelStyle}>Edge kind</label>
         <select
           value={edgeKind}
           style={inputStyle}
@@ -4528,12 +5689,12 @@ function EdgeLogicFields({
           }}
         >
           <option value="item">Item (physical, default)</option>
-          <option value="signal">Signal (Sensor \u2192 Gate pulse)</option>
+          <option value="signal">Signal (Sensor → Gate pulse)</option>
         </select>
       </div>
       {edgeKind === 'signal' ? (
         <p style={{ fontSize: 11, color: theme.text3, lineHeight: 1.5, marginTop: -4, marginBottom: 10 }}>
-          A signal edge carries a Sensor's on/off condition, not a physical item \u2014 speed/flow rate don't apply.
+          A signal edge carries a Sensor's on/off condition, not a physical item — speed/flow rate don't apply.
           Only "Active" below still matters: an inactive signal edge is skipped entirely, same as a real Sensor
           connection that doesn't exist.
         </p>
@@ -4615,27 +5776,54 @@ function EdgeLogicFields({
                   ? 'If the node at the end refuses an item, it travels back along this path to the parent node, which absorbs it (a Source always does; other nodes can hold it instead, set on the parent node).'
                   : 'Off: a refused item just waits at the end of the path and is retried.'}
               </div>
-              <label
-                style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginTop: -4 }}
-              >
-                <input
-                  type="checkbox"
-                  checked={respectItemSize}
-                  disabled={pathLength <= 0}
-                  onChange={(e) => {
-                    const enabled = e.target.checked;
-                    setRespectItemSize(enabled);
-                    graph.setEdgeItemSpacing(edge.id, enabled);
-                    if (enabled && pathLength > 0) graph.setEdgePathLength(edge.id, pathLength);
-                  }}
+              <div style={rowStyle}>
+                <label style={labelStyle}>In exchange, send back</label>
+                <ItemTypeSelect
+                  value={exchange?.itemType ?? ''}
+                  objectRegistry={objectRegistry}
+                  allowEmpty
+                  onChange={(v) => trade(v ? { itemType: v, count: exchange?.count ?? 1 } : undefined)}
                 />
-                Respect item size (no overlap)
-              </label>
-              <div style={{ fontSize: 10, color: theme.text3, marginTop: -6, marginBottom: 10 }}>
-                {respectItemSize
-                  ? "Items on this path keep at least their own size of clearance from whichever item is ahead of them \u2014 they queue like physical objects instead of stacking (on by default)."
-                  : 'Turned off for this path \u2014 items can catch up to and visually stack on top of one another. Check this back on to keep them spaced out by size again.'}
               </div>
+              {exchange && (
+                <div style={rowStyle}>
+                  <label style={labelStyle}>How many back per delivery</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={exchange.count}
+                    style={inputStyle}
+                    onChange={(e) => trade({ ...exchange, count: Math.min(10, Math.max(1, Math.round(Number(e.target.value)) || 1)) })}
+                  />
+                </div>
+              )}
+              {/* A Glow stream fans its packets out instead of queueing them. */}
+              {!edge.freeFlow && (
+                <>
+                <label
+                  style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginTop: -4 }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={respectItemSize}
+                    disabled={pathLength <= 0}
+                    onChange={(e) => {
+                      const enabled = e.target.checked;
+                      setRespectItemSize(enabled);
+                      graph.setEdgeItemSpacing(edge.id, enabled);
+                      if (enabled && pathLength > 0) graph.setEdgePathLength(edge.id, pathLength);
+                    }}
+                  />
+                  Respect item size (no overlap)
+                </label>
+                <div style={{ fontSize: 10, color: theme.text3, marginTop: -6, marginBottom: 10 }}>
+                  {respectItemSize
+                    ? "Items on this path keep at least their own size of clearance from whichever item is ahead of them \u2014 they queue like physical objects instead of stacking (on by default)."
+                    : 'Turned off for this path \u2014 items can catch up to and visually stack on top of one another. Check this back on to keep them spaced out by size again.'}
+                </div>
+                </>
+              )}
             </>
           )}
         </>
@@ -4655,18 +5843,34 @@ function EdgeLogicFields({
   );
 }
 
-function EdgeSkinFields({ edgeId, skinConfig }: { edgeId: string; skinConfig: SkinConfig }) {
+function NodeMotionFields({ nodeId, skinConfig }: { nodeId: string; skinConfig: SkinConfig }) {
+  const [motion, setMotion] = useState(skinConfig.getNodeMotion(nodeId));
+  return (
+    <MotionFields
+      value={motion}
+      onChange={(next) => {
+        setMotion(next);
+        skinConfig.setNodeMotion(nodeId, next);
+      }}
+    />
+  );
+}
+
+function EdgeSkinFields({ edgeId, skinConfig, objectRegistry }: { edgeId: string; skinConfig: SkinConfig; objectRegistry: ObjectRegistry }) {
+  const [itemIcon, setItemIcon] = useState(skinConfig.getEdgeSkin(edgeId).itemIcon ?? '');
   const current = skinConfig.getEdgeSkin(edgeId);
   const [style, setStyle] = useState<EdgeStyle>(current.style);
   const [color, setColor] = useState(current.color);
   const [strokeWidth, setStrokeWidth] = useState(current.strokeWidth);
   const [itemOrientation, setItemOrientation] = useState<ItemOrientationMode>(current.itemOrientation);
   const [spinSpeed, setSpinSpeed] = useState(current.spinSpeed);
+  const [glowLook, setGlowLook] = useState(current.glowLook ?? 'bright');
+  const [glowGuide, setGlowGuide] = useState(current.glowGuide ?? 100);
 
   return (
     <>
       <div style={rowStyle}>
-        <label style={labelStyle}>Path style</label>
+        <label style={labelStyle}>Route style</label>
         <select
           value={style}
           style={inputStyle}
@@ -4680,6 +5884,7 @@ function EdgeSkinFields({ edgeId, skinConfig }: { edgeId: string; skinConfig: Sk
           <option value="conveyor">Conveyor</option>
           <option value="glassTube">Glass tube</option>
           <option value="trace">Trace</option>
+          <option value="glow">Glow stream</option>
           {/* Copper (design doc §5.5) isn't offered as a free pick --
               App.tsx applies it automatically to a Sensor's signal
               connections. Listed only so a copper edge's OWN dropdown
@@ -4688,6 +5893,44 @@ function EdgeSkinFields({ edgeId, skinConfig }: { edgeId: string; skinConfig: Sk
           {style === 'copper' && <option value="copper">Copper (auto — Sensor signal path)</option>}
         </select>
       </div>
+      {style === 'glow' && (
+        <div style={rowStyle}>
+          <label style={labelStyle}>Glow look</label>
+          <select
+            value={glowLook}
+            style={inputStyle}
+            onChange={(e) => {
+              const v = e.target.value as 'bright' | 'crisp';
+              setGlowLook(v);
+              skinConfig.setEdgeSkin(edgeId, { glowLook: v });
+            }}
+          >
+            <option value="bright">Bright (river of light)</option>
+            <option value="crisp">Crisp (count each glow)</option>
+          </select>
+        </div>
+      )}
+      {style === 'glow' && (
+        <div style={rowStyle}>
+          <label style={labelStyle}>Guide line: {glowGuide === 0 ? 'transparent' : `${glowGuide}%`}</label>
+          <input
+            type="range"
+            min={0}
+            max={100}
+            step={5}
+            value={glowGuide}
+            style={{ width: '100%' }}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              setGlowGuide(v);
+              skinConfig.setEdgeSkin(edgeId, { glowGuide: v });
+            }}
+          />
+          <button type="button" style={{ ...smallButtonStyle, width: '100%', marginTop: 4, color: theme.text1 }} onClick={() => skinConfig.setAllGlowGuides(glowGuide)}>
+            Use on all glow paths
+          </button>
+        </div>
+      )}
       <div style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
         <div style={{ flex: 1 }}>
           <label style={labelStyle}>Color</label>
@@ -4715,6 +5958,18 @@ function EdgeSkinFields({ edgeId, skinConfig }: { edgeId: string; skinConfig: Sk
             }}
           />
         </div>
+      </div>
+      <div style={rowStyle}>
+        <label style={labelStyle}>Item icon</label>
+        <ItemIconSelect
+          value={itemIcon}
+          registry={objectRegistry}
+          style={inputStyle}
+          onChange={(id) => {
+            setItemIcon(id ?? '');
+            skinConfig.setEdgeSkin(edgeId, { itemIcon: id });
+          }}
+        />
       </div>
       <div style={rowStyle}>
         <label style={labelStyle}>Item orientation</label>

@@ -20,11 +20,19 @@ import { accountBehavior } from './account';
 import { yieldBehavior } from './yield';
 import { priceBehavior } from './price';
 import { deductiveBehavior } from './deductive';
+import { debtBehavior } from './debt';
+import { agentBehavior } from './agent';
+import { deskBehavior } from './desk';
+import { orderBookBehavior } from './orderbook';
+import { progressBehavior } from './progress';
+import { fxBehavior } from './fx';
+import { stationBehavior } from './station';
+import { tankBehavior } from './tank';
 
 export * from './contract';
 export { hasSignalInput } from './gate';
 export { watchedNodeIds } from './sensor';
-export { defaultVerbForTargetKind } from './command';
+export { defaultVerbForTargetKind, isMoodOnlyTarget } from './command';
 export { resolveOperandEdges } from './operation';
 
 /**
@@ -53,4 +61,12 @@ export const nodeHandlers: Partial<Record<NodeDef['kind'], NodeBehavior>> = {
   yield: yieldBehavior,
   price: priceBehavior,
   deductive: deductiveBehavior,
+  debt: debtBehavior,
+  agent: agentBehavior,
+  desk: deskBehavior,
+  orderbook: orderBookBehavior,
+  progress: progressBehavior,
+  fx: fxBehavior,
+  station: stationBehavior,
+  tank: tankBehavior,
 };

@@ -25,3 +25,9 @@ vitest.config.ts.timestamp-*.mjs
 
 # Claude desktop app output folder
 Claude outputs/
+
+# Claude Code local settings
+.claude/
+
+# Local port list
+ports.json

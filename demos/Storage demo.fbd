@@ -1,0 +1,143 @@
+{
+ "format": "fluxboard-project",
+ "name": "Storage demo",
+ "saved": {
+  "version": 1,
+  "nodes": [
+   {
+    "id": "farm",
+    "kind": "station",
+    "config": {
+     "sector": "agricultural",
+     "currencyLabel": "dollar",
+     "needsWorker": false
+    }
+   },
+   {
+    "id": "store",
+    "kind": "station",
+    "config": {
+     "sector": "storage",
+     "currencyLabel": "dollar",
+     "capacity": 20,
+     "accepts": "crop"
+    }
+   },
+   {
+    "id": "fac",
+    "kind": "station",
+    "config": {
+     "sector": "industrial",
+     "currencyLabel": "dollar",
+     "takeQty": 1
+    }
+   },
+   {
+    "id": "home",
+    "kind": "station",
+    "config": {
+     "sector": "residential",
+     "currencyLabel": "dollar",
+     "tasks": [
+      "fac"
+     ]
+    }
+   }
+  ],
+  "edges": [
+   {
+    "id": "e1",
+    "source": "farm",
+    "target": "store",
+    "sourcePort": 6,
+    "targetPort": 2,
+    "flowRate": 0.4,
+    "active": true
+   },
+   {
+    "id": "e2",
+    "source": "store",
+    "target": "fac",
+    "sourcePort": 6,
+    "targetPort": 2,
+    "flowRate": 0.4,
+    "active": true
+   }
+  ],
+  "nodePositions": {
+   "farm": {
+    "x": -300,
+    "y": -60
+   },
+   "store": {
+    "x": 0,
+    "y": -60
+   },
+   "fac": {
+    "x": 300,
+    "y": -60
+   },
+   "home": {
+    "x": 300,
+    "y": 140
+   }
+  },
+  "edgeGeometry": {
+   "e1": {
+    "sourceAnchor": 6,
+    "targetAnchor": 2,
+    "bow": 0
+   },
+   "e2": {
+    "sourceAnchor": 6,
+    "targetAnchor": 2,
+    "bow": 0
+   }
+  },
+  "nodeSkin": {},
+  "edgeSkin": {
+   "e1": {
+    "style": "conveyor"
+   },
+   "e2": {
+    "style": "conveyor"
+   }
+  },
+  "sketches": [],
+  "annotations": [
+   {
+    "id": "w1",
+    "kind": "walkway",
+    "position": {
+     "x": 0,
+     "y": 0
+    },
+    "walkway": {
+     "points": [
+      {
+       "x": 300,
+       "y": 140
+      },
+      {
+       "x": 300,
+       "y": -60
+      }
+     ],
+     "people": 1,
+     "style": "picto",
+     "height": 60,
+     "pace": 2,
+     "surface": "standard",
+     "showInVideo": true
+    }
+   }
+  ],
+  "settings": {
+   "gridSpacing": 8,
+   "tickIntervalMs": 400,
+   "canvasBackground": "dark",
+   "secondsPerDay": 1,
+   "showGrid": false
+  }
+ }
+}

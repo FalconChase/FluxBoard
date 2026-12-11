@@ -1,6 +1,6 @@
 import type { EdgeDef, Item } from '../types';
 import type { NodeBehavior, OnItemArrival, PerTickHook } from './contract';
-import { pesoToCentavos } from '../money';
+import { pesoToCentavos, isCurrency } from '../money';
 
 /**
  * Account (Economics, Falcon 2026-10-24) — stores money and pays it
@@ -113,7 +113,7 @@ const onItemArrival: OnItemArrival = (item, _node, state) => {
   const received = typeof state.receivedCount === 'number' ? state.receivedCount : 0;
   const added = typeof item.value === 'number' ? item.value : 0;
   return {
-    newState: { ...state, balance: balance + added, receivedCount: received + 1 },
+    newState: { ...state, balance: balance + added, receivedCount: received + 1, totalIn: (typeof state.totalIn === 'number' ? state.totalIn : 0) + added },
     actions: [{ type: 'consume', item }],
   };
 };
@@ -176,7 +176,7 @@ const onTick: PerTickHook = (node, state, outputEdges, _dt, makeItemId, ctx) => 
       continue;
     }
     const item: Item = { id: makeItemId(), type: itemType, value: amount };
-    if (label === 'peso' || label === 'dollar') item.currency = label;
+    if (isCurrency(label)) item.currency = label;
     if (node.config.showTokenValue === false) item.hideValue = true;
     balance -= amount;
     paidCount += 1;
@@ -185,7 +185,10 @@ const onTick: PerTickHook = (node, state, outputEdges, _dt, makeItemId, ctx) => 
   }
   queue = remaining;
 
-  return { newState: { ...state, lastDay: day, balance, queue, paidCount, dueCounts }, actions };
+  // Everything ever paid out, for the Progress Graph's records.
+  const sent = actions.reduce((sum, a) => sum + (a.item.value ?? 0), 0);
+  const totals = sent > 0 ? { totalOut: (typeof state.totalOut === 'number' ? state.totalOut : 0) + sent } : {};
+  return { newState: { ...state, ...totals, lastDay: day, balance, queue, paidCount, dueCounts }, actions };
 };
 
 export const accountBehavior: NodeBehavior = { onItemArrival, onTick };

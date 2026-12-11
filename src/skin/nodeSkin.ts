@@ -1,13 +1,15 @@
 import type { NodeDef, NodeKind } from '../core/types';
+import { isAnimatedIcon, setIconAnimContext, resetIconAnimContext, type IconAnimContext } from './animatedIcons';
 import type { RuntimeState } from '../core/NodeRuntimeState';
 import type { Point } from '../floor/bezier';
 import { octagonVertices, traceClosedPath, octagonPortAnchor, OCTAGON_PORT_COUNT } from './octagon';
 import { nodeIcons } from './nodeIcons';
 import { roundRectPath, darkenHex } from './canvasUtil';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_DEFAULT_FONT_FAMILY } from './annotationIcons';
-import type { NodeIconSkin } from './SkinConfig';
-import { NODE_RADIUS } from '../floor/floorLayout';
+import { NODE_ICON_DEFAULT_SIZE, type NodeIconSkin } from './SkinConfig';
+import { defaultNodeGlyph } from './nodeGlyphs';
 import { formatPeso, currencySymbol } from '../core/money';
+import { numberInText, numberStyleOf, type NumberDrawContext } from './numberAnimator';
 
 /**
  * Per-node-kind visual defaults (design doc §4.5, §2 property table:
@@ -65,7 +67,22 @@ export const nodeSkinDefaults: Record<NodeKind, NodeSkinDefaults> = {
   yield: { fill: '#b45309', stroke: '#78350f', icon: nodeIcons.yield },
   price: { fill: '#7c3aed', stroke: '#4c1d95', icon: nodeIcons.price },
   deductive: { fill: '#0369a1', stroke: '#0c4a6e', icon: nodeIcons.deductive },
+  // Debt (Economics, 2026-10-28) -- red: money owed.
+  debt: { fill: '#b91c1c', stroke: '#7f1d1d', icon: nodeIcons.debt },
+  // Market: a trader navy and the exchange's near-black.
+  agent: { fill: '#1d4ed8', stroke: '#172554', icon: nodeIcons.agent },
+  desk: { fill: '#334155', stroke: '#94a3b8', icon: nodeIcons.desk },
+  orderbook: { fill: '#0f172a', stroke: '#64748b', icon: nodeIcons.orderbook },
+  progress: { fill: '#115e59', stroke: '#5eead4', icon: nodeIcons.progress },
+  fx: { fill: '#9d174d', stroke: '#500724', icon: nodeIcons.fx },
+  station: { fill: '#a21caf', stroke: '#701a75', icon: nodeIcons.station },
+  tank: { fill: '#0f766e', stroke: '#115e59', icon: nodeIcons.buffer },
 };
+
+const KIND_LABELS: Partial<Record<NodeKind, string>> = { orderbook: 'order book', progress: 'progress graph', desk: 'trading desk', fx: 'currency exchange', station: 'chamber node' };
+
+/** A kind's name as the editor shows it. */
+export const nodeKindLabel = (kind: NodeKind): string => KIND_LABELS[kind] ?? kind;
 
 /**
  * A badge only makes sense on a node that actually HOLDS something —
@@ -180,11 +197,35 @@ export function getBadgeCount(node: NodeDef, state: RuntimeState): number | stri
     const balance = typeof state.balance === 'number' ? state.balance : 0;
     return formatPeso(balance, currencySymbol(node.config.currencyLabel));
   }
+  // Chamber node: the money it holds.
+  if (node.kind === 'station') {
+    const held = state.balance;
+    const money = state.money as { currency?: unknown } | undefined;
+    return formatPeso(typeof held === 'number' ? held : 0, currencySymbol(money?.currency));
+  }
+  // Debt (2026-10-28): what is still owed (principal + unpaid interest),
+  // with a warning mark while behind on the schedule.
+  if (node.kind === 'debt') {
+    const owed = (typeof state.principal === 'number' ? state.principal : 0) + (typeof state.interest === 'number' ? state.interest : 0);
+    const overdue = (typeof state.dueTotal === 'number' ? state.dueTotal : 0) - (typeof state.paidTotal === 'number' ? state.paidTotal : 0) > 0;
+    return `${overdue ? '\u26A0 ' : ''}${formatPeso(owed, currencySymbol(node.config.currencyLabel))}`;
+  }
   if (node.kind === 'operation') {
     const result = typeof state.result === 'number' ? state.result : 0;
     return formatOperationValue(result, node.config);
   }
   return undefined;
+}
+
+/** What a node's badge says, as text plus the number inside it, ignoring
+ * "hide the digit display" -- for a caption bound to a node (annotation
+ * `bindNodeId`). Undefined when the node has no live number. */
+export function readoutOf(node: NodeDef, state: RuntimeState): { text: string; value: number } | undefined {
+  const shown = getBadgeCount({ ...node, config: { ...node.config, hideBadge: false } }, state);
+  if (shown === undefined) return undefined;
+  const text = String(shown);
+  const value = typeof shown === 'number' ? shown : numberInText(text)?.value;
+  return value === undefined ? undefined : { text, value };
 }
 
 /** Operation node display formatting (build prompt "Display
@@ -195,7 +236,7 @@ export function getBadgeCount(node: NodeDef, state: RuntimeState): number | stri
  * "12.00". Currency (build prompt: "2 decimal places, project's
  * default currency symbol/locale — extend later with abbreviated
  * formatting ... not required for v1") always keeps both decimals and
- * prefixes `config.currencySymbol` (defaults to ₱, matching this
+ * prefixes `config.currencySymbol` (defaults to $, matching this
  * project's own locale) with the minus sign placed before the symbol
  * for a negative value (build prompt's own overdraft/debt case,
  * Acceptance Criteria 5 — "displays a negative value correctly, no
@@ -203,7 +244,7 @@ export function getBadgeCount(node: NodeDef, state: RuntimeState): number | stri
  * — explicitly deferred by the build prompt itself. */
 export function formatOperationValue(value: number, config: Record<string, unknown>): string {
   const format = config.format === 'currency' ? 'currency' : 'number';
-  const symbol = typeof config.currencySymbol === 'string' && config.currencySymbol.length > 0 ? config.currencySymbol : '₱';
+  const symbol = typeof config.currencySymbol === 'string' && config.currencySymbol.length > 0 ? config.currencySymbol : '$';
   const negative = value < 0;
   const magnitude = Math.abs(value);
   if (format === 'currency') {
@@ -226,16 +267,43 @@ function drawBadge(
   count: number | string,
   zoom: number,
   accentColor: string,
+  /** Animated numbers (numberAnimator.ts): used when the node has a
+   * `numberStyle` or a Timeline cue has popped it; otherwise the badge
+   * draws exactly as it always has. */
+  numbers?: NumberDrawContext,
+  node?: NodeDef,
+  state?: RuntimeState,
 ): void {
   const text = String(count);
   const fontSize = Math.max(8, 10 * zoom);
-  ctx.font = `700 ${fontSize}px system-ui, sans-serif`;
+  const font = `700 ${fontSize}px system-ui, sans-serif`;
+  ctx.font = font;
   const textWidth = ctx.measureText(text).width;
   const paddingX = 5 * zoom;
   const height = fontSize + 5 * zoom;
   const width = Math.max(height, textWidth + paddingX * 2);
   const bx = center.x + radius * 0.68;
   const by = center.y - radius * 0.68;
+
+  const style = numberStyleOf(node?.config.numberStyle);
+  const cued = typeof state?.cuePopSeq === 'number' && state.cuePopSeq > 0;
+  const animated = !!(numbers && node && (style || cued));
+  const key = `badge:${node?.id}`;
+  let popped = false;
+  if (animated) {
+    // Sync first so a change this frame starts its pop before it is drawn.
+    const value = typeof count === 'number' ? count : (numberInText(text)?.value ?? NaN);
+    numbers.animator.syncValue(key, value, numbers.elapsedMs, style);
+    numbers.animator.syncCue(key, state, numbers.elapsedMs, style);
+    const scale = numbers.animator.popScale(key, numbers.elapsedMs);
+    if (scale !== 1) {
+      popped = true;
+      ctx.save();
+      ctx.translate(bx, by);
+      ctx.scale(scale, scale);
+      ctx.translate(-bx, -by);
+    }
+  }
 
   roundRectPath(ctx, bx - width / 2, by - height / 2, width, height, height / 2);
   ctx.fillStyle = '#ffffff';
@@ -244,10 +312,25 @@ function drawBadge(
   ctx.strokeStyle = accentColor;
   ctx.stroke();
 
-  ctx.fillStyle = '#1c1c1e';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(text, bx, by + 0.5 * zoom);
+  if (animated) {
+    const value = typeof count === 'number' ? count : (numberInText(text)?.value ?? NaN);
+    numbers.animator.drawAnimatedNumber(ctx, key, text, value, bx, by + 0.5 * zoom, {
+      align: 'center',
+      baseline: 'middle',
+      font,
+      color: '#1c1c1e',
+      elapsedMs: numbers.elapsedMs,
+      style,
+      state,
+      applyPop: false,
+    });
+  } else {
+    ctx.fillStyle = '#1c1c1e';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, bx, by + 0.5 * zoom);
+  }
+  if (popped) ctx.restore();
 }
 
 /**
@@ -338,6 +421,20 @@ export function drawNode(
    * FluxCanvas decides WHEN this is true; drawNode only knows how to
    * render it. */
   dimmed?: boolean,
+  /** 2026-10-28: stuck-token warning. True when warnings are on (global
+   * switch AND this node's own "Show warning"); drawNode then outlines a
+   * node holding tokens it could not take in (`state.stuckReturned`)
+   * in red, with a count badge. Tokens are held either way. */
+  warn?: boolean,
+  /** 2026-11-15: animation clock + clip for an animated icon override
+   * (animatedIcons.ts). Ignored for ordinary static icons. */
+  anim?: IconAnimContext,
+  /** Wiring dots are an editing aid; recordings turn them off. */
+  showPorts = true,
+  /** A reactive character, drawn in place of the glyph or icon. */
+  art?: () => void,
+  /** Animated badge numbers (numberAnimator.ts). */
+  numbers?: NumberDrawContext,
 ): void {
   const skin = nodeSkinDefaults[node.kind];
 
@@ -353,7 +450,7 @@ export function drawNode(
   ctx.stroke();
 
   ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';
-  for (let p = 0; p < OCTAGON_PORT_COUNT; p++) {
+  for (let p = 0; showPorts && p < OCTAGON_PORT_COUNT; p++) {
     const anchor = octagonPortAnchor(center, radius, p);
     ctx.beginPath();
     ctx.arc(anchor.x, anchor.y, Math.max(1, 1.4 * zoom), 0, Math.PI * 2);
@@ -367,9 +464,34 @@ export function drawNode(
   // Size/Badge/Badge-color shape the annotation Icon panel uses, so
   // there's nothing new to learn. Falls through to the kind default
   // whenever no override is set.
-  if (iconOverride) {
-    const iconSize = iconOverride.iconSize ?? NODE_RADIUS;
+  // How far out the node reaches, for the counts that sit on its rim.
+  let outer = radius;
+  const auto = defaultNodeGlyph(node);
+  if (art) {
+    art();
+  } else if (!iconOverride) {
+    // No glyph chosen: a covering badge in the kind's color rim.
+    outer = Math.max(radius, auto.size * zoom * 0.5);
+    ctx.beginPath();
+    ctx.arc(center.x, center.y, outer, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.strokeStyle = skin.fill;
+    ctx.lineWidth = Math.max(2, 3.5 * zoom);
+    ctx.stroke();
+    if (auto.icon) {
+      ctx.fillStyle = ANNOTATION_ICON_COLOR[auto.icon];
+      ctx.strokeStyle = ANNOTATION_ICON_COLOR[auto.icon];
+      annotationIcons[auto.icon](ctx, center.x, center.y, outer * 1.4);
+    } else {
+      ctx.fillStyle = skin.stroke;
+      ctx.strokeStyle = skin.stroke;
+      skin.icon(ctx, center.x, center.y, outer * 0.95);
+    }
+  } else {
+    const iconSize = iconOverride.iconSize ?? NODE_ICON_DEFAULT_SIZE;
     const r = iconSize * zoom * 0.5;
+    outer = Math.max(radius, r);
     if (iconOverride.badge) {
       const badgeColor = iconOverride.badgeColor ?? '#ffffff';
       ctx.beginPath();
@@ -382,7 +504,9 @@ export function drawNode(
     }
     ctx.fillStyle = ANNOTATION_ICON_COLOR[iconOverride.icon];
     ctx.strokeStyle = ANNOTATION_ICON_COLOR[iconOverride.icon];
+    if (anim && isAnimatedIcon(iconOverride.icon)) setIconAnimContext(anim);
     annotationIcons[iconOverride.icon](ctx, center.x, center.y, r * 1.6);
+    resetIconAnimContext();
     if (iconOverride.label) {
       const fontSize = Math.max(4, (iconOverride.fontSize ?? 14) * zoom);
       const weight = iconOverride.bold ? '700' : '600';
@@ -401,15 +525,11 @@ export function drawNode(
       ctx.fillStyle = iconOverride.color ?? '#1f2430';
       ctx.fillText(iconOverride.label, center.x, labelY);
     }
-  } else {
-    ctx.fillStyle = '#ffffff';
-    ctx.strokeStyle = '#ffffff';
-    skin.icon(ctx, center.x, center.y, radius * 0.92);
   }
 
   const count = getBadgeCount(node, state);
   if (count !== undefined) {
-    drawBadge(ctx, center, radius, count, zoom, skin.stroke);
+    drawBadge(ctx, center, outer, count, zoom, skin.stroke, numbers, node, state);
   }
   // Two-way paths: items sent back by a refusing node and held here.
   const heldReturned = Array.isArray(state.returned) ? state.returned.length : 0;
@@ -419,8 +539,31 @@ export function drawNode(
     ctx.font = `700 ${fontSize}px system-ui, sans-serif`;
     const w = Math.max(fontSize + 4 * zoom, ctx.measureText(text).width + 10 * zoom);
     const h = fontSize + 5 * zoom;
-    const bx = center.x - radius * 0.68;
-    const by = center.y + radius * 0.68;
+    const bx = center.x - outer * 0.68;
+    const by = center.y + outer * 0.68;
+    roundRectPath(ctx, bx - w / 2, by - h / 2, w, h, h / 2);
+    ctx.fillStyle = '#dc2626';
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, bx, by + 0.5 * zoom);
+  }
+
+  // Safety net: tokens this node refused to take in are parked, never lost.
+  const stuck = Array.isArray(state.stuckReturned) ? state.stuckReturned.length : 0;
+  if (warn && stuck > 0) {
+    traceClosedPath(ctx, octagonVertices(center, outer + 3 * zoom));
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = Math.max(2, 3 * zoom);
+    ctx.stroke();
+    const text = `\u26A0${stuck}`;
+    const fontSize = Math.max(8, 10 * zoom);
+    ctx.font = `700 ${fontSize}px system-ui, sans-serif`;
+    const w = Math.max(fontSize + 4 * zoom, ctx.measureText(text).width + 10 * zoom);
+    const h = fontSize + 5 * zoom;
+    const bx = center.x + outer * 0.68;
+    const by = center.y + outer * 0.68;
     roundRectPath(ctx, bx - w / 2, by - h / 2, w, h, h / 2);
     ctx.fillStyle = '#dc2626';
     ctx.fill();

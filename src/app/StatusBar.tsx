@@ -1,4 +1,5 @@
-import type { Point } from '../floor/bezier';
+import { useSyncExternalStore } from 'react';
+import type { CursorStore, ViewStore } from './cursorStore';
 import { theme } from './theme';
 
 interface StatusBarProps {
@@ -6,12 +7,15 @@ interface StatusBarProps {
   onPlayPauseClick: () => void;
   /** Opens the "Reset to Day 1?" confirmation. */
   onResetClick: () => void;
+  /** Shows or hides the list of everything on the canvas. */
+  onToggleObjects: () => void;
+  objectsShown: boolean;
   instructionText: string;
-  /** Live world-space cursor position (FluxCanvas's
-   * onCursorWorldPositionChange), null when the pointer isn't over
-   * the canvas. Coordinate-readout-only scope, per Falcon's answer to
-   * the UCS-vs-current-coordinate-system question, 2026-09-03/04. */
-  cursorWorldPosition: Point | null;
+  /** Live world-space cursor position. A store rather than a value, so
+   * hovering the canvas re-renders only the readout. */
+  cursorStore: CursorStore;
+  /** The camera's zoom and position, likewise. */
+  viewStore: ViewStore;
   snapToGrid: boolean;
   gridSpacing: number;
   /** Falcon, 2026-09-05: a rejected connection/placement attempt
@@ -29,12 +33,14 @@ interface StatusBarProps {
  * visibility now that the toggle itself moved into the ribbon's VIEW
  * tab.
  */
-export function StatusBar({ isRunning, onPlayPauseClick, onResetClick, instructionText, cursorWorldPosition, snapToGrid, gridSpacing, isWarning }: StatusBarProps) {
+export function StatusBar({ isRunning, onPlayPauseClick, onResetClick, onToggleObjects, objectsShown, instructionText, cursorStore, viewStore, snapToGrid, gridSpacing, isWarning }: StatusBarProps) {
   return (
     <footer
       style={{
         display: 'flex',
         alignItems: 'center',
+        // In a narrow window the readouts move to a second line.
+        flexWrap: 'wrap',
         gap: 14,
         padding: '0.45rem 1rem',
         borderTop: `1px solid ${theme.border}`,
@@ -44,6 +50,26 @@ export function StatusBar({ isRunning, onPlayPauseClick, onResetClick, instructi
         flexShrink: 0,
       }}
     >
+      <button
+        type="button"
+        onClick={onToggleObjects}
+        aria-pressed={objectsShown}
+        title="List everything on the canvas, to select, find or unlock it"
+        style={{
+          flexShrink: 0,
+          padding: '5px 12px',
+          fontSize: 13,
+          fontWeight: 600,
+          fontFamily: 'system-ui, sans-serif',
+          border: `1px solid ${objectsShown ? theme.accent : theme.borderStrong}`,
+          borderRadius: 6,
+          background: theme.bgPanel2,
+          color: objectsShown ? theme.accentStrong : theme.text1,
+          cursor: 'pointer',
+        }}
+      >
+        ☰ Objects
+      </button>
       <button
         type="button"
         onClick={onPlayPauseClick}
@@ -86,7 +112,7 @@ export function StatusBar({ isRunning, onPlayPauseClick, onResetClick, instructi
         style={{
           color: isWarning ? theme.danger : theme.text2,
           fontWeight: isWarning ? 600 : 400,
-          flex: 1,
+          flex: '1 1 240px',
           minWidth: 0,
           whiteSpace: 'normal',
           overflowWrap: 'anywhere',
@@ -95,15 +121,17 @@ export function StatusBar({ isRunning, onPlayPauseClick, onResetClick, instructi
         {instructionText}
       </span>
 
-      <span style={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums', color: theme.text3 }}>
-        {cursorWorldPosition
-          ? `X: ${Math.round(cursorWorldPosition.x)}  Y: ${Math.round(cursorWorldPosition.y)}`
-          : 'X: —  Y: —'}
-      </span>
+      <CursorReadout store={viewStore} />
+      <CursorReadout store={cursorStore} />
 
       <span style={{ flexShrink: 0, color: theme.text3 }}>
         Grid {gridSpacing} · Snap {snapToGrid ? 'ON' : 'OFF'} (F8)
       </span>
     </footer>
   );
+}
+
+function CursorReadout({ store }: { store: CursorStore | ViewStore }) {
+  const text = useSyncExternalStore(store.subscribe, store.getText);
+  return <span style={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums', color: theme.text3 }}>{text}</span>;
 }

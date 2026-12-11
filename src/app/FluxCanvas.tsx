@@ -1,15 +1,56 @@
+import { motionAt, type MotionOffset } from '../core/motion';
+import { getBadgeCount } from '../skin/nodeSkin';
+import { nowMs } from './timeSource';
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import { Camera, type Viewport } from '../floor/camera';
 import { NODE_RADIUS, bodyGap, type AnchorHit, type FloorLayout } from '../floor/floorLayout';
-import { InterpolatedSimDriver } from '../floor/interpolatedSim';
+import { InterpolatedSimDriver, MAX_FRAME_DELTA_MS } from '../floor/interpolatedSim';
+import { captureLayout, captureSize, type VideoFormat } from './videoExport';
+import { samplePoints } from '../floor/pathSamples';
+import { ZoomEase } from '../floor/zoomEase';
+import {
+  DEFAULT_CAPTION_WIDTH,
+  captionFontPx,
+  clampCaptionWidth,
+  exportFrame,
+  frameFraction,
+  layoutCaption,
+  screenPoint,
+  screenScale,
+  type CaptionLayout,
+} from './screenCaption';
 import { GraphModel } from '../core/GraphModel';
+import type { MarketVerb, PaceVerb } from '../core/market';
+import { ANNOTATION_KEY, cueGesture, type ScheduledCue } from '../core/cues';
+import type { CueOp } from './timelineCues';
+import type { MoodSetting } from '../core/nodes/mood';
 import { SimEngine, type SimSnapshot } from '../core/SimEngine';
+import { SimTimeline, type SimSeek } from '../core/simTimeline';
 import type { EdgeDef, EdgeId, ItemType, NodeDef, NodeId, NodeKind } from '../core/types';
 import { curveBetween, BezierPath, shapeCenter, translatePoints, rotatePoints, type Point } from '../floor/bezier';
 import type { SkinConfig } from '../skin/SkinConfig';
 import type { ObjectRegistry } from '../skin/ObjectRegistry';
 import { darkenHex } from '../skin/canvasUtil';
-import { drawNode, drawNodeLockBadge, drawNodeSelectionRing } from '../skin/nodeSkin';
+import { drawNode, drawNodeLockBadge, drawNodeSelectionRing, readoutOf } from '../skin/nodeSkin';
+import {
+  ORDER_COLORS,
+  cardHandlePoint,
+  cardSizeFor,
+  drawAgentReadout,
+  drawCardHandle,
+  drawMarketCard,
+  drawOrderToken,
+  isOrderType,
+  marketCardRect,
+} from '../skin/marketSkin';
+import { CORNERS, backdropBox, backdropPicture, cornerAt, cornerPoint, inBox, pictureAspect, resizeFromCorner, type Box, type Corner } from '../skin/backdrop';
+import { LadderAnimator } from '../skin/orderBlocks';
+import { drawProgressCard, progressSeries, progressSymbol } from '../skin/progressSkin';
+import { drawFxCard } from '../skin/fxSkin';
+import { progressHistory } from '../core/nodes/progress';
+import { marginView, type Liquidation } from '../core/nodes/margin';
+import { marketRoute } from '../core/nodes/desk';
+import type { Market } from '../core/market';
 import {
   drawPathUnder,
   drawPathOver,
@@ -18,20 +59,77 @@ import {
   getItemRotation,
   drawCurveSelectionHighlight,
   drawDockSeam,
+  beltPhaseDistance,
+  drawArrivalPulse,
   type EdgeStyle,
 } from '../skin/pathSkin';
+import { drawGlow } from '../skin/glowStream';
+import { isMiniShape } from '../skin/miniItems';
+import { SURFACES, along, lineLength, officeLayout, inside, walkwayPoints, type Office, type Surface, type Walkway } from '../skin/crowd';
+import { drawCrowd } from '../skin/crowdDraw';
+import { stationRect, STATION_H, STATION_W, commuteActors, commuteLines, peopleMap, piecesOf, wallsOf, type Board } from '../skin/commute';
+import { drawShaft, drawStation } from '../skin/stationDraw';
+import { drawIsland, drawPlot, islands } from '../skin/skyDraw';
+import { building, shaftOf, snapPiece, type Piece } from '../skin/building';
+import { DOOR_REACH, FLOOR_INSET, sharedDoors, track } from '../skin/track';
+import { routeLook } from '../skin/routeLook';
+import { drawTank, TANK_H, TANK_W } from '../skin/tankDraw';
+import { DEFAULT_SEGMENT_COLORS, tankSettings } from '../core/nodes/tank';
+import { sectorInfo, stationGoods, stationOutbox, stationSettings, storageSettings } from '../core/nodes/station';
+import { STRIDE_PER_SIZE, isPersonShape, personInk } from '../skin/people';
+import type { Gait } from '../skin/peopleRig';
 import { octagonVertices, isPointInOctagon, octagonPortAnchor, octagonPortDirection } from '../skin/octagon';
 import { isDockCompatible } from '../core/nodes/portCapacity';
 import { scheduleMonthDays, scheduleAmounts, accountOverdraftLimit } from '../core/nodes/account';
 import { normalizeMultiParts, collapseSelection, type Selection } from './selection';
 import { SketchLayer, getSketchReshapePoints, applySketchReshapePoints, type SketchAttachment, type SketchSegment } from './sketchLayer';
-import { AnnotationLayer, type Annotation, type AnnotationIconKind, isWithinAnnotationTimeframe } from './annotationLayer';
+import { AnnotationLayer, type Annotation, type AnnotationIconKind, type FrameSettings } from './annotationLayer';
+import { drawProfile } from './offlineExport';
+import { cameraLevel } from '../skin/sfx';
 import { OverlayClock } from './overlayClock';
+import { pictureImage, warmPictures } from './pictureCache';
+import type { TimelineCue } from './timelineCues';
+import { buildReveal, hiddenAtStart, previewState, routeKey, DEFAULT_REVEAL_MS, type RevealPlan, type RevealState } from '../core/reveal';
+import type { EdgePath } from '../floor/bezier';
+import { TrimmedPath } from '../floor/trimmedPath';
+import { RevealLayer, drawGlowTip, type RevealLook } from '../skin/revealSkin';
+import { SCALE_LIMITS, blendKeys, edgeBow, elementPose, layoutAt, settled, unpose, type ElementOverride, type ElementPose, type LayoutBlend } from '../core/sceneLayout';
+import { layoutSpans } from './cameraScenes';
+import type { NodePose } from '../floor/floorLayout';
+import { SceneDirector, easeInOutCubic, unionBox, type DirectorWorld, type Spotlight } from './sceneDirector';
+import { drawSpotlight } from '../skin/spotlight';
+import { TEXT_ANIM_VISIBLE } from './textAnimation';
+import { annotationDisplay, hiddenWhileEditing, type AnnotationDisplay } from './textTiming';
+import { calloutFrame, calloutPath, inDrawOrder, mediaFrame, onCalloutRing } from './overlayEffects';
+import { mediaStore } from './mediaStore';
+import { FRAME_LIMITS, captionFont, captionRect, drawFrame, drawFrameCaption, frameHandles, pannedOffsets, toFrameLocal } from '../skin/mediaFrameSkin';
+import type { SceneSpan } from './textTimeline';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_DEFAULT_FONT_FAMILY } from '../skin/annotationIcons';
+import { isAnimatedIcon, setIconAnimContext, resetIconAnimContext } from '../skin/animatedIcons';
+import { NodeIconAnimator } from '../skin/iconAnimator';
+import { NumberAnimator, numberStyleOf } from '../skin/numberAnimator';
+import {
+  CharacterDirector,
+  MOOD_BADGE,
+  boardTone,
+  NODE_CHARACTER_DEFAULT_SIZE,
+  drawCharacter,
+  findPicture,
+  isMultiState,
+  type CharacterFrame,
+  type CharacterSources,
+} from '../skin/reactiveCharacter';
 import { CANVAS_THEMES, type CanvasBackground } from './theme';
 import { formatPeso, currencySymbol, pesoToCentavos } from '../core/money';
-import { CAMERA_SCENE_TRANSITION_DURATIONS_MS, type CameraSceneTransitionKind, type CameraSceneTransitionSpeed } from './cameraScenes';
+import { CAMERA_SCENE_TRANSITION_DURATIONS_MS, zoomForViewport, type CameraScene, type CameraSceneTransitionKind, type CameraSceneTransitionSpeed } from './cameraScenes';
+
+/** A fixed 0..1 for an item, to keep people on a path out of step. */
+function itemSeed(id: string): number {
+  let h = 0;
+  for (let k = 0; k < id.length; k++) h = (h * 31 + id.charCodeAt(k)) | 0;
+  return (Math.abs(h) % 997) / 997;
+}
 
 /** Falcon, 2026-09-05 ("no way to end the continuous lines... so im
  * proposing a path style... 'single path','polypath'"): which gesture
@@ -112,6 +210,12 @@ interface FluxCanvasProps {
    * covers every other rejection reason itself, since it owns the
    * anchor/capacity checks). */
   onConnectionRejected?: (message: string) => void;
+  /** The scene whose layout is being edited: drags write to it, not to the board. */
+  layoutEditSceneId?: string | null;
+  /** The scene picked in the list; its layout is shown while nothing plays. */
+  selectedSceneId?: string | null;
+  /** A drag while editing a scene layout moved this element (node id or `a:<id>`). */
+  onLayoutChange?: (key: string, patch: ElementOverride) => void;
   /** Docking (design doc §5.6, 2026-09-09 — "attaching the node
    * without needing to add a path in between"): fires when a plain
    * single-node drag is released within snapping distance of a
@@ -183,11 +287,16 @@ interface FluxCanvasProps {
    * creation (a native HTML5 drag-and-drop, which App.tsx alone can
    * generate an id for) round-trips through a prop. */
   annotationLayer: AnnotationLayer;
+  /** A plain click landed on bare locked map, which lets it through. */
+  onLockedBackdropClick: () => void;
   onDropAnnotation: (
     payload:
       | { kind: 'icon'; icon: AnnotationIconKind }
       | { kind: 'text' }
       | { kind: 'calendar' }
+      | { kind: 'callout' }
+      | { kind: 'walkway'; surface?: Surface }
+      | { kind: 'office' }
       | { kind: 'custom'; customIconId: string },
     worldPoint: Point,
   ) => void;
@@ -196,13 +305,17 @@ interface FluxCanvasProps {
    * `customIconId` looks up into — mutated directly like every other
    * store here, read fresh every render loop. */
   customIconLibrary: CustomIconLibrary;
-  /** Falcon, 2026-09-16 ("the text like overlays with timeframe"):
-   * gates annotation visibility (dimmed when outside its own
-   * startTimeSec/endTimeSec window) and drives a screen-anchored
-   * overlay's fixed on-screen position -- mutated directly/read fresh
-   * every render loop, same "stable service object" convention as
+  /** The Timeline clock: decides which timelined annotations are on and
+   * how far into their animation (textTiming.ts) -- read fresh every
+   * render loop, same "stable service object" convention as
    * annotationLayer/sketchLayer above. */
   overlayClock: OverlayClock;
+  /** Timeline cues, for what is revealed or hidden at the playhead. */
+  cues?: readonly TimelineCue[];
+  /** Read each frame while a smart scene holds the camera. */
+  cameraScenes: CameraScene[];
+  /** When each camera scene runs on that clock, for scene-following text. */
+  sceneSpans: readonly SceneSpan[];
 
   /** FBP014 (2026-09-05): while armed, an empty-canvas drag draws a
    * marquee (rubber-band select) instead of panning, and clicking a
@@ -258,6 +371,10 @@ interface FluxCanvasProps {
   canvasBackground?: CanvasBackground;
   /** Draw the background grid (View tab); default true. */
   showGrid?: boolean;
+  skyCity?: boolean;
+  /** While paused, also draw timed items that are off their window, dimmed.
+   * Off by default: they are hidden unless selected. */
+  showGhosts?: boolean;
   /** Live world-space cursor position for StatusBar's coordinate
    * readout -- reported on every hover move, null when the pointer
    * leaves the canvas. Purely a display feed; doesn't affect any
@@ -270,6 +387,25 @@ interface FluxCanvasProps {
    * display preference, same App.tsx-owned pattern as snapToGrid;
    * defaults to true so existing behavior is unchanged. */
   showPathDirection?: boolean;
+  /** 2026-10-28: aspect ratio (w/h) of the export frame, or undefined for
+   * "Match window". When the canvas changes size (e.g. the bottom
+   * timeline opens), the camera zoom is rescaled so the same content stays
+   * framed inside that frame instead of the view silently changing. */
+  frameRatio?: number;
+  /** Called at the start of every rendered frame, before drawing. */
+  onFrame?: () => void;
+  /** Playback has reached a node's sound: a source sending an item, any
+   * other node taking one in. `cameraNearness` is how well the camera sees
+   * it, 0..1. */
+  onNodeSound?: (nodeId: string, cameraNearness: number) => void;
+  /** The camera each frame, for the status bar. `zoom` is as in a 1080p
+   * video; `nearness` is for a selected node that has a sound. */
+  onViewChange?: (view: { x: number; y: number; zoom: number; nodeId?: string; nearness?: number }) => void;
+  /** Presentation preview: editing aids hidden, dragging only pans. */
+  preview?: boolean;
+  /** 2026-10-28: global switch for the red stuck-token warning on nodes
+   * (each node also has its own "Show warning" setting). Default on. */
+  showNodeWarnings?: boolean;
 }
 
 /** Imperative handle (App.tsx's Play/Pause button lives in the bottom
@@ -303,17 +439,52 @@ export interface FluxCanvasHandle {
   getSimState: () => SimSnapshot | null;
   /** Restore a saved simulation; undefined = reset to day 1. */
   setSimState: (state: SimSnapshot | undefined) => void;
-  getCameraSnapshot: () => { x: number; y: number; zoom: number } | null;
+  /** Tells a Market Agent or Order Book to do something on the next tick. */
+  commandNode: (nodeId: NodeId, verb: MarketVerb | PaceVerb) => void;
+  /** A node's live runtime state, for panels that read it out. */
+  getNodeState: (nodeId: NodeId) => Record<string, unknown> | undefined;
+  getCameraSnapshot: () => { x: number; y: number; zoom: number; viewW: number; viewH: number } | null;
+  /** Hands the camera to a smart scene until the user pans, zooms or clicks. */
+  directScene: (sceneId: string, options: { blend: boolean; clock?: () => number }) => void;
+  /** Restarts the simulation from day 1 and runs it forward this many ticks. */
+  restartSim: (ticks: number, cues?: readonly ScheduledCue[]) => void;
+  /** Timeline cues due now. */
+  applyCueOps: (ops: readonly CueOp[]) => void;
+  /** Cues for the sim to fire on its own ticks; [] clears them. */
+  setCueSchedule: (cues: readonly ScheduledCue[]) => void;
+  /** Restores the sim to a point on the Timeline, from kept snapshots. */
+  seekSim: (plan: Pick<SimSeek, 'tick' | 'schedule' | 'marks'>) => void;
+  /** Holds a running simulation; true if this call was what held it. */
+  holdSim: () => boolean;
   /** The drawing canvas itself (for video export). */
   getCanvas: () => HTMLCanvasElement | null;
+  /** Record mode: render at the export's own resolution with editing aids
+   * hidden. null returns to the normal editing view. */
+  setCapture: (format: VideoFormat | null) => void;
+  /** Fast offline export: stops the live render loop so frames can be drawn by hand... */
+  beginOffline: () => void;
+  /** ...one at a time with a virtual timestamp (ms, the same clock as `timeSource`)... */
+  renderFrameAt: (ms: number) => void;
+  /** Plays one reveal on its own: a node id, `a:<annotation id>` or `e:<edge id>`. */
+  previewReveal: (key: string) => void;
+  /** ...and puts the live render loop back. */
+  endOffline: () => void;
   jumpToCamera: (
     x: number,
     y: number,
     zoom: number,
     transition?: { kind: CameraSceneTransitionKind; speed?: CameraSceneTransitionSpeed },
+    /** Canvas size the scene was saved at; its zoom is rescaled to the current size. */
+    savedView?: { w: number; h: number },
   ) => void;
 }
 
+/** How long the spotlight takes to fade in or out. */
+const SPOTLIGHT_FADE_MS = 220;
+/** How faint something hidden stays on a paused board, so it can still be edited. */
+const HIDDEN_GHOST_ALPHA = 0.25;
+/** Ceiling on re-running the simulation for a single-scene recording. */
+const MAX_FAST_FORWARD_TICKS = 100_000;
 const CLICK_MOVE_THRESHOLD_PX = 5;
 const EDGE_HIT_TOLERANCE_PX = 12;
 /** Screen-space radius (px, before dividing by camera.zoom) within
@@ -369,6 +540,21 @@ const ANNOTATION_HIT_RADIUS_PX = 16;
 /** World-space size an annotation's icon glyph renders at, before
  * camera.zoom scaling -- roughly matches a node's own icon size. */
 const ANNOTATION_ICON_SIZE = 18;
+
+/** True when an icon at `at`, with its label, cannot reach into `bounds`. The
+ * reach is generous: a label under the icon and any badge or selection ring. */
+function offCamera(at: Point, iconSize: number, bounds: { minX: number; maxX: number; minY: number; maxY: number }): boolean {
+  const reach = Math.max(iconSize * 4, 240);
+  return at.x < bounds.minX - reach || at.x > bounds.maxX + reach || at.y < bounds.minY - reach || at.y > bounds.maxY + reach;
+}
+/** Generous half-extent of a text box: its longest line at a wide glyph width, or its stacked lines. */
+function textReach(label: string, fontSize: number): number {
+  const lines = label.split('\n');
+  const longest = lines.reduce((m, l) => Math.max(m, l.length), 0);
+  return (Math.max(longest * 0.75, lines.length * 1.5) * fontSize) / 4;
+}
+/** Node kinds drawn with a resizable chart card beside them. */
+const hasChartCard = (kind: NodeKind): boolean => kind === 'orderbook' || kind === 'progress' || kind === 'fx';
 /** Calendar asset (display-only month grid): default WORLD width, and
  * its height derived from the width (header + 5 rows of 7 columns). */
 const CALENDAR_DEFAULT_WIDTH = 160;
@@ -385,13 +571,37 @@ function calendarSize(a: { iconSize?: number }): { w: number; h: number } {
  * size while the rest of the graph scales around it. */
 const ANNOTATION_DEFAULT_FONT_SIZE = 14;
 const ANNOTATION_DEFAULT_COLOR = '#1f2430';
-/** Falcon, 2026-09-16 ("the text like overlays with timeframe"): an
- * annotation currently outside its own startTimeSec/endTimeSec window
- * is still drawn at this opacity (never hidden outright) so it stays
- * findable/editable while scrubbing to a different moment on the
+/** Falcon, 2026-09-16 ("the text like overlays with timeframe"): while
+ * editing a paused board, an annotation outside its time window is drawn
+ * at this opacity so it stays findable/editable while scrubbing to a different moment on the
  * overlay clock -- same "never render as nothing" spirit as a missing
  * custom-icon library entry elsewhere in this file. */
 const ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA = 0.28;
+
+/** Handle centres of a selected screen caption. */
+function captionHandles(box: { x: number; y: number; w: number; h: number }): { width: Point; size: Point } {
+  return { width: { x: box.x + box.w + 7, y: box.y + box.h / 2 }, size: { x: box.x + box.w + 7, y: box.y + box.h } };
+}
+const CAPTION_HANDLE_HIT_PX = 9;
+
+/** Draws centred lines; `reveal` < 1 types them out left to right while
+ * each line keeps its final place. */
+function drawTextLines(ctx: CanvasRenderingContext2D, lines: string[], centre: Point, lineHeight: number, reveal: number): void {
+  const total = lines.reduce((n, l) => n + l.length, 0);
+  let left = reveal < 1 ? Math.max(1, Math.floor(total * reveal + 1e-9)) : total;
+  lines.forEach((line, i) => {
+    const y = centre.y + (i - (lines.length - 1) / 2) * lineHeight;
+    if (left >= line.length) {
+      ctx.fillText(line, centre.x, y);
+    } else if (left > 0) {
+      ctx.save();
+      ctx.textAlign = 'left';
+      ctx.fillText(line.slice(0, left), centre.x - ctx.measureText(line).width / 2, y);
+      ctx.restore();
+    }
+    left -= line.length;
+  });
+}
 
 /** Builds a canvas `font` string from an annotation's own formatting
  * (Falcon, 2026-09-09: "adding font size... font style, type
@@ -415,6 +625,9 @@ function annotationFont(annotation: Annotation, zoom: number): string {
  * would-be-redundant second point never gets committed in the first
  * place. */
 const SKETCH_DOUBLE_CLICK_MS = 400;
+/** A backdrop's corner handles: size, and how near a press must land. */
+const BACKDROP_HANDLE_SCALE = 1.35;
+const BACKDROP_HANDLE_REACH_PX = 14;
 /** Endpoint-dot colors for a live wire/sketch drag preview (Falcon,
  * 2026-09-05: red at the fixed origin/outgoing end, green at the
  * moving head/incoming end). Previously shared with a per-node port-
@@ -443,16 +656,6 @@ const ANCHOR_ROLE_COLOR = { out: '#ff5d5d', in: '#2ecc71' };
  * multi-select tool is still armed.
  */
 
-/** Camera Scenes' smooth-transition curve (2026-09-15, second pass) —
- * the same "Eased (ease-in-out)" shape Falcon picked back when a
- * bigger keyframeable-camera feature was first scoped, reused here now
- * that a real transition exists rather than inventing a different
- * curve for this smaller one. A plain standalone function (not a
- * shared easing module) since this is the only tween in the codebase
- * so far — factor it out if a second one shows up. */
-function easeInOutCubic(t: number): number {
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-}
 export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function FluxCanvas(
   {
     graph,
@@ -467,6 +670,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     onPlaceNode,
     onCreateEdge,
     onConnectionRejected,
+    layoutEditSceneId,
+    selectedSceneId,
+    onLayoutChange,
     onDockNodes,
     snapToGrid,
     gridSpacing,
@@ -479,8 +685,12 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     onCreateSketch,
     annotationLayer,
     onDropAnnotation,
+    onLockedBackdropClick,
     customIconLibrary,
     overlayClock,
+    cues,
+    cameraScenes,
+    sceneSpans,
     multiSelectArmed,
     quickSelectFilter,
     moveArmed,
@@ -488,12 +698,28 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     measureArmed,
     canvasBackground = 'white',
     showGrid = true,
+    skyCity = false,
+    showGhosts = false,
     onCursorWorldPositionChange,
     showPathDirection = true,
+    frameRatio,
+    showNodeWarnings = true,
+    onFrame,
+    onNodeSound,
+    onViewChange,
+    preview = false,
   },
   ref,
 ) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cuesRef = useRef<readonly TimelineCue[]>([]);
+  cuesRef.current = cues ?? [];
+  /** Reveals being tried out, by key, with when each started. */
+  const revealPreviewRef = useRef(new Map<string, number>());
+  function previewReveal(key: string): void {
+    const id = key.startsWith('e:') ? routeKey(graph, key.slice(2)) : key;
+    revealPreviewRef.current.set(id, nowMs());
+  }
   const driverRef = useRef<InterpolatedSimDriver | null>(null);
   // Camera Scenes (2026-09-15): same "created inside the effect, reached
   // from outside via a ref" bridge driverRef already uses for
@@ -553,6 +779,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
   onCreateSketchRef.current = onCreateSketch;
   const onDropAnnotationRef = useRef(onDropAnnotation);
   onDropAnnotationRef.current = onDropAnnotation;
+  const onLockedBackdropClickRef = useRef(onLockedBackdropClick);
+  onLockedBackdropClickRef.current = onLockedBackdropClick;
   const multiSelectArmedRef = useRef(multiSelectArmed);
   multiSelectArmedRef.current = multiSelectArmed;
   const quickSelectFilterRef = useRef(quickSelectFilter);
@@ -569,10 +797,47 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
   canvasBackgroundRef.current = canvasBackground;
   const showGridRef = useRef(showGrid);
   showGridRef.current = showGrid;
+  const skyCityRef = useRef(skyCity);
+  skyCityRef.current = skyCity;
+  const showGhostsRef = useRef(showGhosts);
+  showGhostsRef.current = showGhosts;
   const onCursorWorldPositionChangeRef = useRef(onCursorWorldPositionChange);
   onCursorWorldPositionChangeRef.current = onCursorWorldPositionChange;
   const showPathDirectionRef = useRef(showPathDirection);
   showPathDirectionRef.current = showPathDirection;
+  const frameRatioRef = useRef(frameRatio);
+  frameRatioRef.current = frameRatio;
+  const directorRef = useRef(new SceneDirector());
+  const cameraScenesPropRef = useRef(cameraScenes);
+  cameraScenesPropRef.current = cameraScenes;
+  const layoutEditRef = useRef(layoutEditSceneId);
+  layoutEditRef.current = layoutEditSceneId;
+  const selectedSceneRef = useRef(selectedSceneId);
+  selectedSceneRef.current = selectedSceneId;
+  const onLayoutChangeRef = useRef(onLayoutChange);
+  onLayoutChangeRef.current = onLayoutChange;
+  const onFrameRef = useRef(onFrame);
+  onFrameRef.current = onFrame;
+  const onNodeSoundRef = useRef(onNodeSound);
+  onNodeSoundRef.current = onNodeSound;
+  const onViewChangeRef = useRef(onViewChange);
+  onViewChangeRef.current = onViewChange;
+  const previewRef = useRef(preview);
+  previewRef.current = preview;
+  const sceneSpansRef = useRef(sceneSpans);
+  sceneSpansRef.current = sceneSpans;
+  const zoomEaseRef = useRef(new ZoomEase());
+  const captureRef = useRef<VideoFormat | null>(null);
+  /** True while a fast offline export steps the render loop itself. */
+  const offlineRef = useRef(false);
+  const offlineControlRef = useRef<{ pause: () => void; step: (ms: number) => void; resume: () => void } | null>(null);
+  const resizeRef = useRef<() => void>(() => {});
+  function setCapture(format: VideoFormat | null): void {
+    captureRef.current = format;
+    resizeRef.current();
+  }
+  const showNodeWarningsRef = useRef(showNodeWarnings);
+  showNodeWarningsRef.current = showNodeWarnings;
 
   function toggleRunning(): void {
     const driver = driverRef.current;
@@ -590,19 +855,29 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
   // plain-mutation pattern pan()/zoomAt() already use elsewhere in this
   // file. Both are instant (no easing) per Falcon's own pick for this
   // first, smallest slice of the camera feature — see cameraScenes.ts.
-  function getCameraSnapshot(): { x: number; y: number; zoom: number } | null {
+  function getCameraSnapshot(): { x: number; y: number; zoom: number; viewW: number; viewH: number } | null {
     const camera = cameraRef.current;
-    if (!camera) return null;
-    return { x: camera.x, y: camera.y, zoom: camera.zoom };
+    const canvas = canvasRef.current;
+    if (!camera || !canvas) return null;
+    return { x: camera.x, y: camera.y, zoom: camera.zoom, viewW: canvas.clientWidth, viewH: canvas.clientHeight };
   }
   function jumpToCamera(
     x: number,
     y: number,
     zoom: number,
     transition?: { kind: CameraSceneTransitionKind; speed?: CameraSceneTransitionSpeed },
+    savedView?: { w: number; h: number },
   ): void {
     const camera = cameraRef.current;
     if (!camera) return;
+    zoomEaseRef.current.cancel();
+    directorRef.current.release();
+    // A scene saved at a different canvas size (timeline open vs closed)
+    // is rescaled so it frames the same content in the export frame.
+    const canvasEl = canvasRef.current;
+    if (savedView && canvasEl) {
+      zoom = zoomForViewport(zoom, savedView, { w: canvasEl.clientWidth, h: canvasEl.clientHeight }, frameRatioRef.current);
+    }
     if (!transition || transition.kind === 'instant') {
       // Cancels any tween still in flight from a previous smooth jump
       // -- an instant jump always means "there right now", never
@@ -620,7 +895,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       toX: x,
       toY: y,
       toZoom: zoom,
-      startMs: performance.now(),
+      startMs: nowMs(),
       durationMs: CAMERA_SCENE_TRANSITION_DURATIONS_MS[transition.speed ?? 'normal'],
     };
   }
@@ -644,20 +919,155 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       driverRef.current?.resync();
     }
   }
-  useImperativeHandle(ref, () => ({ getSimState, setSimState, toggleRunning, getCameraSnapshot, jumpToCamera, getCanvas: () => canvasRef.current }));
+  function commandNode(nodeId: NodeId, verb: MarketVerb | PaceVerb): void {
+    engineRef.current?.commandNode(nodeId, verb);
+  }
+  function getNodeState(nodeId: NodeId) {
+    return engineRef.current?.getNodeState(nodeId);
+  }
+
+  function directScene(sceneId: string, options: { blend: boolean; clock?: () => number }): void {
+    const camera = cameraRef.current;
+    if (!camera) return;
+    zoomEaseRef.current.cancel();
+    cameraTweenRef.current = null;
+    directorRef.current.start(sceneId, { ...options, from: { x: camera.x, y: camera.y, zoom: camera.zoom } });
+  }
+  function applyCueOps(ops: readonly CueOp[]): void {
+    for (const op of ops) {
+      if (op.type === 'apply') engineRef.current?.applyCue(op.key, op.action, op.value);
+      else engineRef.current?.releaseCue(op.key, op.group);
+    }
+    driverRef.current?.dropRemoved();
+  }
+  const simTimelineRef = useRef(new SimTimeline());
+  function seekSim(plan: Pick<SimSeek, 'tick' | 'schedule' | 'marks'>): void {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const key = JSON.stringify([graph.getAllNodes(), graph.getAllEdges(), plan.schedule, secondsPerDayRef.current, objectRegistry.list().map((t) => [t.id, t.size])]);
+    simTimelineRef.current.seek(engine, { ...plan, tick: Math.min(plan.tick, MAX_FAST_FORWARD_TICKS), key, itemSizeOf: (type) => objectRegistry.resolve(type).size });
+    driverRef.current?.resync();
+  }
+  function holdSim(): boolean {
+    if (!driverRef.current?.isRunning()) return false;
+    toggleRunning();
+    return true;
+  }
+  function setCueSchedule(cues: readonly ScheduledCue[]): void {
+    engineRef.current?.setCueSchedule(cues);
+  }
+  function restartSim(ticks: number, cues: readonly ScheduledCue[] = []): void {
+    setCueSchedule(cues);
+    setSimState(undefined);
+    const engine = engineRef.current;
+    if (!engine) return;
+    // Cues at 0:00 are on the board before anything moves.
+    engine.applyDueCues();
+    if (!(ticks > 0)) return;
+    for (let i = 0; i < Math.min(ticks, MAX_FAST_FORWARD_TICKS); i++) engine.tick(1, (type) => objectRegistry.resolve(type).size);
+    engine.applyDueCues();
+    driverRef.current?.resync();
+  }
+
+  useImperativeHandle(ref, () => ({ directScene, restartSim, applyCueOps, setCueSchedule, seekSim, holdSim, getNodeState, commandNode, getSimState, setSimState, toggleRunning, getCameraSnapshot, jumpToCamera, setCapture, getCanvas: () => canvasRef.current, beginOffline: () => offlineControlRef.current?.pause(), renderFrameAt: (ms: number) => offlineControlRef.current?.step(ms), previewReveal, endOffline: () => offlineControlRef.current?.resume() }));
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    let ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     const engine = new SimEngine(graph);
     engine.secondsPerDayProvider = () => secondsPerDayRef.current;
+    /** The paths and chamber nodes workers go between. */
+    const commuteBoard = (): Board => ({
+      walkways: annotationLayer.getAll().flatMap((a) => (a.walkway ? [{ ...a.walkway, id: a.id, position: a.position }] : [])),
+      stations: graph.getAllNodes().flatMap((n) => {
+        const position = n.kind === 'station' ? floorLayout.getNodePosition(n.id) : undefined;
+        return position ? [{ id: n.id, position, config: n.config }] : [];
+      }),
+      sky: skyCityRef.current,
+    });
+    /** After a drag: snap the moved building against its neighbours, and bring
+     * along the ends of paths that led into it. */
+    const settleBuilding = (before: Map<NodeId, Piece>, grabbed: NodeId): void => {
+      const others = piecesOf(commuteBoard().stations).filter((p) => !before.has(p.id));
+      const moved = piecesOf(commuteBoard().stations).filter((p) => before.has(p.id));
+      // The grabbed piece snaps first, else whichever of the others can.
+      let shift: Point | undefined;
+      for (const piece of [...moved].sort((x) => (x.id === grabbed ? -1 : 1))) {
+        const at = snapPiece(piece, others);
+        if (!at) continue;
+        shift = { x: at.x - piece.position.x, y: at.y - piece.position.y };
+        break;
+      }
+      if (shift) for (const p of moved) floorLayout.setNodePosition(p.id, { x: p.position.x + shift.x, y: p.position.y + shift.y });
+      for (const p of moved) for (const edge of graph.getAllEdges()) if (edge.source === p.id || edge.target === p.id) floorLayout.recomputeEdgeCurve(edge.id, edge.source, edge.target);
+      for (const a of annotationLayer.getAll()) {
+        if (!a.walkway) continue;
+        let changed = false;
+        const points = a.walkway.points.map((point, i) => {
+          if (i !== 0 && i !== a.walkway!.points.length - 1) return point;
+          const world = { x: a.position.x + point.x, y: a.position.y + point.y };
+          const old = [...before.values()].find((p) => !p.lift && inside(world, { ...stationRect(p.position) }, DOOR_REACH));
+          const now = old && floorLayout.getNodePosition(old.id);
+          if (!old || !now) return point;
+          changed = true;
+          return { x: point.x + now.x - old.position.x, y: point.y + now.y - old.position.y };
+        });
+        if (changed) annotationLayer.update(a.id, { walkway: { ...a.walkway, points } });
+      }
+    };
+    /** A path as it is drawn: a track into the middle of each chamber wall. */
+    const trackOf = (walkway: Walkway) => {
+      const rooms = [
+        ...wallsOf(commuteBoard().stations),
+        ...annotationLayer.getAll().flatMap((a) => (a.office ? [officeLayout({ ...a.office, id: a.id, position: a.position })] : [])),
+      ];
+      const raw = walkwayPoints(walkway);
+      const sky = skyCityRef.current;
+      const { points, doors } = track(sky ? [raw[0]!, raw.at(-1)!] : raw, rooms);
+      // SkyCity: a path between two levels cannot be walked, so it stays out of the video.
+      const sloped = sky && Math.abs(points[0]!.y - points.at(-1)!.y) > 2;
+      // A farm in the open has no doors.
+      const plots = sky ? commuteBoard().stations.filter((n) => stationSettings(n.config).sector === 'agricultural').map((n) => stationRect(n.position)) : [];
+      const walled = doors.filter((d) => !plots.some((r) => Math.abs(d.y - (r.y + r.h - FLOOR_INSET)) < 1 && (Math.abs(d.x - r.x) < 1 || Math.abs(d.x - r.x - r.w) < 1)));
+      return { walkway: { ...walkway, position: { x: 0, y: 0 }, points, ...(sloped ? { showInVideo: false } : {}) }, doors: sloped ? [] : walled };
+    };
+    const tickSec = tickIntervalMs / 1000;
+    engine.peopleMapProvider = () => {
+      const board = commuteBoard();
+      return board.stations.length > 0 ? peopleMap(board, tickSec) : undefined;
+    };
     if (pendingSimRef.current) engine.importState(pendingSimRef.current);
     engineRef.current = engine;
     const driver = new InterpolatedSimDriver(engine, tickIntervalMs);
     driverRef.current = driver;
+    /** How well the camera sees a node, for its sound. */
+    const nearnessOf = (nodeId: string): number | undefined => {
+      const position = floorLayout.getNodePosition(nodeId);
+      if (!position) return undefined;
+      const view = currentViewport();
+      const screen = camera.worldToScreen(position, view);
+      const frameRect = exportFrame(view.width, view.height, frameRatioRef.current);
+      return cameraLevel(screen.x, screen.y, NODE_RADIUS * 2 * camera.zoom, frameRect);
+    };
+    const sound = (nodeId: string, sending: boolean): void => {
+      if ((graph.getNode(nodeId)?.kind === 'source') !== sending) return;
+      const nearness = nearnessOf(nodeId);
+      if (nearness !== undefined && !isGone(nodeId)) onNodeSoundRef.current?.(nodeId, nearness);
+    };
+    driver.onReceive = (nodeId) => sound(nodeId, false);
+    driver.onSend = (nodeId) => sound(nodeId, true);
+    const reportView = (): void => {
+      const view = currentViewport();
+      const frameRect = exportFrame(view.width, view.height, frameRatioRef.current);
+      const short = Math.min(frameRect.w, frameRect.h);
+      if (short <= 0) return;
+      const selected = selectionRef.current;
+      const nodeId = selected?.type === 'node' ? selected.id : undefined;
+      onViewChangeRef.current?.({ x: camera.x, y: camera.y, zoom: (camera.zoom * 1080) / short, nodeId, nearness: nodeId ? nearnessOf(nodeId) : undefined });
+    };
 
     // No-overlap spacing (Falcon, 2026-09-09): the one place SimEngine's
     // per-tick `itemSizeOf` resolver gets wired to real data — a plain
@@ -681,29 +1091,291 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
 
     let raf = 0;
     let lastFrameMs: number | null = null;
-    // Falcon, 2026-09-09 ("import svgs or images for user custom"):
-    // a custom icon's dataUrl needs an async Image load before it can
-    // ever be drawImage'd -- cached by library entry id so a given
-    // icon only ever loads once no matter how many annotations (or
-    // render frames) reference it. Keyed by id, not by the annotation
-    // itself, so renaming/re-importing under a new id naturally gets
-    // its own fresh load.
-    const customIconImageCache = new Map<string, HTMLImageElement>();
-    function getCustomIconImage(id: string, dataUrl: string): HTMLImageElement {
-      let img = customIconImageCache.get(id);
+    // Pictures load ahead of time (pictureCache.ts): checked a few times a second, so
+    // ones that arrive after this effect starts (library, project, new drop) are caught.
+    let picturesWarmedAt = -Infinity;
+    // Pictures are SVG, which the browser re-draws from its vector
+    // description on every drawImage. While recording or exporting, each one
+    // is drawn once into a bitmap at its on-screen size and reused, within
+    // a memory budget (least recently used goes first).
+    const RASTER_BUDGET_PX = 90_000_000;
+    const rasters = new Map<string, HTMLCanvasElement>();
+    let rasterPx = 0;
+    function rasterOf(id: string, img: HTMLImageElement, w: number, h: number): CanvasImageSource {
+      if (!img.src.startsWith('data:image/svg') || w < 1 || h < 1) return img;
+      // Sizes round up to steps of about 9%, so a slow glide keeps hitting the same bitmap.
+      const step = (n: number): number => Math.min(4096, Math.ceil(Math.pow(2, Math.ceil(Math.log2(n) * 8) / 8)));
+      const pw = step(w);
+      const ph = Math.max(1, Math.round((pw * h) / w));
+      const key = `${id}:${pw}x${ph}`;
+      const known = rasters.get(key);
+      if (known) {
+        rasters.delete(key);
+        rasters.set(key, known);
+        return known;
+      }
+      const bitmap = document.createElement('canvas');
+      bitmap.width = pw;
+      bitmap.height = ph;
+      bitmap.getContext('2d')?.drawImage(img, 0, 0, pw, ph);
+      rasters.set(key, bitmap);
+      rasterPx += pw * ph;
+      for (const [oldKey, old] of rasters) {
+        if (rasterPx <= RASTER_BUDGET_PX || oldKey === key) break;
+        rasters.delete(oldKey);
+        rasterPx -= old.width * old.height;
+      }
+      return bitmap;
+    }
+    // Backdrops (maps, illustrations) behind the whole board. Keyed by
+    // the picture's URL, which changes with theme, tint and opacity.
+    const backdropImages = new Map<string, HTMLImageElement>();
+    const shownBackdrops = new Map<string, HTMLImageElement>();
+
+    /** The picture to draw now; the previous one covers a restyle while it loads. */
+    function backdropArt(a: Annotation): { img: HTMLImageElement; alpha: number } | undefined {
+      const entry = a.customIconId ? findPicture(customIconLibrary, a.customIconId) : undefined;
+      if (!entry || !a.backdrop) return undefined;
+      const picture = backdropPicture(entry.dataUrl, a.backdrop, boardTone(CANVAS_THEMES[canvasBackgroundRef.current].background));
+      let img = backdropImages.get(picture.url);
       if (!img) {
         img = new Image();
-        img.src = dataUrl;
-        customIconImageCache.set(id, img);
+        img.src = picture.url;
+        if (backdropImages.size > 40) backdropImages.clear();
+        backdropImages.set(picture.url, img);
       }
-      return img;
+      if (img.complete && img.naturalWidth > 0) shownBackdrops.set(a.id, img);
+      const shown = shownBackdrops.get(a.id);
+      return shown ? { img: shown, alpha: picture.alpha } : undefined;
     }
+
+    /** The whole picture's rectangle on the board, empty space included. */
+    function backdropRect(a: Annotation) {
+      const entry = a.customIconId ? findPicture(customIconLibrary, a.customIconId) : undefined;
+      const declared = entry ? pictureAspect(entry.dataUrl) : undefined;
+      const img = declared ? undefined : backdropArt(a)?.img;
+      return backdropBox(a.position, a.backdrop!, declared ?? (img ? img.naturalWidth / img.naturalHeight : 1.6));
+    }
+
+    /** Topmost backdrop under the point. Locked ones only answer a double-click. */
+    // --- Reveal / hide (reveal.ts): what is drawn at the playhead. ---
+    const annotationHidden = (id: string): boolean => annotationLayer.get(id)?.initiallyHidden === true;
+    const isHiddenAtStart = (key: string): boolean => hiddenAtStart(graph, annotationHidden, key);
+    let revealPlan: RevealPlan = buildReveal(cuesRef.current, graph, isHiddenAtStart);
+    const isLive = (): boolean => overlayClock.isPlaying() || previewRef.current || captureRef.current !== null;
+    function refreshReveal(): void {
+      revealPlan = buildReveal(cuesRef.current, graph, isHiddenAtStart);
+      for (const [key, startMs] of revealPreviewRef.current) {
+        if (nowMs() - startMs >= DEFAULT_REVEAL_MS) revealPreviewRef.current.delete(key);
+      }
+    }
+    /** undefined = fully shown. `ghost` is how faintly the rest still shows. */
+    function revealOf(key: string): (RevealState & { ghost: number }) | undefined {
+      const tried = revealPreviewRef.current.get(key);
+      if (tried !== undefined) {
+        const s = previewState(nowMs() - tried);
+        if (s) return { ...s, ghost: 0 };
+      }
+      const s = revealPlan.state(key, overlayClock.getElapsedMs());
+      return s && { ...s, ghost: isLive() ? 0 : HIDDEN_GHOST_ALPHA };
+    }
+    const routeReveal = (edgeId: string) => revealOf(routeKey(graph, edgeId));
+    const isGone = (key: string): boolean => {
+      const s = revealOf(key);
+      return !!s && s.amount <= 0 && s.ghost === 0;
+    };
+    /** How to put down a node or annotation; undefined = as usual, null = not at all. */
+    function lookOf(key: string): RevealLook | null | undefined {
+      const s = revealOf(key);
+      if (!s) return undefined;
+      const alpha = Math.max(s.ghost, Math.min(1, s.amount));
+      if (alpha <= 0 || (s.scale <= 0 && s.ghost === 0)) return null;
+      return { alpha, scale: s.ghost > 0 && s.amount <= 0 ? 1 : s.scale };
+    }
+    const revealLayer = new RevealLayer();
+
+    // --- Scene layouts (core/sceneLayout.ts): what the scenes move and bend. ---
+    const annotationPoses = new Map<string, ElementPose>();
+    /** What a scene layout (not living motion) moves: that board is a view, so
+     * it is not edited in place. */
+    let scenePoses: ReadonlyMap<NodeId, NodePose> = new Map();
+    let sceneAnnotations: ReadonlySet<string> = new Set();
+    let sceneBends = false;
+    const posable = (a: Annotation): boolean => !a.backdrop && !a.walkway && !a.office;
+
+    /** The picked scene and where the playhead had last jumped to then: moving
+     * the playhead afterwards shows that time instead. */
+    let pickedAt: { id: string | null | undefined; seek: number } = { id: undefined, seek: 0 };
+    function currentBlend(): LayoutBlend | undefined {
+      const scenes = cameraScenesPropRef.current;
+      const selected = selectedSceneRef.current;
+      if (selected !== pickedAt.id) pickedAt = { id: selected, seek: overlayClock.getSeek().version };
+      if (!isLive()) {
+        const id = layoutEditRef.current ?? (overlayClock.getSeek().version === pickedAt.seek ? selected : undefined);
+        const picked = id ? scenes.find((s) => s.id === id) : undefined;
+        if (picked) return settled(picked.layout);
+        // At 0:00 with nothing playing, the resting board is what is edited.
+        if (overlayClock.getElapsedMs() <= 0) return undefined;
+      }
+      return layoutAt(layoutSpans(scenes), overlayClock.getElapsedSec());
+    }
+
+    function refreshPose(): void {
+      const nodes = new Map<NodeId, NodePose>();
+      const bows = new Map<EdgeId, number>();
+      annotationPoses.clear();
+      const blend = currentBlend();
+      if (blend) {
+        for (const key of blendKeys(blend, 'elements')) {
+          if (key.startsWith(ANNOTATION_KEY)) {
+            const a = annotationLayer.get(key.slice(ANNOTATION_KEY.length));
+            const pose = a && posable(a) ? elementPose(blend, key, a.position) : undefined;
+            if (a && pose) annotationPoses.set(a.id, pose);
+            continue;
+          }
+          const node = graph.getNode(key);
+          const rest = floorLayout.getNodePosition(key);
+          // Buildings carry walkways and doors with them, so they stay put.
+          const pose = node && node.kind !== 'station' && rest ? elementPose(blend, key, rest) : undefined;
+          if (pose) nodes.set(key, pose);
+        }
+        for (const id of blendKeys(blend, 'edges')) {
+          const bow = graph.getEdge(id) ? edgeBow(blend, id, floorLayout.getEffectiveBow(id)) : undefined;
+          if (bow !== undefined) bows.set(id, bow);
+        }
+      }
+      scenePoses = new Map(nodes);
+      sceneAnnotations = new Set(annotationPoses.keys());
+      sceneBends = bows.size > 0;
+      addLivingMotion(nodes);
+      floorLayout.setPose(nodes, bows);
+    }
+
+    /** Layers each node's and frame's motion on top of where it already is. */
+    function addLivingMotion(nodes: Map<NodeId, NodePose>): void {
+      const sec = overlayClock.getElapsedSec();
+      // At 0:00 with nothing playing, and while arranging a scene, things hold still.
+      if (isEditingLayout() || (!isLive() && sec <= 0)) return;
+      const add = <T extends { x: number; y: number; scale: number; rotation: number }>(pose: T, m: MotionOffset, perUnit: { x: number; y: number }): T => ({
+        ...pose,
+        x: pose.x + m.dx * perUnit.x,
+        y: pose.y + m.dy * perUnit.y,
+        scale: pose.scale * m.scale,
+        rotation: pose.rotation + m.rotation,
+      });
+      for (const node of graph.getAllNodes()) {
+        // Buildings carry walkways and doors with them, so they stay put.
+        const m = node.kind === 'station' ? undefined : motionAt(skinConfig.getNodeMotion(node.id), sec, node.id);
+        const rest = m && floorLayout.getNodePosition(node.id);
+        if (m && rest) nodes.set(node.id, add(nodes.get(node.id) ?? { x: rest.x, y: rest.y, scale: 1, rotation: 0, opacity: 1 }, m, { x: 1, y: 1 }));
+      }
+      for (const a of annotationLayer.getAll()) {
+        const m = a.frame && motionAt(a.frame.motion, sec, a.id);
+        if (!m) continue;
+        // A frame on screen is placed in fractions of the video frame.
+        const frame = a.anchorMode === 'screen' ? currentFrame() : undefined;
+        const perUnit = frame ? { x: screenScale(frame) / frame.w, y: screenScale(frame) / frame.h } : { x: 1, y: 1 };
+        annotationPoses.set(a.id, add(annotationPoses.get(a.id) ?? { x: a.position.x, y: a.position.y, scale: 1, rotation: 0, opacity: 1 }, m, perUnit));
+      }
+    }
+
+    const isPosedView = (): boolean => scenePoses.size > 0 || sceneBends || sceneAnnotations.size > 0;
+    const isEditingLayout = (): boolean => !!layoutEditRef.current && !isLive();
+    const POSED_BOARD_MESSAGE = 'This view shows a scene layout. Rewind to 0:00 with no scene selected to edit the resting board.';
+
+    const shownAnnotation = (a: Annotation): Annotation => {
+      const pose = annotationPoses.get(a.id);
+      return pose ? { ...a, position: { x: pose.x, y: pose.y } } : a;
+    };
+    /** Faded right out is left faintly visible while editing, so it can be picked. */
+    const shownOpacity = (opacity: number): number => (isLive() ? opacity : Math.max(0.2, opacity));
+    const nodeOpacity = (nodeId: string): number => {
+      const pose = floorLayout.getNodePose(nodeId);
+      return pose ? shownOpacity(pose.opacity) : 1;
+    };
+    const edgeOpacity = (edgeId: string): number => {
+      const edge = graph.getEdge(edgeId);
+      return edge ? Math.min(nodeOpacity(edge.source), nodeOpacity(edge.target)) : 1;
+    };
+    function fadeLook(look: RevealLook | null | undefined, opacity: number): RevealLook | null | undefined {
+      if (look === null || opacity >= 1) return look;
+      if (opacity <= 0) return null;
+      return { alpha: (look?.alpha ?? 1) * opacity, scale: look?.scale ?? 1 };
+    }
+    /** Applies a pose's size and turn to what is drawn next, about `pivot`. */
+    function turnAbout(pivot: Point, pose: ElementPose | NodePose): void {
+      ctx!.translate(pivot.x, pivot.y);
+      ctx!.rotate((pose.rotation * Math.PI) / 180);
+      ctx!.scale(pose.scale, pose.scale);
+      ctx!.translate(-pivot.x, -pivot.y);
+    }
+    const nodeLocal = (nodeId: string, point: Point): Point => {
+      const pose = floorLayout.getNodePose(nodeId);
+      return pose ? unpose(point, pose) : point;
+    };
+    function beginLayer(look: RevealLook, pivot: Point): void {
+      ctx = revealLayer.begin(ctx!, look, pivot);
+    }
+    function endLayer(): void {
+      ctx = revealLayer.end() ?? ctx;
+    }
+    /** Strokes a route as far as it has been drawn on. */
+    function paintRoute(edgeId: string, curve: EdgePath, paint: (path: EdgePath) => void): void {
+      const s = routeReveal(edgeId);
+      if (!s) return paint(curve);
+      const before = ctx!.globalAlpha;
+      if (s.ghost > 0 && s.amount < 1) {
+        ctx!.globalAlpha = before * s.ghost;
+        paint(curve);
+      }
+      if (s.amount > 0) {
+        ctx!.globalAlpha = before * (s.entering ? 1 : Math.min(1, s.amount * 2));
+        paint(new TrimmedPath(curve, s.amount));
+      }
+      ctx!.globalAlpha = before;
+    }
+
+    function hitTestBackdrop(worldPoint: Point, includeLocked: boolean): string | undefined {
+      const all = annotationLayer.getAll();
+      for (let i = all.length - 1; i >= 0; i--) {
+        const a = all[i]!;
+        if (!a.backdrop || (a.backdrop.locked && !includeLocked) || !displayOf(a)) continue;
+        if (inBox(backdropRect(a), worldPoint)) return a.id;
+      }
+      return undefined;
+    }
+
+    /** A resize corner of the selected, unlocked backdrop. */
+    function hitTestBackdropHandle(worldPoint: Point): { id: string; corner: Corner; box: Box } | undefined {
+      const sel = selectionRef.current;
+      if (sel?.type !== 'annotation') return undefined;
+      const a = annotationLayer.get(sel.id);
+      if (!a?.backdrop || a.backdrop.locked || !displayOf(a)) return undefined;
+      const box = backdropRect(a);
+      const corner = cornerAt(box, worldPoint, BACKDROP_HANDLE_REACH_PX / camera.zoom);
+      return corner ? { id: a.id, corner, box } : undefined;
+    }
+
     // Animation-only clock (belt scroll phase, circling item spin) —
     // deliberately separate from the sim driver's own clock and from
     // raw wall time: it only advances while the driver is actually
     // running, so RUN/HOLD freezes every visual, not just item
     // progress along the path.
     let animElapsedMs = 0;
+    const iconAnimator = new NodeIconAnimator();
+    // Animated numbers (badges, cards, bound captions): per-key tracks, fed by elapsedMs.
+    const numberAnimator = new NumberAnimator();
+    const characters = new CharacterDirector(customIconLibrary);
+    const ladders = new LadderAnimator();
+
+    /** A node's reactive character, as drawNode's art. */
+    function nodeCharacterArt(nodeId: string, frames: Map<string, CharacterFrame>, screen: Point): (() => void) | undefined {
+      const c = skinConfig.getNodeCharacter(nodeId);
+      const frame = frames.get(nodeId);
+      if (!c || !frame) return undefined;
+      const size = (c.size ?? NODE_CHARACTER_DEFAULT_SIZE) * camera.zoom;
+      return () => drawCharacter(ctx!, frame, screen.x, screen.y, size, c.badge === false ? undefined : MOOD_BADGE[frame.mood]);
+    }
 
     function currentViewport(): Viewport {
       return { width: canvas!.clientWidth, height: canvas!.clientHeight };
@@ -780,16 +1452,41 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
      * is the same un-scaled radius used to compute the screen radius
      * at render time (r = NODE_RADIUS * camera.zoom), so no
      * conversion is needed here. */
-    function hitTestNode(worldPoint: Point): NodeId | undefined {
+    function hitTestNode(point: Point): NodeId | undefined {
       const candidates = graph
         .getAllNodes()
-        .map((n) => ({ n, pos: floorLayout.getNodePosition(n.id) }))
-        .filter((e): e is { n: NodeDef; pos: Point } => e.pos !== undefined)
+        .map((n) => ({ n, pos: floorLayout.getShownPosition(n.id) }))
+        .filter((e): e is { n: NodeDef; pos: Point } => e.pos !== undefined && !isGone(e.n.id))
         .sort((a, b) => skinConfig.getNodeZIndex(b.n.id) - skinConfig.getNodeZIndex(a.n.id));
       for (const { n, pos } of candidates) {
-        if (isPointInOctagon(worldPoint, octagonVertices(pos, NODE_RADIUS))) return n.id;
+        const worldPoint = nodeLocal(n.id, point);
+        if (n.kind === 'station') {
+          const wall = wallsOf(commuteBoard().stations).find((w) => w.id === n.id)!;
+          if (worldPoint.x >= wall.x && worldPoint.x <= wall.x + wall.w && worldPoint.y >= wall.y && worldPoint.y <= wall.y + wall.h) return n.id;
+        } else if (n.kind === 'tank') {
+          if (Math.abs(worldPoint.x - pos.x) <= TANK_W / 2 && Math.abs(worldPoint.y - pos.y) <= TANK_H / 2) return n.id;
+        } else if (isPointInOctagon(worldPoint, octagonVertices(pos, NODE_RADIUS))) return n.id;
+      }
+      // A chart card is part of its node.
+      for (const { n, pos } of candidates) {
+        if (!hasChartCard(n.kind)) continue;
+        const card = marketCardRect(pos, n.config);
+        const worldPoint = nodeLocal(n.id, point);
+        if (worldPoint.x >= card.x && worldPoint.x <= card.x + card.w && worldPoint.y >= card.y && worldPoint.y <= card.y + card.h) return n.id;
       }
       return undefined;
+    }
+
+    /** The selected chart node, if `worldPoint` is on its card's resize grip. */
+    function hitTestCardHandle(worldPoint: Point): NodeId | undefined {
+      const sel = selectionRef.current;
+      if (sel?.type !== 'node') return undefined;
+      const node = graph.getNode(sel.id);
+      const pos = floorLayout.getShownPosition(sel.id);
+      if (!node || !hasChartCard(node.kind) || !pos) return undefined;
+      const handle = cardHandlePoint(pos, node.config);
+      const local = nodeLocal(node.id, worldPoint);
+      return Math.hypot(local.x - handle.x, local.y - handle.y) <= 11 / camera.zoom ? node.id : undefined;
     }
 
     function hitTestEdge(worldPoint: Point): string | undefined {
@@ -800,13 +1497,11 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // sense for it (flowRate/style/speed-lock are all meaningless
         // for a joint) — Detach lives on the node's own properties
         // panel instead (PropertiesPanel.tsx's DockSection).
-        if (edge.edgeKind === 'dock') continue;
-        const curve = floorLayout.getEdgeCurve(edge.id);
+        if (edge.edgeKind === 'dock' || isGone(routeKey(graph, edge.id))) continue;
+        const curve = floorLayout.getShownCurve(edge.id);
         if (!curve || curve.totalLength === 0) continue;
         let minDist = Infinity;
-        const samples = 40;
-        for (let i = 0; i <= samples; i++) {
-          const p = curve.getPointAtProgress(i / samples);
+        for (const p of samplePoints(curve)) {
           const d = Math.hypot(p.x - worldPoint.x, p.y - worldPoint.y);
           if (d < minDist) minDist = d;
         }
@@ -843,11 +1538,213 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
      * iteration order so a more-recently-dropped annotation (drawn
      * last, reads as "on top") wins a click over an older one sitting
      * at nearly the same spot, same tie-break spirit as node z-order. */
-    function hitTestAnnotation(worldPoint: Point, screenLocalPoint: Point): string | undefined {
-      const all = annotationLayer.getAll();
-      const hitViewport = currentViewport();
+    function currentFrame() {
+      const view = currentViewport();
+      return exportFrame(view.width, view.height, frameRatioRef.current);
+    }
+
+    /** How the annotation shows right now; null = hidden, so it must not
+     * take clicks either. */
+    function displayOf(a: Annotation): AnnotationDisplay | null {
+      const live = overlayClock.isPlaying() || previewRef.current || captureRef.current !== null;
+      const sec = overlayClock.getElapsedSec();
+      const picked = selectionRef.current?.type === 'annotation' && selectionRef.current.id === a.id;
+      if (isGone(`${ANNOTATION_KEY}${a.id}`)) return null;
+      if (!live && hiddenWhileEditing(a, sceneSpansRef.current, sec, picked, showGhostsRef.current)) return null;
+      return annotationDisplay(a, sceneSpansRef.current, sec, live);
+    }
+
+    /** Turns catch on every 15° when close. */
+    const snapTurn = (degrees: number): number => {
+      const turn = ((((degrees + 180) % 360) + 360) % 360) - 180;
+      const near = Math.round(turn / 15) * 15;
+      return Math.abs(turn - near) <= 3 ? near : Math.round(turn);
+    };
+
+    const asWalkway = (a: Annotation): Walkway => ({ ...a.walkway!, id: a.id, position: a.position });
+    const asOffice = (a: Annotation): Office => ({ ...a.office!, id: a.id, position: a.position });
+    const WALKWAY_HANDLE_PX = 10;
+
+    /** The selected walkway's handles on screen: its points, and the middle
+     * of each leg, which drags out into a new bend. */
+    function walkwayHandles(a: Annotation): { at: Point; index: number; insert: boolean }[] {
+      const points = walkwayPoints(asWalkway(a)).map((p) => camera.worldToScreen(p, currentViewport()));
+      return [
+        ...points.map((at, index) => ({ at, index, insert: false })),
+        ...points.slice(1).map((p, i) => ({ at: { x: (p.x + points[i]!.x) / 2, y: (p.y + points[i]!.y) / 2 }, index: i + 1, insert: true })),
+      ];
+    }
+
+    /** A caption bound to a node shows that node's live number. */
+    function boundReadout(a: Annotation): { text: string; value: number } | undefined {
+      const node = a.bindNodeId ? graph.getNode(a.bindNodeId) : undefined;
+      return node ? readoutOf(node, engine.getNodeState(node.id) ?? {}) : undefined;
+    }
+
+    /** What a text annotation says right now. */
+    function captionText(a: Annotation): string {
+      const bound = boundReadout(a);
+      if (!bound) return a.label || 'Text';
+      return a.label?.includes('{value}') ? a.label.replace('{value}', bound.text) : bound.text;
+    }
+
+    /** drawTextLines, with the bound number (if any) drawn by the animator. */
+    function drawCaptionLines(lines: string[], centre: Point, lineHeight: number, reveal: number, a: Annotation, bound: { text: string; value: number } | undefined, elapsedMs: number): void {
+      const at = bound && reveal >= 1 ? lines.findIndex((l) => l.includes(bound.text)) : -1;
+      if (at < 0) {
+        drawTextLines(ctx!, lines, centre, lineHeight, reveal);
+        return;
+      }
+      const font = ctx!.font;
+      const color = String(ctx!.fillStyle);
+      lines.forEach((line, i) => {
+        const y = centre.y + (i - (lines.length - 1) / 2) * lineHeight;
+        if (i !== at) {
+          ctx!.fillText(line, centre.x, y);
+          return;
+        }
+        // The bound text sits somewhere inside the line: draw what is around
+        // it as it is, and the number itself through the animator.
+        const from = line.indexOf(bound!.text);
+        const before = line.slice(0, from);
+        const shownNumber = bound!.text;
+        const after = line.slice(from + shownNumber.length);
+        ctx!.save();
+        ctx!.textAlign = 'left';
+        const total = ctx!.measureText(line).width;
+        const left = centre.x - total / 2;
+        ctx!.fillText(before, left, y);
+        const beforeW = ctx!.measureText(before).width;
+        const numberW = ctx!.measureText(shownNumber).width;
+        numberAnimator.drawAnimatedNumber(ctx!, `cap:${a.id}`, shownNumber, bound!.value, left + beforeW, y, {
+          align: 'left',
+          baseline: 'middle',
+          font,
+          color,
+          elapsedMs,
+          style: numberStyleOf(a.numberStyle),
+          applyPop: false,
+        });
+        ctx!.fillText(after, left + beforeW + numberW, y);
+        ctx!.restore();
+      });
+    }
+
+    function captionLayout(a: Annotation): CaptionLayout {
+      const frame = currentFrame();
+      const fontPx = captionFontPx(a.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE, frame);
+      ctx!.save();
+      ctx!.font = annotationFont(a, fontPx / (a.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE));
+      const layout = layoutCaption(a, captionText(a), fontPx, frame, (s) => ctx!.measureText(s).width);
+      ctx!.restore();
+      return layout;
+    }
+
+    /** Where a media frame sits on the canvas right now, scene layout included. */
+    function frameView(a: Annotation): { centre: Point; angle: number; pxPerUnit: number } {
+      const pose = annotationPoses.get(a.id);
+      const shown = shownAnnotation(a).position;
+      const onScreen = a.anchorMode === 'screen';
+      const centre = onScreen ? screenPoint(currentFrame(), shown) : camera.worldToScreen(shown, currentViewport());
+      return {
+        centre,
+        angle: ((a.frame!.rotation + (pose?.rotation ?? 0)) * Math.PI) / 180,
+        pxPerUnit: (onScreen ? screenScale(currentFrame()) : camera.zoom) * (pose?.scale ?? 1),
+      };
+    }
+
+    /** `point` in canvas pixels, on the picture or its caption. */
+    function hitFrame(a: Annotation, point: Point): boolean {
+      const f = a.frame!;
+      const { centre, angle, pxPerUnit } = frameView(a);
+      const local = toFrameLocal(point, centre, angle, pxPerUnit);
+      if (Math.abs(local.x) <= f.width / 2 && Math.abs(local.y) <= f.height / 2) return true;
+      if (f.captionStyle === 'off' || !a.label) return false;
+      ctx!.save();
+      ctx!.font = captionFont(f.captionSize);
+      const box = captionRect(f, ctx!.measureText(a.label).width);
+      ctx!.restore();
+      return local.x >= box.x && local.x <= box.x + box.w && local.y >= box.y && local.y <= box.y + box.h;
+    }
+
+    function selectedFrame(): Annotation | undefined {
+      const sel = selectionRef.current;
+      const a = sel?.type === 'annotation' ? annotationLayer.get(sel.id) : undefined;
+      return a?.kind === 'frame' && a.frame && displayOf(a) ? a : undefined;
+    }
+
+    /** The selected frame's corner or turn handle under `point`. */
+    function hitFrameHandle(a: Annotation, point: Point): 'resize' | 'rotate' | undefined {
+      const f = a.frame!;
+      const { centre, angle, pxPerUnit } = frameView(a);
+      const handles = frameHandles(centre, (f.width * pxPerUnit) / 2, (f.height * pxPerUnit) / 2, angle);
+      const near = (p: Point): boolean => Math.hypot(p.x - point.x, p.y - point.y) <= CAPTION_HANDLE_HIT_PX + 2;
+      if (near(handles.rotate)) return 'rotate';
+      return handles.corners.some(near) ? 'resize' : undefined;
+    }
+
+    /** Resize handles of the selected screen caption: right edge changes
+     * the wrap width, bottom-right corner the text size. */
+    function hitTestCaptionHandle(local: Point): { id: string; handle: 'width' | 'size'; layout: CaptionLayout } | undefined {
+      const sel = selectionRef.current;
+      if (sel?.type !== 'annotation') return undefined;
+      const a = annotationLayer.get(sel.id);
+      if (!a || a.kind !== 'text' || a.anchorMode !== 'screen' || !displayOf(a)) return undefined;
+      const layout = captionLayout(shownAnnotation(a));
+      const { width, size } = captionHandles(layout.box);
+      const near = (p: Point): boolean => Math.hypot(p.x - local.x, p.y - local.y) <= CAPTION_HANDLE_HIT_PX;
+      if (near(size)) return { id: a.id, handle: 'size', layout };
+      if (near(width)) return { id: a.id, handle: 'width', layout };
+      return undefined;
+    }
+
+    /** Screen overlays are drawn over everything, so they are tested
+     * before nodes and paths. */
+    function hitTestScreenAnnotation(point: Point): string | undefined {
+      const all = inDrawOrder(annotationLayer.getAll()).map(shownAnnotation);
+      const frame = currentFrame();
       for (let i = all.length - 1; i >= 0; i--) {
         const a = all[i]!;
+        if (a.anchorMode !== 'screen' || a.backdrop || !displayOf(a)) continue;
+        if (a.frame) {
+          if (hitFrame(annotationLayer.get(a.id)!, point)) return a.id;
+          continue;
+        }
+        const at = screenPoint(frame, a.position);
+        const scale = screenScale(frame);
+        const pose = annotationPoses.get(a.id);
+        const box = pose && a.kind === 'text' ? captionLayout(a).box : undefined;
+        const local = pose ? unpose(point, pose, box ? { x: box.x + box.w / 2, y: box.y + box.h / 2 } : at) : point;
+        if (a.kind === 'callout' && a.callout) {
+          if (onCalloutRing({ x: (local.x - at.x) / scale, y: (local.y - at.y) / scale }, a.callout, ANNOTATION_HIT_RADIUS_PX / 2 / scale)) return a.id;
+        } else if (a.kind === 'media' && a.media) {
+          if (Math.abs(at.x - local.x) <= (a.media.width * scale) / 2 && Math.abs(at.y - local.y) <= ((a.media.width / a.media.aspect) * scale) / 2) return a.id;
+        } else if (a.kind === 'text') {
+          const { box } = captionLayout(a);
+          if (local.x >= box.x - 6 && local.x <= box.x + box.w + 6 && local.y >= box.y - 4 && local.y <= box.y + box.h + 4) return a.id;
+        } else if (a.kind === 'calendar') {
+          const { w, h } = calendarSize(a);
+          if (Math.abs(at.x - local.x) <= (w * scale) / 2 && Math.abs(at.y - local.y) <= (h * scale) / 2) return a.id;
+        } else {
+          const radius = Math.max(ANNOTATION_HIT_RADIUS_PX, ((a.iconSize ?? ANNOTATION_ICON_SIZE) * scale) / 2);
+          if (Math.hypot(at.x - local.x, at.y - local.y) <= radius) return a.id;
+        }
+      }
+      return undefined;
+    }
+
+    /** Board annotations only; screen ones: hitTestScreenAnnotation. */
+    function hitTestAnnotation(point: Point): string | undefined {
+      const all = inDrawOrder(annotationLayer.getAll()).map(shownAnnotation);
+      for (let i = all.length - 1; i >= 0; i--) {
+        const a = all[i]!;
+        if (a.anchorMode === 'screen' || a.backdrop || !displayOf(a)) continue;
+        if (a.frame) {
+          if (hitFrame(annotationLayer.get(a.id)!, camera.worldToScreen(point, currentViewport()))) return a.id;
+          continue;
+        }
+        const pose = annotationPoses.get(a.id);
+        const worldPoint = pose ? unpose(point, pose, a.position) : point;
         // Falcon, 2026-09-09 ("insert textbox"): a text-kind
         // annotation has no fixed-size icon badge to click on -- a
         // rough width-from-character-count heuristic beats forcing
@@ -862,22 +1759,47 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // to click and a resized-down one doesn't claim more canvas
         // than it visually occupies.
         const iconScale = (a.iconSize ?? ANNOTATION_ICON_SIZE) / ANNOTATION_ICON_SIZE;
-        const radiusPx =
-          a.kind === 'text'
-            ? Math.max(ANNOTATION_HIT_RADIUS_PX, (a.label ?? 'Text').length * 3.4 * fontScale)
-            : ANNOTATION_HIT_RADIUS_PX * iconScale;
-        // Falcon, 2026-09-16: a screen-anchored annotation's
-        // `position` is a 0..1 viewport fraction, immune to pan/zoom
-        // -- hit-test it against screenLocalPoint in un-zoomed screen
-        // pixels instead of worldPoint/camera.zoom.
-        if (a.anchorMode === 'screen') {
-          const screenPx = { x: a.position.x * hitViewport.width, y: a.position.y * hitViewport.height };
-          if (a.kind === 'calendar') {
-            const { w, h } = calendarSize(a);
-            if (Math.abs(screenPx.x - screenLocalPoint.x) <= w / 2 && Math.abs(screenPx.y - screenLocalPoint.y) <= h / 2) return a.id;
-            continue;
+        const radiusPx = ANNOTATION_HIT_RADIUS_PX * iconScale;
+        // 2026-10-28 (Falcon: a text box "auto selects" and "moves on its
+        // own" when the cursor is merely near it): a text box used to be
+        // hit-tested as a CIRCLE whose radius grew with the label's length
+        // and ignored zoom, so a long label claimed a huge disc of canvas
+        // around it. It is now the same rectangle the selection outline
+        // draws around the real, zoom-scaled text (measured), plus a few
+        // pixels of slack, and nothing more.
+        if (a.kind === 'text') {
+          const text = a.label ? a.label : 'Text';
+          ctx!.save();
+          ctx!.font = annotationFont(a, camera.zoom);
+          const halfW = ctx!.measureText(text).width / 2 + 7 + 3;
+          ctx!.restore();
+          const halfH = Math.max(11, ((a.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE) * camera.zoom) / 2) + 3;
+          const dx = (a.position.x - worldPoint.x) * camera.zoom;
+          const dy = (a.position.y - worldPoint.y) * camera.zoom;
+          if (Math.abs(dx) <= halfW && Math.abs(dy) <= halfH) return a.id;
+          continue;
+        }
+        if (a.walkway) {
+          const points = trackOf(asWalkway(a)).walkway.points;
+          const length = lineLength(points);
+          const reach = WALKWAY_HANDLE_PX / camera.zoom;
+          for (let d = 0; d <= length; d += reach / 2) {
+            const p = along(points, d);
+            if (Math.hypot(p.x - worldPoint.x, p.y - worldPoint.y) <= reach) return a.id;
           }
-          if (Math.hypot(screenPx.x - screenLocalPoint.x, screenPx.y - screenLocalPoint.y) <= radiusPx) return a.id;
+          continue;
+        }
+        if (a.office) {
+          const room = officeLayout(asOffice(a));
+          if (worldPoint.x >= room.x && worldPoint.x <= room.x + room.w && worldPoint.y >= room.y && worldPoint.y <= room.y + room.h) return a.id;
+          continue;
+        }
+        if (a.kind === 'callout' && a.callout) {
+          if (onCalloutRing({ x: worldPoint.x - a.position.x, y: worldPoint.y - a.position.y }, a.callout, ANNOTATION_HIT_RADIUS_PX / 2 / camera.zoom)) return a.id;
+          continue;
+        }
+        if (a.kind === 'media' && a.media) {
+          if (Math.abs(a.position.x - worldPoint.x) <= a.media.width / 2 && Math.abs(a.position.y - worldPoint.y) <= a.media.width / a.media.aspect / 2) return a.id;
           continue;
         }
         if (a.kind === 'calendar') {
@@ -906,9 +1828,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       for (const edge of graph.getAllEdges()) {
         const curve = floorLayout.getEdgeCurve(edge.id);
         if (!curve || curve.totalLength === 0) continue;
-        const samples = 40;
-        for (let i = 0; i <= samples; i++) {
-          const p = curve.getPointAtProgress(i / samples);
+        for (const p of samplePoints(curve)) {
           const d = Math.hypot(p.x - worldPoint.x, p.y - worldPoint.y);
           if (d < bestDist) {
             bestDist = d;
@@ -1059,17 +1979,55 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       }
     }
 
+    let lastViewW = 0;
+    let lastViewH = 0;
     function resize(): void {
+      zoomEaseRef.current.cancel();
       const parent = canvas!.parentElement;
       const width = parent ? parent.clientWidth : window.innerWidth;
       const height = parent ? parent.clientHeight : window.innerHeight;
+      // Falcon, 2026-10-28 ("pag nagclick ako ng edit timeline nawawala na
+      // ang exact na view"): the canvas got shorter but the camera zoom
+      // stayed put, so the export frame framed different content. Rescale
+      // the zoom by the frame's size change (an in-flight scene tween too)
+      // so the view looks the same, just smaller/larger.
+      if (lastViewW > 0 && lastViewH > 0 && (lastViewW !== width || lastViewH !== height)) {
+        const factor = zoomForViewport(1, { w: lastViewW, h: lastViewH }, { w: width, h: height }, frameRatioRef.current);
+        if (Number.isFinite(factor) && factor > 0 && Math.abs(factor - 1) > 0.0001) {
+          camera.zoom *= factor;
+          const tween = cameraTweenRef.current;
+          if (tween) {
+            tween.fromZoom *= factor;
+            tween.toZoom *= factor;
+          }
+        }
+      }
+      lastViewW = width;
+      lastViewH = height;
       const dpr = window.devicePixelRatio || 1;
       canvas!.width = Math.max(1, Math.floor(width * dpr));
       canvas!.height = Math.max(1, Math.floor(height * dpr));
       canvas!.style.width = `${width}px`;
       canvas!.style.height = `${height}px`;
       ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const format = captureRef.current;
+      if (format) {
+        // The view keeps its on-screen size and framing; only the pixel
+        // buffer becomes the export frame. object-fit shows that buffer
+        // exactly where the frame sits, so pointer positions still line up.
+        const size = captureSize(format, width, height, dpr);
+        const { scale, offsetX, offsetY } = captureLayout(width, height, size);
+        canvas!.width = size.width;
+        canvas!.height = size.height;
+        ctx!.setTransform(scale, 0, 0, scale, offsetX, offsetY);
+      }
+      // Resizing a canvas resets its context, so set this every time. The
+      // recording takes these pixels 1:1; CSS only scales what's on screen.
+      ctx!.imageSmoothingEnabled = true;
+      ctx!.imageSmoothingQuality = 'high';
+      canvas!.style.objectFit = format ? 'contain' : 'fill';
     }
+    resizeRef.current = resize;
     resize();
     window.addEventListener('resize', resize);
     // Falcon, 2026-09-09 ("compare the buttom part of the home tab vs
@@ -1086,11 +2044,82 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       typeof ResizeObserver !== 'undefined' && canvas!.parentElement ? new ResizeObserver(() => resize()) : undefined;
     if (resizeObserver && canvas!.parentElement) resizeObserver.observe(canvas!.parentElement);
 
+    const directorWorld: DirectorWorld = {
+      nodeBox(id) {
+        const node = graph.getNode(id);
+        const pos = scenePoses.get(id) ?? floorLayout.getNodePosition(id);
+        if (!node || !pos) return undefined;
+        const reach = NODE_RADIUS * 1.8 * (scenePoses.get(id)?.scale ?? 1);
+        const body = { x: pos.x - reach, y: pos.y - reach, w: reach * 2, h: reach * 2 };
+        return unionBox(hasChartCard(node.kind) ? [body, marketCardRect(pos, node.config)] : [body]);
+      },
+      outEdges: (id) => graph.outputEdges(id).filter((e) => e.edgeKind !== 'dock' && e.edgeKind !== 'signal').map((e) => e.id),
+      edgeEnds: (id) => graph.getEdge(id),
+      edgeStart: (id) => floorLayout.getShownCurve(id)?.getPointAtProgress(0),
+      items: () =>
+        driver.getRenderItems().flatMap((item) => {
+          const curve = floorLayout.getShownCurve(item.edgeId);
+          return curve && item.progress >= 0 ? [{ id: item.id, edgeId: item.edgeId, progress: item.progress, at: curve.getPointAtProgress(item.progress) }] : [];
+        }),
+      producedFrom: (id) => driver.getArrival(id)?.producedIds ?? [],
+    };
+
+    let spot: Spotlight | undefined;
+    let spotLevel = 0;
+
+    /** Moves the camera for the smart scene holding it, if any. */
+    function stepDirector(nowMs: number): Spotlight | undefined {
+      const id = directorRef.current.sceneId();
+      if (id === null) return undefined;
+      const scene = cameraScenesPropRef.current.find((s) => s.id === id);
+      if (!scene) {
+        directorRef.current.release();
+        return undefined;
+      }
+      const view = { w: canvas!.clientWidth, h: canvas!.clientHeight, ratio: frameRatioRef.current };
+      const directed = directorRef.current.step(scene, directorWorld, view, nowMs);
+      if (!directed) return undefined;
+      camera.x = directed.pose.x;
+      camera.y = directed.pose.y;
+      camera.zoom = directed.pose.zoom;
+      return directed.spotlight;
+    }
+
+    function drawSceneSpotlight(): void {
+      if (!spot) return;
+      const viewport = currentViewport();
+      const rects = spot.boxes.map((b) => {
+        const at = camera.worldToScreen({ x: b.x, y: b.y }, viewport);
+        return { x: at.x, y: at.y, w: b.w * camera.zoom, h: b.h * camera.zoom };
+      });
+      const chosen = new Set(spot.nodeIds);
+      const paths = graph.getAllEdges().flatMap((e) => {
+        const curve = chosen.has(e.source) && chosen.has(e.target) && e.edgeKind !== 'dock' && !routeReveal(e.id) ? floorLayout.getShownCurve(e.id) : undefined;
+        return curve ? [Array.from({ length: 25 }, (_, i) => camera.worldToScreen(curve.getPointAtProgress(i / 24), viewport))] : [];
+      });
+      drawSpotlight(ctx!, spotLevel, rects, paths, camera.zoom);
+    }
+
+    let lastZoomFrameMs = nowMs();
     function frame(nowMs: number): void {
+      if (nowMs - picturesWarmedAt > 500) {
+        picturesWarmedAt = nowMs;
+        warmPictures(annotationLayer.getAll(), (id) => findPicture(customIconLibrary, id));
+      }
+      const profileStart = performance.now();
+      onFrameRef.current?.();
+      refreshReveal();
+      const profileAfterApp = performance.now();
+      /** Recording or preview: the content only, no editing aids. */
+      const clean = captureRef.current !== null || previewRef.current;
+      const sinceLastMs = Math.min(100, Math.max(0, nowMs - lastZoomFrameMs));
+      zoomEaseRef.current.step(camera, currentViewport(), sinceLastMs);
+      lastZoomFrameMs = nowMs;
       driver.update(nowMs, itemSizeOf);
+      reportView();
 
       if (lastFrameMs !== null) {
-        const frameDeltaMs = Math.max(0, nowMs - lastFrameMs);
+        const frameDeltaMs = Math.min(MAX_FRAME_DELTA_MS, Math.max(0, nowMs - lastFrameMs));
         if (driver.isRunning()) animElapsedMs += frameDeltaMs;
       }
       lastFrameMs = nowMs;
@@ -1106,7 +2135,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // should still visibly finish.
       const tween = cameraTweenRef.current;
       if (tween) {
-        const t = Math.min(1, (nowMs - tween.startMs) / tween.durationMs);
+        // A tween started this frame is stamped slightly after `nowMs`.
+        const t = Math.max(0, Math.min(1, (nowMs - tween.startMs) / tween.durationMs));
         const eased = easeInOutCubic(t);
         camera.x = tween.fromX + (tween.toX - tween.fromX) * eased;
         camera.y = tween.fromY + (tween.toY - tween.fromY) * eased;
@@ -1114,7 +2144,18 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         if (t >= 1) cameraTweenRef.current = null;
       }
 
+      refreshPose();
+      const lit = stepDirector(nowMs);
+      const spotTarget = lit?.strength ?? 0;
+      if (lit) spot = lit;
+      spotLevel += (spotTarget - spotLevel) * Math.min(1, sinceLastMs / SPOTLIGHT_FADE_MS);
+      if (spotLevel < 0.005 && spotTarget === 0) spot = undefined;
+
+      const cornerCursor = backdropResize?.corner ?? hoveredCorner;
+      const frameCursor = frameDrag && frameDrag.mode !== 'pan' ? frameDrag.mode : hoveredFrameHandle;
       canvas!.style.cursor =
+        frameCursor ? (frameCursor === 'rotate' ? 'grab' : 'nwse-resize') :
+        cornerCursor ? (cornerCursor === 'nw' || cornerCursor === 'se' ? 'nwse-resize' : 'nesw-resize') :
         placementKindRef.current ||
         armedEdgeStyleRef.current ||
         sketchArmedRef.current ||
@@ -1134,11 +2175,28 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       ctx!.fillRect(0, 0, viewport.width, viewport.height);
 
       if (showGridRef.current) drawGrid(ctx!, camera, viewport, gridSpacingRef.current, canvasTheme.grid);
+      if (skyCityRef.current) {
+        for (const island of islands(wallsOf(commuteBoard().stations.filter((s) => !isGone(s.id))))) drawIsland(ctx!, island, (p) => camera.worldToScreen(p, viewport), camera.zoom);
+      }
+
+      // Backdrops: over the grid, under every wire, node and annotation.
+      for (const a of annotationLayer.getAll()) {
+        if (!a.backdrop) continue;
+        const display = displayOf(a);
+        const art = display && backdropArt(a);
+        if (!art) continue;
+        const box = backdropRect(a);
+        const at = camera.worldToScreen({ x: box.x, y: box.y }, viewport);
+        ctx!.save();
+        ctx!.globalAlpha = art.alpha * (display.dimmed ? ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA : 1) * (lookOf(`${ANNOTATION_KEY}${a.id}`)?.alpha ?? 1);
+        ctx!.drawImage(art.img, at.x, at.y, box.w * camera.zoom, box.h * camera.zoom);
+        ctx!.restore();
+      }
 
       // Culling: only draw entities whose position intersects the
       // visible world rect (design doc §3 — virtualization).
       const bounds = camera.getVisibleWorldBounds(viewport, NODE_RADIUS * 4);
-      const sel = selectionRef.current;
+      const sel = clean ? null : selectionRef.current;
 
       // Falcon, 2026-09-05: if the sketch tool got disarmed by some
       // other means (switching tools, F8, etc.) while a multi-segment
@@ -1173,7 +2231,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // --- Planning sketches (Falcon, 2026-09-03) — drawn first, so
       // real nodes/paths always read on top of a draft guide. Purely
       // visual: dashed, muted, no simulation meaning at all. ---
-      for (const sketch of sketchLayer.getAll()) {
+      for (const sketch of clean ? [] : sketchLayer.getAll()) {
         const isSketchSelected =
           (sel?.type === 'sketch' && sel.id === sketch.id) ||
           (sel?.type === 'multi' && sel.sketchIds.includes(sketch.id));
@@ -1241,7 +2299,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           drawLooseEndpointMarker(ctx!, sketch.points[sketch.points.length - 1]!, camera, viewport);
         }
       }
-      if (pointerMode === 'sketch-draw' && sketchChainPoints.length > 0 && sketchDrawCurrent) {
+      if (!clean && pointerMode === 'sketch-draw' && sketchChainPoints.length > 0 && sketchDrawCurrent) {
         // Falcon, 2026-09-05 ("l3 connected non linear paths"): a
         // multi-segment chain is built one click at a time -- this
         // draws every already-committed waypoint as a solid run PLUS
@@ -1282,7 +2340,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         drawEndpointDot(ctx!, a, camera.zoom, ANCHOR_ROLE_COLOR.out);
         drawEndpointDot(ctx!, b, camera.zoom, ANCHOR_ROLE_COLOR.in);
       }
-      if ((pointerMode === 'wire' || pointerMode === 'style-wire' || pointerMode === 'sketch-draw') && hoveredAnchor) {
+      if (!clean && (pointerMode === 'wire' || pointerMode === 'style-wire' || pointerMode === 'sketch-draw') && hoveredAnchor) {
         const screenPt = camera.worldToScreen(hoveredAnchor.point, viewport);
         drawAnchorRing(
           ctx!,
@@ -1296,15 +2354,17 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // actually attach to), shown only when no port dot is already
       // being targeted so the two hints never compete for the same
       // spot.
-      if (pointerMode === 'sketch-draw' && !hoveredAnchor && hoveredPathSnapPoint) {
+      if (!clean && pointerMode === 'sketch-draw' && !hoveredAnchor && hoveredPathSnapPoint) {
         drawPathSnapMarker(ctx!, camera.worldToScreen(hoveredPathSnapPoint, viewport), camera.zoom);
       }
 
       // --- Three-pass path render stack (design doc §5.2) ---
       const edges = graph.getAllEdges();
+      const baseAlpha = ctx!.globalAlpha;
       for (const edge of edges) {
-        const curve = floorLayout.getEdgeCurve(edge.id);
+        const curve = floorLayout.getShownCurve(edge.id);
         if (!curve) continue;
+        ctx!.globalAlpha = baseAlpha * edgeOpacity(edge.id);
         // Docking (design doc §5.6, 2026-09-09): a dock edge is a real
         // item-carrying edge to SimEngine, but it isn't a path the
         // user drew -- it renders as a small connector seam between
@@ -1323,18 +2383,37 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           // DOCK_SEAM_MAX_GAP still moves/wires together, it just
           // renders with no seam mark, rather than a stub plate
           // floating in visible dead space.
-          const sourcePos = floorLayout.getNodePosition(edge.source);
-          const targetPos = floorLayout.getNodePosition(edge.target);
+          const sourcePos = floorLayout.getShownPosition(edge.source);
+          const targetPos = floorLayout.getShownPosition(edge.target);
           if (sourcePos && targetPos) {
             const gapWorld = bodyGap(sourcePos, targetPos);
             if (gapWorld <= DOCK_SEAM_MAX_GAP) {
-              drawDockSeam(ctx!, curve, camera, viewport, gapWorld);
+              paintRoute(edge.id, curve, () => drawDockSeam(ctx!, curve, camera, viewport, gapWorld));
             }
           }
           continue;
         }
+        // A Progress Graph's observer link: dashes in its series' color.
+        const graphNode = graph.getNode(edge.target);
+        if (graphNode?.kind === 'progress') {
+          const series = progressSeries(graphNode, graph, skinConfig, (id) => engine.getNodeState(id)).find((s) => s.id === edge.source);
+          if (series?.hideLink) continue;
+          paintRoute(edge.id, curve, (path) => {
+            const points = samplePoints(path).map((p) => camera.worldToScreen(p, viewport));
+            ctx!.save();
+            ctx!.beginPath();
+            points.forEach((p, i) => (i === 0 ? ctx!.moveTo(p.x, p.y) : ctx!.lineTo(p.x, p.y)));
+            ctx!.strokeStyle = series?.color ?? '#94a3b8';
+            ctx!.lineWidth = Math.max(1.2, 2.2 * camera.zoom);
+            ctx!.lineJoin = 'round';
+            ctx!.setLineDash([7 * camera.zoom, 5 * camera.zoom]);
+            ctx!.stroke();
+            ctx!.restore();
+          });
+          continue;
+        }
         const skin = skinConfig.getEdgeSkin(edge.id);
-        const beltPhase = (elapsedMs / 1000) * edge.flowRate * curve.totalLength;
+        const beltPhase = beltPhaseDistance(driver.getSimTicks(), edge.flowRate, floorLayout.getEdgeCurve(edge.id)?.totalLength ?? curve.totalLength);
         // Copper glow (design doc §5.5, 2026-09-09): reads whichever
         // end of THIS edge is a Sensor (direction-agnostic, per
         // Falcon) and uses that Sensor's own last-evaluated condition
@@ -1347,12 +2426,54 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
             sourceKind === 'sensor' ? edge.source : graph.getNode(edge.target)?.kind === 'sensor' ? edge.target : undefined;
           if (sensorNodeId) copperTriggered = engine.getNodeState(sensorNodeId)?.lastConditionMet === true;
         }
-        drawPathUnder(ctx!, curve, camera, viewport, skin, beltPhase, copperTriggered);
+        paintRoute(edge.id, curve, (path) => drawPathUnder(ctx!, path, camera, viewport, skin, beltPhase, copperTriggered));
       }
 
-      for (const renderItem of driver.getRenderItems()) {
-        const curve = floorLayout.getEdgeCurve(renderItem.edgeId);
+      ctx!.globalAlpha = baseAlpha;
+
+      // Chart cards: over the paths, under the nodes and tokens.
+      const chartNodes = graph
+        .getAllNodes()
+        .filter((n) => hasChartCard(n.kind))
+        .sort((a, b) => skinConfig.getNodeZIndex(a.id) - skinConfig.getNodeZIndex(b.id));
+      for (const node of chartNodes) {
+        const pos = floorLayout.getShownPosition(node.id);
+        if (!pos) continue;
+        const card = marketCardRect(pos, node.config);
+        if (card.x > bounds.maxX || card.x + card.w < bounds.minX || card.y > bounds.maxY || card.y + card.h < bounds.minY) continue;
+        const topLeft = camera.worldToScreen({ x: card.x, y: card.y }, viewport);
+        const state = engine.getNodeState(node.id) ?? {};
+        const look = fadeLook(lookOf(node.id), nodeOpacity(node.id));
+        if (look === null) continue;
+        if (look) beginLayer(look, camera.worldToScreen(pos, viewport));
+        const pose = floorLayout.getNodePose(node.id);
+        ctx!.save();
+        if (pose) turnAbout(camera.worldToScreen(pos, viewport), pose);
+        if (node.kind === 'orderbook') {
+          drawMarketCard(ctx!, node, state, topLeft, camera.zoom, card.w, card.h, { animator: ladders, nowMs: elapsedMs, running: driver.isRunning(), numbers: numberAnimator });
+        } else if (node.kind === 'fx') {
+          drawFxCard(ctx!, node, state, topLeft, camera.zoom, card.w, card.h, { animator: numberAnimator, elapsedMs });
+        } else {
+          const series = progressSeries(node, graph, skinConfig, (id) => engine.getNodeState(id));
+          const tracked = series.map((s) => graph.getNode(s.id)!);
+          drawProgressCard(ctx!, node.config, series, progressSymbol(node.config, tracked), progressHistory(state), topLeft, camera.zoom, card.w, card.h, { draw: { animator: numberAnimator, elapsedMs }, nodeId: node.id, state });
+        }
+        if (sel?.type === 'node' && sel.id === node.id) {
+          drawCardHandle(ctx!, camera.worldToScreen(cardHandlePoint(pos, node.config), viewport), camera.zoom);
+        }
+        ctx!.restore();
+        endLayer();
+      }
+
+      const renderItems = driver.getRenderItems();
+      // How many packets each path is carrying: a crowded glow path drops the
+      // amount labels, which would only pile on top of each other.
+      const load = new Map<string, number>();
+      for (const r of renderItems) if (r.progress >= 0) load.set(r.edgeId, (load.get(r.edgeId) ?? 0) + 1);
+      for (const renderItem of renderItems) {
+        const curve = floorLayout.getShownCurve(renderItem.edgeId);
         if (!curve) continue;
+        ctx!.globalAlpha = baseAlpha * edgeOpacity(renderItem.edgeId);
         // A dock edge's in-flight item (there for at most one tick,
         // given App.tsx's DOCK_FLOW_RATE) never gets its own token —
         // it would just flash as a stray dot in the tiny seam gap.
@@ -1365,6 +2486,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // past 0; getPointAtProgress isn't meant to extrapolate beyond
         // the curve's own start/end.
         if (renderItem.progress < 0) continue;
+        // Nothing travels past the drawn end of a route.
+        const drawn = routeReveal(renderItem.edgeId);
+        if (drawn && (drawn.amount <= 0 || renderItem.progress > drawn.amount)) continue;
         const worldPoint = curve.getPointAtProgress(renderItem.progress);
         if (
           worldPoint.x < bounds.minX ||
@@ -1375,22 +2499,80 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           continue;
         }
         const skin = skinConfig.getEdgeSkin(renderItem.edgeId);
-        const rotation = getItemRotation(skin.itemOrientation, curve, renderItem.progress, elapsedMs, skin.spinSpeed);
+        let rotation = getItemRotation(skin.itemOrientation, curve, renderItem.progress, elapsedMs, skin.spinSpeed);
         const screen = camera.worldToScreen(worldPoint, viewport);
-        const objectType = objectRegistry.resolve(renderItem.type);
-        drawItemToken(
-          ctx!,
-          screen,
-          objectType.size * camera.zoom,
-          rotation,
-          objectType.color,
-          darkenHex(objectType.color, 0.32),
-          objectType.shape,
-          objectType.icon,
-        );
+        if (isOrderType(renderItem.type)) {
+          drawOrderToken(ctx!, screen, camera.zoom, renderItem.type, elapsedMs);
+          continue;
+        }
+        const route = graph.getEdge(renderItem.edgeId);
+        const from = route && graph.getNode(route.source);
+        const override = skin.itemIcon ?? (from?.kind === 'station' ? (from.config.itemIcon as string | undefined) : undefined);
+        const look = routeLook(objectRegistry, renderItem, {
+          override,
+          chamber: from?.kind === 'station' || (!!route && graph.getNode(route.target)?.kind === 'station'),
+        });
+        const objectType = look ?? objectRegistry.resolve(renderItem.type);
+        // Icons stay upright, and big enough to read when zoomed far out.
+        const radius = look ? Math.max(5, objectType.size * camera.zoom) : objectType.size * camera.zoom;
+        if (look && !isPersonShape(look.shape)) rotation = 0;
+        const glows = skin.style === 'glow';
+        const mini = isMiniShape(objectType.shape);
+        const sign = renderItem.currency ? currencySymbol(renderItem.currency) : '';
+        let color = objectType.color;
+        const tank = route && [graph.getNode(route.target), from].find((n) => n?.kind === 'tank' && tankSettings(n.config).mode === 'stacked');
+        if (tank && !look) {
+          const palette = tankSettings(tank.config);
+          color = palette.segmentColors[renderItem.type] ?? DEFAULT_SEGMENT_COLORS[renderItem.type] ?? color;
+        }
+        let gait: Gait | undefined;
+        if (isPersonShape(objectType.shape)) {
+          // Faces the way it travels, whatever the path's item orientation;
+          // its stride follows the ground covered, so its feet keep pace.
+          rotation = curve.getTangentAngleAtProgress(renderItem.progress) + (renderItem.returning ? Math.PI : 0);
+          const own = itemSeed(renderItem.id);
+          gait = {
+            walk: driver.getWalk(renderItem.id),
+            phase: (renderItem.progress * (floorLayout.getEdgeCurve(renderItem.edgeId)?.totalLength ?? curve.totalLength)) / (objectType.size * STRIDE_PER_SIZE) + own,
+            ms: driver.getClockMs() + own * 7000,
+          };
+          color = personInk(objectType.shape, color, boardTone(canvasTheme.background));
+        }
+        if (glows) {
+          const placed = drawGlow(ctx!, curve, camera, viewport, {
+            bare: mini,
+            light: boardTone(canvasTheme.background).ink !== '#ece7da',
+            itemId: renderItem.id,
+            progress: renderItem.progress,
+            returning: renderItem.returning,
+            split: !!graph.getEdge(renderItem.edgeId)?.exchange,
+            color,
+            size: objectType.size,
+            spread: skin.strokeWidth,
+            look: skin.glowLook,
+            crowd: load.get(renderItem.edgeId),
+          });
+          // A mini item rides its own light, tilted a little by its lane.
+          if ((mini || look) && placed) {
+            drawItemToken(ctx!, placed.head, radius, rotation + placed.lane * 0.18, color, color, objectType.shape, objectType.icon, sign, gait);
+          }
+        } else {
+          drawItemToken(
+            ctx!,
+            screen,
+            radius,
+            rotation,
+            color,
+            darkenHex(color, 0.32),
+            objectType.shape,
+            objectType.icon,
+            sign,
+            gait,
+          );
+        }
         // Valued items show their amount beside the token (Economics,
         // 2026-10-24); label per item.currency, none = numbers only.
-        if (typeof renderItem.value === 'number' && !renderItem.hideValue && camera.zoom >= 0.4) {
+        if (typeof renderItem.value === 'number' && !renderItem.hideValue && camera.zoom >= 0.4 && !(glows && (load.get(renderItem.edgeId) ?? 0) > 3)) {
           const text = formatPeso(renderItem.value, currencySymbol(renderItem.currency));
           const fontPx = Math.max(9, Math.min(16, 11 * camera.zoom));
           ctx!.save();
@@ -1400,7 +2582,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           ctx!.lineJoin = 'round';
           ctx!.lineWidth = 3;
           ctx!.strokeStyle = 'rgba(255,255,255,0.9)';
-          const labelY = screen.y - (objectType.size * camera.zoom) / 2 - 2;
+          const labelY = screen.y - (look ? radius : radius / 2) - 2;
           ctx!.strokeText(text, screen.x, labelY);
           ctx!.fillStyle = '#0f172a';
           ctx!.fillText(text, screen.x, labelY);
@@ -1415,12 +2597,20 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // which is which), and it's never independently selectable
         // (hitTestEdge excludes it — see that function's own comment).
         if (edge.edgeKind === 'dock') continue;
-        const curve = floorLayout.getEdgeCurve(edge.id);
+        const curve = floorLayout.getShownCurve(edge.id);
         if (!curve) continue;
+        ctx!.globalAlpha = baseAlpha * edgeOpacity(edge.id);
         const skin = skinConfig.getEdgeSkin(edge.id);
-        drawPathOver(ctx!, curve, camera, viewport, skin);
-        if (edge.twoWay) drawPathDirectionArrow(ctx!, curve, camera, viewport, true);
-        else if (showPathDirectionRef.current) drawPathDirectionArrow(ctx!, curve, camera, viewport);
+        if (graph.getNode(edge.target)?.kind !== 'progress') paintRoute(edge.id, curve, (path) => drawPathOver(ctx!, path, camera, viewport, skin));
+        const drawn = routeReveal(edge.id);
+        // Arrows wait for the whole route: part of one points nowhere yet.
+        if (!drawn) {
+          if (edge.twoWay || edge.exchange) drawPathDirectionArrow(ctx!, curve, camera, viewport, true);
+          // Each lane of a two-lane route always shows which way it runs.
+          else if (showPathDirectionRef.current || floorLayout.laneProvider(edge.id)) drawPathDirectionArrow(ctx!, curve, camera, viewport);
+        } else if (drawn.entering && drawn.glowTip && drawn.amount > 0) {
+          drawGlowTip(ctx!, camera.worldToScreen(curve.getPointAtProgress(drawn.amount), viewport), skin.color, camera.zoom);
+        }
         if (
           (sel?.type === 'edge' && sel.id === edge.id) ||
           (sel?.type === 'multi' && sel.edgeIds.includes(edge.id))
@@ -1429,12 +2619,14 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         }
       }
 
+      ctx!.globalAlpha = baseAlpha;
+
       // Style-wire drag line when the origin is FLOATING (Falcon,
       // 2026-09-05: permissive start, mirroring sketch-draw) -- the
       // pinned-origin case is handled by the wireFromNodeId block
       // right below via a node-position lookup, which a floating
       // origin has no node to look up.
-      if (pointerMode === 'style-wire' && !wireFromNodeId && styleDrawOrigin && wireCurrentWorld) {
+      if (!clean && pointerMode === 'style-wire' && !wireFromNodeId && styleDrawOrigin && wireCurrentWorld) {
         const headWorld = hoveredAnchor && !hoveredAnchor.occupied ? hoveredAnchor.point : wireCurrentWorld;
         const a = camera.worldToScreen(styleDrawOrigin, viewport);
         const b = camera.worldToScreen(headWorld, viewport);
@@ -1453,7 +2645,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
 
       // Live wire-drag line, drawn under the nodes so the node bodies
       // still read clearly on top of it.
-      if (wireFromNodeId && wireCurrentWorld) {
+      if (!clean && wireFromNodeId && wireCurrentWorld) {
         const fromPos = floorLayout.getNodePosition(wireFromNodeId);
         if (fromPos) {
           const headWorld =
@@ -1486,7 +2678,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // z-order (design doc §4.1, §4.5) so higher zIndex paints last. ---
       const visibleNodes: { node: NodeDef; pos: Point }[] = [];
       for (const node of graph.getAllNodes()) {
-        const pos = floorLayout.getNodePosition(node.id);
+        const pos = floorLayout.getShownPosition(node.id);
         if (!pos) continue;
         if (pos.x < bounds.minX || pos.x > bounds.maxX || pos.y < bounds.minY || pos.y > bounds.maxY) continue;
         visibleNodes.push({ node, pos });
@@ -1497,7 +2689,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // (world space) so every node's live-preview ring below is a
       // cheap containment check, not a re-derivation.
       const marqueeBounds =
-        pointerMode === 'marquee' && marqueeOrigin && marqueeCurrent
+        !clean && pointerMode === 'marquee' && marqueeOrigin && marqueeCurrent
           ? {
               minX: Math.min(marqueeOrigin.x, marqueeCurrent.x),
               maxX: Math.max(marqueeOrigin.x, marqueeCurrent.x),
@@ -1506,9 +2698,44 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
             }
           : null;
 
+      // Reactive characters: every one is read every frame, drawn or not.
+      const characterSources: CharacterSources = {
+        getNode: (id) => graph.getNode(id),
+        getState: (id) => engine.getNodeState(id),
+        getInputEdges: (id) => graph.inputEdges(id),
+        getOutputEdges: (id) => graph.outputEdges(id),
+        getEdge: (id) => graph.getEdge(id),
+      };
+      const moodClock = { tick: engine.getTick(), nowMs: elapsedMs, simMs: driver.getClockMs(), running: driver.isRunning() };
+      const tone = boardTone(CANVAS_THEMES[canvasBackgroundRef.current].background);
+      const nodeFrames = new Map<string, CharacterFrame>();
+      for (const node of graph.getAllNodes()) {
+        const c = skinConfig.getNodeCharacter(node.id);
+        // On a badge the figure is always pencil on the badge's own colour.
+        if (!c) continue;
+        const onBadge = c.badge !== false;
+        const cueState = engine.getNodeState(node.id);
+        const cued = cueState?.cueMood as MoodSetting | undefined;
+        const frame = characters.frame(`n:${node.id}`, c.character, cued ? { ...c, mood: cued } : c, node.id, characterSources, moodClock, onBadge ? undefined : tone, cueGesture(cueState));
+        nodeFrames.set(node.id, frame);
+      }
+      const annotationFrames = new Map<string, CharacterFrame>();
+      for (const a of annotationLayer.getAll()) {
+        if (a.kind !== 'custom' || a.backdrop || !a.customIconId || !(a.reactive || isMultiState(customIconLibrary, a.customIconId))) continue;
+        const cueState = engine.getNodeState(`${ANNOTATION_KEY}${a.id}`);
+        const cued = cueState?.cueMood as MoodSetting | undefined;
+        annotationFrames.set(a.id, characters.frame(`a:${a.id}`, a.customIconId, cued ? { ...a.reactive, mood: cued } : (a.reactive ?? {}), undefined, characterSources, moodClock, a.badge ? undefined : tone, cueGesture(cueState)));
+      }
+
       for (const { node, pos } of visibleNodes) {
         const screen = camera.worldToScreen(pos, viewport);
         const r = NODE_RADIUS * camera.zoom;
+        const look = fadeLook(lookOf(node.id), nodeOpacity(node.id));
+        if (look === null) continue;
+        if (look) beginLayer(look, screen);
+        const pose = floorLayout.getNodePose(node.id);
+        ctx!.save();
+        if (pose) turnAbout(screen, pose);
         const state = engine.getNodeState(node.id) ?? {};
         // 2026-09-10 follow-up (Falcon: "i want the source node to
         // have a set or limited spawn feature like a switch"): once a
@@ -1524,10 +2751,84 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           node.config.spawnLimitEnabled === true &&
           (typeof state.spawnedCount === 'number' ? state.spawnedCount : 0) >=
             (typeof node.config.spawnLimit === 'number' ? node.config.spawnLimit : 0);
-        const isDimmedSource = node.kind === 'source' && (node.config.active === false || spawnLimitReached);
-        drawNode(ctx!, node, state, screen, r, camera.zoom, skinConfig.getNodeIcon(node.id), isDimmedSource);
-        if (skinConfig.getNodeLocked(node.id)) {
+        const switchedOff = state.cueActive === false || (node.kind === 'source' && state.cueActive === undefined && node.config.active === false);
+        const isDimmedSource = switchedOff || (node.kind === 'source' && spawnLimitReached);
+        const nodeIconSkin = skinConfig.getNodeIcon(node.id);
+        // Animated icons (animatedIcons.ts): pick the clip from the
+        // node's own activity, or loop always in 'continuous' mode.
+        // Driven by the sim clock so a paused sim freezes the motion.
+        const iconAnim =
+          nodeIconSkin && isAnimatedIcon(nodeIconSkin.icon)
+            ? nodeIconSkin.animMode === 'continuous'
+              ? iconAnimator.continuous(elapsedMs)
+              : iconAnimator.triggered(node.id, state, elapsedMs)
+            : undefined;
+        if (node.kind === 'tank') {
+          drawTank(ctx!, node, state, screen, camera.zoom, {
+            light: boardTone(canvasTheme.background).ink !== '#ece7da',
+            background: canvasTheme.background,
+            selected: !clean && selectionRef.current?.type === 'node' && selectionRef.current.id === node.id,
+            animator: numberAnimator,
+            elapsedMs,
+          });
+        } else if (node.kind === 'station') {
+          const { sector, takes } = stationSettings(node.config);
+          const money = getBadgeCount(node, state);
+          const picked = !clean && selectionRef.current?.type === 'node' && selectionRef.current.id === node.id;
+          const tone = boardTone(CANVAS_THEMES[canvasBackgroundRef.current].background);
+          if (sector === 'elevator') {
+            const wall = wallsOf(commuteBoard().stations).find((w) => w.id === node.id)!;
+            drawShaft(ctx!, camera.worldToScreen(wall, viewport), wall.w * camera.zoom, wall.h * camera.zoom, camera.zoom, tone, picked);
+          } else if (sector === 'agricultural' && skyCityRef.current) {
+            drawPlot(ctx!, screen, STATION_W, STATION_H, camera.zoom, tone, '', picked);
+          } else if (sector === 'storage') {
+            const stock = stationOutbox(state);
+            const { capacity } = storageSettings(node.config);
+            drawStation(ctx!, screen, camera.zoom, {
+              title: 'STORAGE',
+              held: `${stock.length} / ${capacity}`,
+              sector,
+              color: sectorInfo(sector).color,
+              tone,
+              selected: picked,
+              fill: stock.length / capacity,
+              money: !!stock[0]?.value,
+            });
+          } else drawStation(ctx!, screen, camera.zoom, {
+            title: sectorInfo(sector).label.toUpperCase(),
+            held: takes === 'money' ? String(money ?? '') : takes === 'goods' ? `${stationGoods(state)} in stock` : '',
+            sector,
+            color: sectorInfo(sector).color,
+            tone: boardTone(CANVAS_THEMES[canvasBackgroundRef.current].background),
+            selected: !clean && selectionRef.current?.type === 'node' && selectionRef.current.id === node.id,
+          });
+        } else {
+          drawNode(
+            ctx!,
+            node,
+            state,
+            screen,
+            r,
+            camera.zoom,
+            nodeIconSkin,
+            isDimmedSource,
+            !clean && showNodeWarningsRef.current && node.config.showWarning !== false,
+            iconAnim,
+            !clean,
+            nodeCharacterArt(node.id, nodeFrames, screen),
+            { animator: numberAnimator, elapsedMs },
+          );
+        }
+        if (!clean && skinConfig.getNodeLocked(node.id)) {
           drawNodeLockBadge(ctx!, screen, r, camera.zoom);
+        }
+        if (node.kind === 'agent') {
+          const book = marketRoute(graph.outputEdges(node.id), (id) => graph.getNode(id), (id) => graph.outputEdges(id))?.book;
+          const bookState = book && (engine.getNodeState(book.id) ?? {});
+          const view = marginView(node, state, bookState?.market as Market | undefined, (id) => graph.getNode(id), (id) => engine.getNodeState(id));
+          const liquidation = state.liquidation as Liquidation | undefined;
+          const margin = view.borrowed > 0 || liquidation ? { view, liquidation, elapsedMs } : undefined;
+          drawAgentReadout(ctx!, node, state, book && { node: book, state: bookState! }, screen, r, camera.zoom, margin, { animator: numberAnimator, elapsedMs });
         }
         // Account (2026-10-24): "reveal obligations" -- a pill beside
         // each wired output port with what that port must pay, red
@@ -1636,37 +2937,231 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         if ((sel?.type === 'node' && sel.id === node.id) || isMultiSelected || inMarquee) {
           drawNodeSelectionRing(ctx!, screen, r, camera.zoom);
         }
+        ctx!.restore();
+        endLayer();
+      }
+
+      // Arrival pulses, over the nodes that just took an item in.
+      for (const pulse of driver.getArrivalPulses()) {
+        const pos = floorLayout.getShownPosition(pulse.nodeId);
+        if (!pos || revealOf(pulse.nodeId) || nodeOpacity(pulse.nodeId) <= 0) continue;
+        drawArrivalPulse(ctx!, camera.worldToScreen(pos, viewport), NODE_RADIUS * camera.zoom * (floorLayout.getNodePose(pulse.nodeId)?.scale ?? 1), pulse.age, ORDER_COLORS[pulse.type] ?? objectRegistry.resolve(pulse.type).color);
       }
 
       // --- Annotations (INSERT tab, Falcon 2026-09-09): free-
       // floating icon+label markers, no simulation meaning -- drawn
       // on top of nodes/paths/sketches so they always read clearly. ---
-      const overlayClockSec = overlayClock.getElapsedSec();
-      for (const annotation of annotationLayer.getAll()) {
-        // Falcon, 2026-09-16 ("the text like overlays with
-        // timeframe"): 'screen' anchors to a fixed 0..1 fraction of
-        // the CURRENT viewport (immune to pan/zoom, good for a
-        // caption/title card); 'world' (default, unchanged) keeps the
-        // original camera-projected point.
-        const screen =
-          annotation.anchorMode === 'screen'
-            ? { x: annotation.position.x * viewport.width, y: annotation.position.y * viewport.height }
-            : camera.worldToScreen(annotation.position, viewport);
-        const isSelected = sel?.type === 'annotation' && sel.id === annotation.id;
-        // Outside its own startTimeSec/endTimeSec window: still drawn
-        // (findable/editable while scrubbing) but heavily dimmed
-        // rather than hidden outright -- see
-        // ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA's own doc comment.
-        const timeframeVisible = isWithinAnnotationTimeframe(annotation, overlayClockSec);
+      // Board annotations first, in world space; screen overlays on top,
+      // laid out inside the export frame and untouched by the camera.
+      const exportRect = exportFrame(viewport.width, viewport.height, frameRatioRef.current);
+      const all = annotationLayer.getAll().map(shownAnnotation);
+      // Scenery people go under the other annotations, as one layer.
+      const scenery = all.filter((a) => a.walkway || a.office);
+      const board = commuteBoard();
+      if (scenery.length > 0 || board.stations.length > 0) {
+        const shown = new Map(scenery.flatMap((a) => {
+          const display = displayOf(a);
+          return display ? [[a.id, (display.dimmed ? ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA : 1) * (lookOf(`${ANNOTATION_KEY}${a.id}`)?.alpha ?? 1)] as const] : [];
+        }));
+        const visible = scenery.filter((a) => shown.has(a.id));
+        const picked = sel?.type === 'annotation' ? sel.id : undefined;
+        const lines = commuteLines(board);
+        // People are drawn a tick behind, like the items on the routes.
+        const actors = commuteActors(board, engine.getWorkers(), driver.getClockMs() / tickIntervalMs - 1, tickSec);
+        const tracks = visible.filter((a) => a.walkway).map((a) => trackOf(asWalkway(a)));
+        const commute = {
+          actors,
+          doors: [...sharedDoors(wallsOf(board.stations.filter((s) => !isGone(s.id)))), ...tracks.filter((t) => !clean || t.walkway.showInVideo).flatMap((t) => t.doors)],
+          walls: wallsOf(board.stations.filter((s) => !isGone(s.id))),
+          lifts: piecesOf(board.stations.filter((s) => !isGone(s.id))).flatMap((p) => {
+            if (!p.lift) return [];
+            const { rooms } = shaftOf(p, piecesOf(board.stations));
+            return [{ id: p.id, x: p.position.x, ground: Math.max(p.position.y, ...rooms.map((r) => r.position.y)) + STATION_H / 2 - FLOOR_INSET }];
+          }),
+          walkwayIds: new Set(lines.map((l) => l.walkway.id)),
+          officeIds: new Set<string>(),
+        };
+        drawCrowd(ctx!, tracks.map((t) => t.walkway), visible.filter((a) => a.office).map(asOffice), driver.getClockMs() / 1000, {
+          toScreen: (p) => camera.worldToScreen(p, viewport),
+          zoom: camera.zoom,
+          tone: boardTone(CANVAS_THEMES[canvasBackgroundRef.current].background),
+          clean,
+          selectedId: clean ? undefined : picked,
+          alphaOf: (id) => shown.get(id) ?? 1,
+        }, commute);
+        const line = visible.find((a) => a.id === picked && a.walkway);
+        if (line && !clean) {
+          ctx!.save();
+          for (const handle of walkwayHandles(line)) {
+            ctx!.beginPath();
+            ctx!.arc(handle.at.x, handle.at.y, handle.insert ? 4 : 6.5, 0, Math.PI * 2);
+            ctx!.fillStyle = handle.insert ? '#93c5fd' : '#ffffff';
+            ctx!.strokeStyle = '#2563eb';
+            ctx!.lineWidth = 2;
+            ctx!.fill();
+            ctx!.stroke();
+          }
+          ctx!.restore();
+        }
+      }
+      const onBoard = inDrawOrder(all.filter((a) => !a.backdrop && !a.walkway && !a.office && a.anchorMode !== 'screen'));
+      const ordered = [...onBoard, ...inDrawOrder(all.filter((a) => !a.backdrop && a.anchorMode === 'screen'))];
+      // Pictures start loading as soon as they are on the board, not when
+      // their moment arrives.
+      for (const a of all) if (a.media) mediaStore.status(a.media);
+      // The selected backdrop's outline sits above the board so it can be seen.
+      const picked = sel?.type === 'annotation' ? annotationLayer.get(sel.id) : undefined;
+      if (picked?.backdrop && displayOf(picked)) {
+        const box = backdropRect(picked);
+        const at = camera.worldToScreen({ x: box.x, y: box.y }, viewport);
+        const w = box.w * camera.zoom;
+        const h = box.h * camera.zoom;
         ctx!.save();
-        if (!timeframeVisible) ctx!.globalAlpha = ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA;
+        // White under blue dashes, so the frame reads on light and dark boards.
+        ctx!.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx!.lineWidth = 3.5;
+        ctx!.strokeRect(at.x, at.y, w, h);
+        ctx!.setLineDash([8, 5]);
+        ctx!.strokeStyle = picked.backdrop.locked ? '#f59e0b' : '#2563eb';
+        ctx!.lineWidth = 2;
+        ctx!.strokeRect(at.x, at.y, w, h);
+        ctx!.restore();
+        if (!picked.backdrop.locked) {
+          for (const corner of CORNERS) drawCardHandle(ctx!, camera.worldToScreen(cornerPoint(box, corner), viewport), BACKDROP_HANDLE_SCALE);
+        }
+      }
+      // The spotlight dims the board but never the captions on screen, nor
+      // the callout rings, which are there to draw the eye.
+      const bright = (a: Annotation): boolean => a.kind === 'callout' || !!a.aboveSpotlight;
+      const underSpotlight = onBoard.filter((a) => !bright(a));
+      const profileAnnotations = performance.now();
+      for (const annotation of [...underSpotlight, null, ...onBoard.filter(bright), ...ordered.slice(onBoard.length)]) {
+        endLayer(); // the previous annotation's
+        if (!annotation) {
+          drawSceneSpotlight();
+          continue;
+        }
+        const onScreen = annotation.anchorMode === 'screen';
+        // A picture or icon well outside the camera costs nothing: it is not
+        // even timed. (Text and media can be large, so they always go on.)
+        if (!onScreen && annotation.kind === 'custom' && offCamera(annotation.position, (annotation.iconSize ?? ANNOTATION_ICON_SIZE) * (annotationPoses.get(annotation.id)?.scale ?? 1), bounds)) continue;
+        // Plain text boxes too: sized generously from their longest line, so a box that could still reach the view is kept.
+        if (!onScreen && annotation.kind === 'text' && !annotation.bindNodeId && annotation.label && offCamera(annotation.position, textReach(annotation.label, annotation.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE), bounds)) continue;
+        const screen = onScreen ? screenPoint(exportRect, annotation.position) : camera.worldToScreen(annotation.position, viewport);
+        /** Screen pixels per annotation size unit. */
+        const zoom = onScreen ? screenScale(exportRect) : camera.zoom;
+        const isSelected = sel?.type === 'annotation' && sel.id === annotation.id;
+        // Off its time window: hidden during playback, Preview and export,
+        // faint while editing a paused board.
+        const display = displayOf(annotation);
+        if (!display) continue;
+        // Recordings also leave out what only exists to stay findable
+        // while editing: empty text boxes, missing images.
+        if (
+          clean &&
+          ((annotation.kind === 'text' && !annotation.label && !annotation.bindNodeId) ||
+            (annotation.kind === 'custom' && !(annotation.customIconId && findPicture(customIconLibrary, annotation.customIconId))))
+        ) {
+          continue;
+        }
+        const pose = annotationPoses.get(annotation.id);
+        const revealLook = fadeLook(lookOf(`${ANNOTATION_KEY}${annotation.id}`), pose ? shownOpacity(pose.opacity) : 1);
+        if (revealLook === null) continue;
+        // A caption on screen is laid out away from its anchor point.
+        const captionBox = (revealLook || pose) && onScreen && annotation.kind === 'text' ? captionLayout(annotation)?.box : undefined;
+        const pivot = captionBox ? { x: captionBox.x + captionBox.w / 2, y: captionBox.y + captionBox.h / 2 } : screen;
+        if (revealLook) beginLayer(revealLook, pivot);
+        ctx!.save();
+        if (display.dimmed) ctx!.globalAlpha = ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA;
+        if (pose) turnAbout(pivot, pose);
+
+        if (annotation.kind === 'callout' && annotation.callout) {
+          const ring = annotation.callout;
+          const live = overlayClock.isPlaying() || previewRef.current || captureRef.current !== null;
+          const state = calloutFrame(annotation, ring, overlayClock.getElapsedSec(), live);
+          const points = calloutPath(ring, annotation.id, state.progress);
+          if (points.length > 1 && state.alpha > 0) {
+            ctx!.save();
+            ctx!.globalAlpha *= state.alpha;
+            ctx!.strokeStyle = ring.strokeColor;
+            ctx!.lineWidth = Math.max(1, ring.strokeWidth * zoom);
+            ctx!.lineCap = 'round';
+            ctx!.lineJoin = 'round';
+            ctx!.shadowColor = ring.strokeColor;
+            ctx!.shadowBlur = ring.strokeWidth * zoom * 1.5;
+            ctx!.beginPath();
+            points.forEach((p, i) => (i === 0 ? ctx!.moveTo(screen.x + p.x * zoom, screen.y + p.y * zoom) : ctx!.lineTo(screen.x + p.x * zoom, screen.y + p.y * zoom)));
+            ctx!.stroke();
+            ctx!.restore();
+          }
+          if (isSelected) {
+            ctx!.setLineDash([4, 3]);
+            ctx!.strokeStyle = 'rgba(37, 99, 235, 0.85)';
+            ctx!.lineWidth = 1.5;
+            ctx!.strokeRect(screen.x - ring.radiusX * zoom, screen.y - ring.radiusY * zoom, ring.radiusX * 2 * zoom, ring.radiusY * 2 * zoom);
+          }
+          ctx!.restore(); // outer per-annotation timeframe-alpha wrapper
+          continue;
+        }
+
+        if (annotation.kind === 'frame' && annotation.frame) {
+          const f = annotation.frame;
+          const media = annotation.media;
+          const picture = media ? mediaStore.picture(media, Math.max(0, overlayClock.getElapsedSec()), overlayClock.isRolling()) : null;
+          const missing = media && !clean ? (mediaStore.status(media) === 'missing' ? `Not found: ${media.name}` : 'Loading…') : undefined;
+          ctx!.save();
+          ctx!.translate(screen.x, screen.y);
+          ctx!.rotate((f.rotation * Math.PI) / 180);
+          ctx!.scale(zoom, zoom);
+          drawFrame(ctx!, f, picture, clean ? undefined : media ? missing : 'No picture');
+          drawFrameCaption(ctx!, f, annotation.label ?? '', boardTone(CANVAS_THEMES[canvasBackgroundRef.current].background).ink);
+          ctx!.restore();
+          ctx!.restore(); // outer per-annotation timeframe-alpha wrapper
+          continue;
+        }
+
+        if (annotation.kind === 'media' && annotation.media) {
+          const media = annotation.media;
+          const live = overlayClock.isPlaying() || previewRef.current || captureRef.current !== null;
+          const state = mediaFrame(annotation, media, overlayClock.getElapsedSec(), live);
+          const picture = mediaStore.picture(media, state.localSec, overlayClock.isRolling());
+          const w = media.width * zoom;
+          const h = (media.width / media.aspect) * zoom;
+          const x0 = screen.x - w / 2;
+          const y0 = screen.y - h / 2;
+          const corner = Math.min(w, h) * 0.04;
+          ctx!.save();
+          ctx!.globalAlpha *= state.alpha;
+          if (picture && picture.width > 0) {
+            ctx!.beginPath();
+            ctx!.roundRect(x0, y0, w, h, corner);
+            ctx!.clip();
+            ctx!.drawImage(picture.source, x0, y0, w, h);
+          } else if (!clean) {
+            const missing = mediaStore.status(media) === 'missing';
+            ctx!.fillStyle = 'rgba(31, 36, 48, 0.12)';
+            ctx!.fillRect(x0, y0, w, h);
+            ctx!.fillStyle = missing ? 'rgba(200, 60, 60, 0.95)' : 'rgba(31, 36, 48, 0.7)';
+            ctx!.font = `600 ${Math.max(9, Math.min(w / 14, 16))}px system-ui, sans-serif`;
+            ctx!.textAlign = 'center';
+            ctx!.textBaseline = 'middle';
+            ctx!.fillText(missing ? `Not found: ${media.name}` : 'Loading…', screen.x, screen.y, w - 8);
+          }
+          ctx!.restore();
+          if (isSelected) {
+            ctx!.setLineDash([4, 3]);
+            ctx!.strokeStyle = 'rgba(37, 99, 235, 0.85)';
+            ctx!.lineWidth = 2;
+            ctx!.strokeRect(x0 - 3, y0 - 3, w + 6, h + 6);
+          }
+          ctx!.restore(); // outer per-annotation timeframe-alpha wrapper
+          continue;
+        }
 
         if (annotation.kind === 'calendar') {
           const { w: cw, h: ch } = calendarSize(annotation);
-          // Screen-anchored: fixed on-screen size, immune to zoom.
-          const calScale = annotation.anchorMode === 'screen' ? 1 : camera.zoom;
-          const w = cw * calScale;
-          const h = ch * calScale;
+          const w = cw * zoom;
+          const h = ch * zoom;
           const x0 = screen.x - w / 2;
           const y0 = screen.y - h / 2;
           const day = engine.getDay();
@@ -1721,22 +3216,60 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           // glyph/badge at all -- an empty one still renders a faint
           // "Text" placeholder so a freshly-dropped box is findable
           // and clickable before anything's been typed into it.
-          const hasLabel = !!annotation.label;
-          const text = hasLabel ? annotation.label! : 'Text';
+          const bound = boundReadout(annotation);
+          const hasLabel = !!annotation.label || !!bound;
+          const caption = onScreen ? captionLayout(annotation) : undefined;
           ctx!.save();
-          ctx!.font = annotationFont(annotation, camera.zoom);
+          const fontPx = caption ? caption.fontPx : Math.max(4, (annotation.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE) * camera.zoom);
+          ctx!.font = annotationFont(annotation, fontPx / (annotation.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE));
           ctx!.textAlign = 'center';
           ctx!.textBaseline = 'middle';
           ctx!.fillStyle = hasLabel ? (annotation.color ?? ANNOTATION_DEFAULT_COLOR) : 'rgba(31, 36, 48, 0.4)';
-          ctx!.fillText(text, screen.x, screen.y);
+          const lines = caption ? caption.lines : [hasLabel ? captionText(annotation) : 'Text'];
+          const lineHeight = caption ? caption.lineHeight : fontPx;
+          const centre = caption
+            ? { x: caption.box.x + caption.box.w / 2, y: caption.box.y + caption.box.h / 2 }
+            : screen;
+          // Enter/exit animation: alpha / slide / pop / typewriter on top
+          // of the normal draw.
+          const anim = display.anim;
+          // Number animation (numberAnimator.ts): a bound number counts, and a
+          // Timeline cue pops the whole caption.
+          const capKey = `cap:${annotation.id}`;
+          const capStyle = numberStyleOf(annotation.numberStyle);
+          numberAnimator.syncCue(capKey, engine.getNodeState(`${ANNOTATION_KEY}${annotation.id}`), elapsedMs, capStyle);
+          if (bound) numberAnimator.syncValue(capKey, bound.value, elapsedMs, capStyle);
+          const popScale = numberAnimator.popScale(capKey, elapsedMs);
+          if (popScale !== 1) {
+            ctx!.save();
+            ctx!.translate(centre.x, centre.y);
+            ctx!.scale(popScale, popScale);
+            ctx!.translate(-centre.x, -centre.y);
+          }
+          if (anim === TEXT_ANIM_VISIBLE) {
+            drawCaptionLines(lines, centre, lineHeight, 1, annotation, bound, elapsedMs);
+          } else if (anim.alpha > 0 && anim.scale > 0 && anim.chars > 0) {
+            ctx!.save();
+            ctx!.globalAlpha *= anim.alpha;
+            ctx!.translate(centre.x, centre.y + anim.dyEm * fontPx);
+            ctx!.scale(anim.scale, anim.scale);
+            drawCaptionLines(lines, { x: 0, y: 0 }, lineHeight, anim.chars, annotation, bound, elapsedMs);
+            ctx!.restore();
+          }
+          if (popScale !== 1) ctx!.restore();
           if (isSelected) {
-            const metrics = ctx!.measureText(text);
-            const w = metrics.width + 14;
-            const h = 22;
+            const box = caption
+              ? caption.box
+              : { x: screen.x - ctx!.measureText(lines[0]!).width / 2, y: screen.y - 11, w: ctx!.measureText(lines[0]!).width, h: 22 };
             ctx!.setLineDash([4, 3]);
             ctx!.strokeStyle = 'rgba(37, 99, 235, 0.85)';
             ctx!.lineWidth = 1.5;
-            ctx!.strokeRect(screen.x - w / 2, screen.y - h / 2, w, h);
+            ctx!.strokeRect(box.x - 7, box.y, box.w + 14, box.h);
+            if (caption) {
+              ctx!.setLineDash([]);
+              ctx!.fillStyle = '#2563eb';
+              for (const p of Object.values(captionHandles(box))) ctx!.fillRect(p.x - 4, p.y - 4, 8, 8);
+            }
           }
           ctx!.restore();
           ctx!.restore(); // outer per-annotation timeframe-alpha wrapper
@@ -1744,13 +3277,14 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         }
 
         if (annotation.kind === 'custom') {
-          const entry = annotation.customIconId ? customIconLibrary.get(annotation.customIconId) : undefined;
-          const r = (annotation.iconSize ?? ANNOTATION_ICON_SIZE) * camera.zoom * 0.5;
+          const entry = annotation.customIconId ? findPicture(customIconLibrary, annotation.customIconId) : undefined;
+          const character = annotationFrames.get(annotation.id);
+          const r = (annotation.iconSize ?? ANNOTATION_ICON_SIZE) * zoom * 0.5;
           ctx!.save();
           // Falcon, 2026-09-09 ("toggle icon badge (off by default)"):
           // an opt-in filled circle behind the image, same idea as the
           // icon-kind badge below -- off unless the annotation says so.
-          if (annotation.badge) {
+          if (annotation.badge && !character) {
             const badgeColor = annotation.badgeColor ?? '#ffffff';
             ctx!.beginPath();
             ctx!.arc(screen.x, screen.y, r, 0, Math.PI * 2);
@@ -1760,8 +3294,12 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
             ctx!.lineWidth = 1.5;
             ctx!.stroke();
           }
-          if (entry) {
-            const img = getCustomIconImage(entry.id, entry.dataUrl);
+          if (character) {
+            // The badge is tinted by mood unless a colour of its own was picked.
+            const tint = annotation.badge ? (annotation.badgeColor && annotation.badgeColor !== '#ffffff' ? annotation.badgeColor : MOOD_BADGE[character.mood]) : undefined;
+            drawCharacter(ctx!, character, screen.x, screen.y, r * 2, tint);
+          } else if (entry) {
+            const img = pictureImage(entry.id, entry.dataUrl);
             if (img.complete && img.naturalWidth > 0) {
               // Fit the image inside the same circular footprint an
               // icon annotation uses, preserving aspect ratio rather
@@ -1770,7 +3308,11 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
               const boxSize = r * 1.6;
               const w = aspect >= 1 ? boxSize : boxSize * aspect;
               const h = aspect >= 1 ? boxSize / aspect : boxSize;
-              ctx!.drawImage(img, screen.x - w / 2, screen.y - h / 2, w, h);
+              // The bitmap is made at the size it lands in real pixels: the canvas is
+              // scaled (display scaling, export size), and sizing by w alone blurs text.
+              const m = ctx!.getTransform();
+              const px = Math.hypot(m.a, m.b) || 1;
+              ctx!.drawImage(clean ? rasterOf(entry.id, img, w * px, h * px) : img, screen.x - w / 2, screen.y - h / 2, w, h);
             } else {
               // Still loading -- a faint placeholder ring so the drop
               // isn't invisible for the one/two frames before the
@@ -1807,14 +3349,14 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
             ctx!.stroke();
           }
           if (annotation.label) {
-            ctx!.font = annotationFont(annotation, camera.zoom);
+            ctx!.font = annotationFont(annotation, zoom);
             ctx!.textAlign = 'center';
             ctx!.textBaseline = 'top';
             const labelY = screen.y + r + 4;
             const metrics = ctx!.measureText(annotation.label);
             const padX = 4;
             const padY = 2;
-            const lineH = (annotation.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE) * camera.zoom + padY * 2;
+            const lineH = (annotation.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE) * zoom + padY * 2;
             ctx!.fillStyle = 'rgba(255, 255, 255, 0.9)';
             ctx!.fillRect(screen.x - metrics.width / 2 - padX, labelY - 1, metrics.width + padX * 2, lineH);
             ctx!.fillStyle = annotation.color ?? ANNOTATION_DEFAULT_COLOR;
@@ -1826,7 +3368,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         }
 
         const icon = annotation.icon ?? 'marker';
-        const r = (annotation.iconSize ?? ANNOTATION_ICON_SIZE) * camera.zoom * 0.5;
+        const r = (annotation.iconSize ?? ANNOTATION_ICON_SIZE) * zoom * 0.5;
         ctx!.save();
         // Falcon, 2026-09-09: the white-fill + colored-ring "badge"
         // that used to sit behind every built-in glyph was dropped as
@@ -1847,7 +3389,11 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         }
         ctx!.fillStyle = ANNOTATION_ICON_COLOR[icon];
         ctx!.strokeStyle = ANNOTATION_ICON_COLOR[icon];
+        // Free-floating annotations have no node logic behind them, so
+        // animated icons just loop (same sim-driven clock).
+        if (isAnimatedIcon(icon)) setIconAnimContext({ timeMs: elapsedMs, phaseMs: elapsedMs, clip: 'working' });
         annotationIcons[icon](ctx!, screen.x, screen.y, r * 1.6);
+        resetIconAnimContext();
         if (isSelected) {
           ctx!.beginPath();
           ctx!.arc(screen.x, screen.y, r + 4, 0, Math.PI * 2);
@@ -1856,14 +3402,14 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           ctx!.stroke();
         }
         if (annotation.label) {
-          ctx!.font = annotationFont(annotation, camera.zoom);
+          ctx!.font = annotationFont(annotation, zoom);
           ctx!.textAlign = 'center';
           ctx!.textBaseline = 'top';
           const labelY = screen.y + r + 4;
           const metrics = ctx!.measureText(annotation.label);
           const padX = 4;
           const padY = 2;
-          const lineH = (annotation.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE) * camera.zoom + padY * 2;
+          const lineH = (annotation.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE) * zoom + padY * 2;
           ctx!.fillStyle = 'rgba(255, 255, 255, 0.9)';
           ctx!.fillRect(screen.x - metrics.width / 2 - padX, labelY - 1, metrics.width + padX * 2, lineH);
           ctx!.fillStyle = annotation.color ?? ANNOTATION_DEFAULT_COLOR;
@@ -1873,9 +3419,43 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         ctx!.restore(); // outer per-annotation timeframe-alpha wrapper
       }
 
+      endLayer();
+      const profileAnnotationsEnd = performance.now();
+      mediaStore.endFrame();
+
+      // The selected media frame's outline and handles, over everything.
+      const framed = clean || previewRef.current ? undefined : selectedFrame();
+      if (framed) {
+        const { centre, angle, pxPerUnit } = frameView(framed);
+        const { corners, rotate, top } = frameHandles(centre, (framed.frame!.width * pxPerUnit) / 2, (framed.frame!.height * pxPerUnit) / 2, angle);
+        ctx!.save();
+        ctx!.strokeStyle = 'rgba(37, 99, 235, 0.9)';
+        ctx!.lineWidth = 1.5;
+        ctx!.setLineDash([4, 3]);
+        ctx!.beginPath();
+        corners.forEach((p, i) => (i === 0 ? ctx!.moveTo(p.x, p.y) : ctx!.lineTo(p.x, p.y)));
+        ctx!.closePath();
+        ctx!.stroke();
+        ctx!.setLineDash([]);
+        ctx!.beginPath();
+        ctx!.moveTo(top.x, top.y);
+        ctx!.lineTo(rotate.x, rotate.y);
+        ctx!.stroke();
+        ctx!.fillStyle = '#ffffff';
+        for (const p of corners) {
+          ctx!.fillRect(p.x - 4.5, p.y - 4.5, 9, 9);
+          ctx!.strokeRect(p.x - 4.5, p.y - 4.5, 9, 9);
+        }
+        ctx!.beginPath();
+        ctx!.arc(rotate.x, rotate.y, 5.5, 0, Math.PI * 2);
+        ctx!.fill();
+        ctx!.stroke();
+        ctx!.restore();
+      }
+
       // FBP014 (2026-09-05): the marquee rectangle itself, drawn last
       // so it reads on top of everything while the drag is live.
-      if (marqueeOrigin && marqueeCurrent) {
+      if (!clean && marqueeOrigin && marqueeCurrent) {
         const a = camera.worldToScreen(marqueeOrigin, viewport);
         const b = camera.worldToScreen(marqueeCurrent, viewport);
         const x = Math.min(a.x, b.x);
@@ -1898,7 +3478,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // draws the full line + readout; otherwise, while just armed and
       // idle, only a small hover marker shows where the next click
       // would land (mirrors sketch-draw's own hover preview).
-      if (pointerMode === 'measure-draw' && measureOrigin && measureCurrent) {
+      if (clean) {
+        // no measuring or docking readouts in a recording
+      } else if (pointerMode === 'measure-draw' && measureOrigin && measureCurrent) {
         drawMeasureLine(ctx!, camera, viewport, measureOrigin, measureCurrent);
       } else if (measureArmedRef.current && measureHoverSnap) {
         drawMeasureSnapMarker(ctx!, camera.worldToScreen(measureHoverSnap.point, viewport), camera.zoom, measureHoverSnap.kind);
@@ -1907,13 +3489,33 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // Live dock-gap readout (Falcon, 2026-09-14) -- a small floating
       // label near the dragged node, independent of whether the
       // measure tool is armed at all.
-      if (dockGapHud) {
+      if (!clean && dockGapHud) {
         drawDockGapHud(ctx!, dockGapHud.screenPoint, dockGapHud.gapWorld);
       }
 
-      raf = requestAnimationFrame(frame);
+      if (offlineRef.current) {
+        drawProfile.frames += 1;
+        drawProfile.totalMs += performance.now() - profileStart;
+        drawProfile.appMs += profileAfterApp - profileStart;
+        drawProfile.annotationsMs += profileAnnotationsEnd - profileAnnotations;
+      }
+      if (!offlineRef.current) raf = requestAnimationFrame(frame);
     }
     raf = requestAnimationFrame(frame);
+    // Fast offline export drives `frame` by hand with a virtual clock.
+    offlineControlRef.current = {
+      pause: () => {
+        offlineRef.current = true;
+        cancelAnimationFrame(raf);
+        driver.restartClock();
+      },
+      step: (ms) => frame(ms),
+      resume: () => {
+        offlineRef.current = false;
+        cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(frame);
+      },
+    };
 
     // --- Pointer interaction state machine ---
     // A click (movement under the threshold) selects/deselects or
@@ -1928,6 +3530,11 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       | 'edge-down'
       | 'sketch-down'
       | 'sketch-move'
+      | 'caption-resize'
+      | 'backdrop-resize'
+      | 'frame-drag'
+      | 'layout-move'
+      | 'blocked'
       | 'annotation-down'
       | 'annotation-move'
       | 'wire'
@@ -1937,8 +3544,13 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       | 'sketch-draw'
       | 'marquee'
       | 'reshape'
-      | 'measure-draw';
+      | 'measure-draw'
+      | 'card-resize'
+      | 'walkway-point';
     let pointerMode: PointerMode = 'idle';
+    let layoutDrag: { grabbed: NodeId; origin: Point; items: Map<string, Point> } | undefined;
+    let walkwayDrag: { id: string; index: number; insert: boolean } | undefined;
+    let resizeCardId: NodeId | undefined;
     let dragOriginScreen: { x: number; y: number } | null = null;
     let dragLastScreen: { x: number; y: number } | null = null;
     let pendingNodeHitId: NodeId | undefined;
@@ -2027,6 +3639,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     // does, hard-blocked as a whole (never partially applied) exactly
     // like a single node hitting wouldOverlap.
     let groupMoveActive = false;
+    /** The homes and elevators being dragged, as they were. */
+    let buildingDrag: Map<NodeId, Piece> | undefined;
     let groupOriginalPositions: Map<NodeId, Point> | null = null;
     // FBP016 (2026-09-06): Move/Rotate's own drag state -- which
     // selection is being reshaped, its ORIGINAL interior points and
@@ -2062,12 +3676,118 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     // same "propose, never mutate" split as everything else here.
     let dockGapHud: { screenPoint: Point; gapWorld: number } | undefined;
 
+    let backdropResize: { id: string; corner: Corner; box: Box } | undefined;
+    /** The resize corner under a resting pointer, for the cursor. */
+    let hoveredCorner: Corner | undefined;
+    /** The media frame handle under a resting pointer, or being dragged. */
+    let hoveredFrameHandle: 'resize' | 'rotate' | undefined;
+    let frameDrag:
+      | { id: string; mode: 'resize' | 'rotate' | 'pan'; centre: Point; startDistance: number; startAngle: number; start: FrameSettings; startScale: number; startTurn: number; last: Point }
+      | undefined;
+
+    let captionResize:
+      | { id: string; handle: 'width' | 'size'; centre: Point; startDistance: number; startFontSize: number }
+      | undefined;
+
+    /** The other nodes a drag of this one takes along. */
+    function movingWith(nodeId: NodeId): NodeId[] {
+      const sel = selectionRef.current;
+      if (sel?.type === 'multi' && sel.nodeIds.includes(nodeId)) return sel.nodeIds;
+      return dockChainNodeIds(nodeId);
+    }
+
+    /** Starts moving nodes within the scene layout being edited. */
+    function beginLayoutMove(nodeId: NodeId): void {
+      const items = new Map<string, Point>();
+      for (const id of [nodeId, ...movingWith(nodeId)]) {
+        const at = floorLayout.getShownPosition(id);
+        if (at && graph.getNode(id)?.kind !== 'station') items.set(id, { ...at });
+      }
+      if (!items.has(nodeId)) {
+        onConnectionRejectedRef.current?.('Chambers cannot be moved by a scene layout.');
+        pointerMode = 'blocked';
+        return;
+      }
+      const origin = toWorld(dragOriginScreen!.x, dragOriginScreen!.y);
+      layoutDrag = { grabbed: nodeId, origin, items };
+      pointerMode = 'layout-move';
+    }
+
+    function beginAnnotationPress(id: string, e: PointerEvent): void {
+      const a = annotationLayer.get(id);
+      if (!a) return;
+      pointerMode = 'annotation-down';
+      pendingAnnotationHitId = id;
+      annotationMoveOriginWorld = toWorld(e.clientX, e.clientY);
+      annotationMoveOriginScreenLocal = toCanvasLocal(e.clientX, e.clientY);
+        // Living motion is not part of where it is.
+        annotationMoveOriginalPosition = isEditingLayout() || sceneAnnotations.has(a.id) ? shownAnnotation(a).position : a.position;
+      // A caption is dragged from where it is actually drawn, which differs
+      // from its stored anchor under a preset or the safe margins.
+      if (a.anchorMode === 'screen' && a.kind === 'text') {
+        const { box } = captionLayout(shownAnnotation(a));
+        annotationMoveOriginalPosition = frameFraction(currentFrame(), { x: box.x + box.w / 2, y: box.y + box.h / 2 });
+      }
+    }
+
     function onPointerDown(e: PointerEvent): void {
       dragOriginScreen = { x: e.clientX, y: e.clientY };
       dragLastScreen = { x: e.clientX, y: e.clientY };
       canvas!.setPointerCapture(e.pointerId);
+      // A gesture works against a camera that holds still.
+      zoomEaseRef.current.cancel();
+      directorRef.current.release();
+
+      if (previewRef.current) {
+        pointerMode = 'pan';
+        return;
+      }
 
       const worldPoint = toWorld(e.clientX, e.clientY);
+      layoutDrag = undefined;
+
+      // So do the selected media frame's, and Alt-drag moves its picture.
+      frameDrag = undefined;
+      const framed = e.button === 0 ? selectedFrame() : undefined;
+      if (framed) {
+        const local = toCanvasLocal(e.clientX, e.clientY);
+        const mode = hitFrameHandle(framed, local) ?? (e.altKey && hitFrame(framed, local) ? ('pan' as const) : undefined);
+        if (mode) {
+          // A turn or size set by a scene layout is changed in layout editing.
+          if (mode !== 'pan' && !isEditingLayout() && sceneAnnotations.has(framed.id)) {
+            onConnectionRejectedRef.current?.(POSED_BOARD_MESSAGE);
+            pointerMode = 'blocked';
+            return;
+          }
+          const { centre } = frameView(framed);
+          const pose = annotationPoses.get(framed.id);
+          frameDrag = {
+            id: framed.id,
+            mode,
+            centre,
+            startDistance: Math.max(1, Math.hypot(local.x - centre.x, local.y - centre.y)),
+            startAngle: Math.atan2(local.y - centre.y, local.x - centre.x),
+            start: framed.frame!,
+            startScale: pose?.scale ?? 1,
+            startTurn: pose?.rotation ?? 0,
+            last: local,
+          };
+          pointerMode = 'frame-drag';
+          return;
+        }
+      }
+
+      // The selected walkway's handles sit on top of whatever is there.
+      const chosen = selectionRef.current?.type === 'annotation' ? annotationLayer.get(selectionRef.current.id) : undefined;
+      if (chosen?.walkway && displayOf(chosen)) {
+        const local = toCanvasLocal(e.clientX, e.clientY);
+        const handle = walkwayHandles(chosen).find((h) => Math.hypot(h.at.x - local.x, h.at.y - local.y) <= WALKWAY_HANDLE_PX);
+        if (handle) {
+          pointerMode = 'walkway-point';
+          walkwayDrag = { id: chosen.id, index: handle.index, insert: handle.insert };
+          return;
+        }
+      }
 
       // FBP016 (2026-09-06): Move/Rotate override every hit test --
       // a drag starting anywhere reshapes the CURRENT SELECTION (if
@@ -2076,7 +3796,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // have this slot for. Falls through to ordinary hit-testing
       // below when nothing valid is selected yet, so the user can
       // still click a path/sketch to select it first.
-      if (moveArmedRef.current || rotateArmedRef.current) {
+      if ((moveArmedRef.current || rotateArmedRef.current) && !isPosedView()) {
         const sel = selectionRef.current;
         let originalPoints: Point[] | undefined;
         let allPointsForCenter: Point[] | undefined;
@@ -2117,6 +3837,12 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         return;
       }
 
+      if (armedEdgeStyleRef.current && isPosedView()) {
+        onConnectionRejectedRef.current?.(POSED_BOARD_MESSAGE);
+        pointerMode = 'blocked';
+        return;
+      }
+
       if (armedEdgeStyleRef.current) {
         // Falcon, 2026-09-05: "I want to draw the selected path
         // directly ... no need to draw or sketch first in order to
@@ -2136,7 +3862,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           wireFromAnchorIndex = anchorHit.anchorIndex;
           styleDrawOrigin = anchorHit.point;
         } else {
-          wireFromNodeId = undefined;
+          // Anywhere on a chamber will do: its ceiling port is picked for you.
+          const body = hitTestNode(worldPoint);
+          wireFromNodeId = body && graph.getNode(body)?.kind === 'station' ? body : undefined;
           wireFromAnchorIndex = undefined;
           styleDrawOrigin = worldPoint;
         }
@@ -2183,6 +3911,42 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         return;
       }
 
+      const local = toCanvasLocal(e.clientX, e.clientY);
+      const handleHit = hitTestCaptionHandle(local);
+      if (handleHit) {
+        const a = annotationLayer.get(handleHit.id)!;
+        const { box } = handleHit.layout;
+        const centre = { x: box.x + box.w / 2, y: box.y + box.h / 2 };
+        captionResize = {
+          id: handleHit.id,
+          handle: handleHit.handle,
+          centre,
+          startDistance: Math.max(1, Math.hypot(local.x - centre.x, local.y - centre.y)),
+          startFontSize: a.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE,
+        };
+        pointerMode = 'caption-resize';
+        return;
+      }
+      const screenHit = hitTestScreenAnnotation(local);
+      if (screenHit) {
+        beginAnnotationPress(screenHit, e);
+        return;
+      }
+
+      const backdropHandle = hitTestBackdropHandle(worldPoint);
+      if (backdropHandle) {
+        pointerMode = 'backdrop-resize';
+        backdropResize = backdropHandle;
+        return;
+      }
+
+      const resizeId = multiSelectArmedRef.current ? undefined : hitTestCardHandle(worldPoint);
+      if (resizeId) {
+        pointerMode = 'card-resize';
+        resizeCardId = resizeId;
+        return;
+      }
+
       const nodeId = hitTestNode(worldPoint);
       if (nodeId) {
         pointerMode = 'node-down';
@@ -2193,7 +3957,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // a wire drag -- Shift has no meaning in this mode.
         wireGesture = !multiSelectArmedRef.current && e.shiftKey;
         moveLocked = skinConfig.getNodeLocked(nodeId);
-        const nodePos = floorLayout.getNodePosition(nodeId);
+        const nodePos = floorLayout.getShownPosition(nodeId);
         moveGrabOffset = nodePos ? { x: worldPoint.x - nodePos.x, y: worldPoint.y - nodePos.y } : { x: 0, y: 0 };
         // Precise port targeting (Falcon, 2026-09-05): remember which
         // exact dot the press landed on, if any — only matters if
@@ -2225,13 +3989,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         return;
       }
 
-      const annotationHit = hitTestAnnotation(worldPoint, toCanvasLocal(e.clientX, e.clientY));
+      const annotationHit = hitTestAnnotation(worldPoint) ?? (multiSelectArmedRef.current ? undefined : hitTestBackdrop(worldPoint, false));
       if (annotationHit) {
-        pointerMode = 'annotation-down';
-        pendingAnnotationHitId = annotationHit;
-        annotationMoveOriginalPosition = annotationLayer.get(annotationHit)?.position;
-        annotationMoveOriginWorld = worldPoint;
-        annotationMoveOriginScreenLocal = toCanvasLocal(e.clientX, e.clientY);
+        beginAnnotationPress(annotationHit, e);
         return;
       }
 
@@ -2257,6 +4017,13 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const dy = e.clientY - dragLastScreen.y;
         dragLastScreen = { x: e.clientX, y: e.clientY };
         camera.pan(dx, dy);
+        return;
+      }
+
+      if (pointerMode === 'card-resize' && resizeCardId) {
+        const node = graph.getNode(resizeCardId);
+        const pos = floorLayout.getNodePosition(resizeCardId);
+        if (node && pos) graph.updateNodeConfig(resizeCardId, cardSizeFor(pos, node.config, toWorld(e.clientX, e.clientY)));
         return;
       }
 
@@ -2287,9 +4054,17 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       }
 
       if (pointerMode === 'node-down' && totalMove > CLICK_MOVE_THRESHOLD_PX) {
-        if (wireGesture) {
+        if (wireGesture && isPosedView()) {
+          onConnectionRejectedRef.current?.(POSED_BOARD_MESSAGE);
+          pointerMode = 'blocked';
+        } else if (wireGesture) {
           pointerMode = 'wire';
           wireFromNodeId = pendingNodeHitId;
+        } else if (!moveLocked && pendingNodeHitId && isEditingLayout()) {
+          beginLayoutMove(pendingNodeHitId);
+        } else if (!moveLocked && pendingNodeHitId && [pendingNodeHitId, ...movingWith(pendingNodeHitId)].some((id) => scenePoses.has(id))) {
+          onConnectionRejectedRef.current?.(POSED_BOARD_MESSAGE);
+          pointerMode = 'blocked';
         } else if (!moveLocked) {
           pointerMode = 'move';
           // FBP014 (2026-09-05): dragging a node that's part of an
@@ -2302,6 +4077,11 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           // frame to frame.
           const sel = selectionRef.current;
           const dockChain = pendingNodeHitId ? dockChainNodeIds(pendingNodeHitId) : [];
+          // A home or elevator takes its whole building; Alt takes it alone.
+          const pieces = piecesOf(commuteBoard().stations);
+          const block = pendingNodeHitId && !e.altKey ? building(pendingNodeHitId, pieces) : [];
+          buildingDrag = new Map();
+          for (const piece of block.length > 0 ? block : pieces.filter((p) => p.id === pendingNodeHitId)) buildingDrag.set(piece.id, { ...piece, position: { ...piece.position } });
           if (sel?.type === 'multi' && pendingNodeHitId && sel.nodeIds.includes(pendingNodeHitId)) {
             groupMoveActive = true;
             groupOriginalPositions = new Map();
@@ -2309,6 +4089,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
               const p = floorLayout.getNodePosition(id);
               if (p) groupOriginalPositions.set(id, p);
             }
+          } else if (block.length > 1) {
+            groupMoveActive = true;
+            groupOriginalPositions = new Map(block.map((p) => [p.id, { ...p.position }]));
           } else if (pendingNodeHitId && dockChain.length > 1) {
             // Docking (design doc §5.7): dragging any one member of a
             // docked chain moves the whole chain -- same group-move
@@ -2361,8 +4144,94 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         sketchLayer.update(pendingSketchHitId, { points });
       }
 
+      if (pointerMode === 'backdrop-resize' && backdropResize) {
+        const a = annotationLayer.get(backdropResize.id);
+        // A mere click on a handle leaves the size alone.
+        if (a?.backdrop && totalMove > CLICK_MOVE_THRESHOLD_PX) {
+          const { width, position } = resizeFromCorner(backdropResize.box, backdropResize.corner, toWorld(e.clientX, e.clientY));
+          annotationLayer.update(a.id, { position, backdrop: { ...a.backdrop, width } });
+        }
+        return;
+      }
+
+      if (pointerMode === 'frame-drag' && frameDrag && totalMove > CLICK_MOVE_THRESHOLD_PX) {
+        const a = annotationLayer.get(frameDrag.id);
+        if (!a?.frame) return;
+        const local = toCanvasLocal(e.clientX, e.clientY);
+        const { centre, start, mode } = frameDrag;
+        const toScene = posable(a) && isEditingLayout() ? `${ANNOTATION_KEY}${a.id}` : undefined;
+        if (mode === 'pan') {
+          const { angle, pxPerUnit } = frameView(a);
+          const dx = local.x - frameDrag.last.x;
+          const dy = local.y - frameDrag.last.y;
+          frameDrag.last = local;
+          const move = toFrameLocal({ x: dx, y: dy }, { x: 0, y: 0 }, angle, pxPerUnit);
+          const picture = a.media ? mediaStore.picture(a.media, 0, false) : null;
+          if (picture) annotationLayer.update(a.id, { frame: { ...a.frame, ...pannedOffsets(a.frame, picture.width, picture.height, move.x, move.y) } });
+        } else if (mode === 'rotate') {
+          const turned = ((Math.atan2(local.y - centre.y, local.x - centre.x) - frameDrag.startAngle) * 180) / Math.PI;
+          const total = snapTurn(start.rotation + frameDrag.startTurn + turned);
+          if (toScene) onLayoutChangeRef.current?.(toScene, { rotation: total - start.rotation });
+          else annotationLayer.update(a.id, { frame: { ...a.frame, rotation: total } });
+        } else {
+          const factor = Math.hypot(local.x - centre.x, local.y - centre.y) / frameDrag.startDistance;
+          const size = (n: number): number => Math.round(Math.max(FRAME_LIMITS.minSize, Math.min(FRAME_LIMITS.maxSize, n)));
+          if (toScene) {
+            const scale = Math.max(SCALE_LIMITS.min, Math.min(SCALE_LIMITS.max, frameDrag.startScale * factor));
+            onLayoutChangeRef.current?.(toScene, { scale });
+          } else if (e.shiftKey && (start.shape === 'oval' || start.shape === 'pill')) {
+            // Shift stretches width and height on their own.
+            const view = frameView(a);
+            const at = toFrameLocal(local, centre, view.angle, view.pxPerUnit);
+            annotationLayer.update(a.id, { frame: { ...a.frame, width: size(Math.abs(at.x) * 2), height: size(Math.abs(at.y) * 2) } });
+          } else {
+            annotationLayer.update(a.id, {
+              frame: { ...a.frame, width: size(start.width * factor), height: size(start.height * factor), captionSize: Math.max(6, Math.round(start.captionSize * factor)) },
+            });
+          }
+        }
+        return;
+      }
+
+      if (pointerMode === 'caption-resize' && captionResize) {
+        const local = toCanvasLocal(e.clientX, e.clientY);
+        const { id, handle, centre, startDistance, startFontSize } = captionResize;
+        if (handle === 'width') {
+          annotationLayer.update(id, { maxWidthPct: clampCaptionWidth((2 * Math.abs(local.x - centre.x)) / currentFrame().w) });
+        } else {
+          const factor = Math.hypot(local.x - centre.x, local.y - centre.y) / startDistance;
+          annotationLayer.update(id, { fontSize: Math.max(6, Math.min(200, Math.round(startFontSize * factor))) });
+        }
+        return;
+      }
+
       if (pointerMode === 'annotation-down' && totalMove > CLICK_MOVE_THRESHOLD_PX) {
-        pointerMode = 'annotation-move';
+        const a = pendingAnnotationHitId ? annotationLayer.get(pendingAnnotationHitId) : undefined;
+        if (a && posable(a) && isEditingLayout()) pointerMode = 'annotation-move';
+        else if (a && sceneAnnotations.has(a.id)) {
+          onConnectionRejectedRef.current?.(POSED_BOARD_MESSAGE);
+          pointerMode = 'blocked';
+        } else pointerMode = 'annotation-move';
+      }
+
+      if (pointerMode === 'layout-move' && layoutDrag) {
+        const current = toWorld(e.clientX, e.clientY);
+        const grabbed = layoutDrag.items.get(layoutDrag.grabbed)!;
+        const to = snapToGridPoint({ x: grabbed.x + current.x - layoutDrag.origin.x, y: grabbed.y + current.y - layoutDrag.origin.y });
+        for (const [key, from] of layoutDrag.items) onLayoutChangeRef.current?.(key, { x: from.x + to.x - grabbed.x, y: from.y + to.y - grabbed.y });
+      }
+
+      if (pointerMode === 'walkway-point' && walkwayDrag) {
+        const a = annotationLayer.get(walkwayDrag.id);
+        // A click that never moves leaves the line as it was.
+        if (a?.walkway && totalMove > 3) {
+          const to = toWorld(e.clientX, e.clientY);
+          const point = { x: to.x - a.position.x, y: to.y - a.position.y };
+          const points = [...a.walkway.points];
+          points.splice(walkwayDrag.index, walkwayDrag.insert ? 0 : 1, point);
+          walkwayDrag.insert = false;
+          annotationLayer.update(a.id, { walkway: { ...a.walkway, points } });
+        }
       }
 
       if (
@@ -2379,21 +4248,27 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // canvas-LOCAL PIXELS (toCanvasLocal, immune to pan/zoom) and
         // converted back to a fraction, instead of world units.
         const movedAnnotation = annotationLayer.get(pendingAnnotationHitId);
+        const toScene = movedAnnotation && posable(movedAnnotation) && isEditingLayout() ? `${ANNOTATION_KEY}${movedAnnotation.id}` : undefined;
+        const place = (position: Point, patch: Partial<Annotation> = {}): void => {
+          if (toScene) onLayoutChangeRef.current?.(toScene, position);
+          else annotationLayer.update(pendingAnnotationHitId!, { position, ...patch });
+        };
         if (movedAnnotation?.anchorMode === 'screen' && annotationMoveOriginScreenLocal) {
-          const moveViewport = currentViewport();
+          const frame = currentFrame();
           const currentLocal = toCanvasLocal(e.clientX, e.clientY);
-          const dxFrac = (currentLocal.x - annotationMoveOriginScreenLocal.x) / moveViewport.width;
-          const dyFrac = (currentLocal.y - annotationMoveOriginScreenLocal.y) / moveViewport.height;
-          annotationLayer.update(pendingAnnotationHitId, {
-            position: { x: annotationMoveOriginalPosition.x + dxFrac, y: annotationMoveOriginalPosition.y + dyFrac },
-          });
+          const from = screenPoint(frame, annotationMoveOriginalPosition);
+          place(
+            frameFraction(frame, {
+              x: from.x + currentLocal.x - annotationMoveOriginScreenLocal.x,
+              y: from.y + currentLocal.y - annotationMoveOriginScreenLocal.y,
+            }),
+            { screenPreset: undefined },
+          );
         } else {
           const current = toWorld(e.clientX, e.clientY);
           const dx = current.x - annotationMoveOriginWorld.x;
           const dy = current.y - annotationMoveOriginWorld.y;
-          annotationLayer.update(pendingAnnotationHitId, {
-            position: { x: annotationMoveOriginalPosition.x + dx, y: annotationMoveOriginalPosition.y + dy },
-          });
+          place({ x: annotationMoveOriginalPosition.x + dx, y: annotationMoveOriginalPosition.y + dy });
         }
       }
 
@@ -2681,12 +4556,32 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         onSelectRef.current({ type: 'sketch', id: pendingSketchHitId });
       } else if (pointerMode === 'annotation-down' && isClick && pendingAnnotationHitId) {
         onSelectRef.current({ type: 'annotation', id: pendingAnnotationHitId });
+      } else if (pointerMode === 'backdrop-resize' && backdropResize) {
+        onSelectRef.current({ type: 'annotation', id: backdropResize.id });
+        backdropResize = undefined;
+      } else if (pointerMode === 'frame-drag' && frameDrag) {
+        // A fresh selection object, so the panel re-reads size, turn and pan.
+        onSelectRef.current({ type: 'annotation', id: frameDrag.id });
+        frameDrag = undefined;
+      } else if (pointerMode === 'caption-resize' && captionResize) {
+        // A fresh selection object, so the panel re-reads size and width.
+        onSelectRef.current({ type: 'annotation', id: captionResize.id });
+        captionResize = undefined;
+      } else if (pointerMode === 'walkway-point' && walkwayDrag) {
+        // A fresh selection object, so the panel re-reads where it leads.
+        onSelectRef.current({ type: 'annotation', id: walkwayDrag.id });
+        walkwayDrag = undefined;
+      } else if (pointerMode === 'layout-move' && layoutDrag) {
+        onSelectRef.current({ type: 'node', id: layoutDrag.grabbed });
+        layoutDrag = undefined;
       } else if (pointerMode === 'annotation-move' && pendingAnnotationHitId) {
         // Every pointermove during the drag already applied the
         // annotation's new position -- select it on release, same as
         // sketch-move above.
         onSelectRef.current({ type: 'annotation', id: pendingAnnotationHitId });
       } else if (pointerMode === 'move' && pendingNodeHitId) {
+        if (buildingDrag?.size) settleBuilding(buildingDrag, pendingNodeHitId);
+        buildingDrag = undefined;
         // 2026-09-19 (routing/layers/elevator build prompt, mutual
         // route-separation follow-up): a node-drag release is one of
         // Falcon's approved "settle" points -- every pcb-routed edge
@@ -2772,6 +4667,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         onSelectRef.current({ type: 'edge', id: pendingEdgeHitId });
       } else if (pointerMode === 'pan' && isClick) {
         onSelectRef.current(null);
+        // Say why a click on a locked map did nothing.
+        if (e.button === 0 && hitTestBackdrop(worldPoint, true)) onLockedBackdropClickRef.current();
       } else if (pointerMode === 'marquee' && marqueeOrigin && marqueeCurrent) {
         // FBP014 (2026-09-05), scoped by Falcon's quick-select filter
         // (2026-09-05): which kind of item counts as "inside" the
@@ -2802,21 +4699,14 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // chain, since 'all' needs more than one to fire.
         if (filter === 'all' || filter === 'nodes') {
           for (const node of graph.getAllNodes()) {
-            const pos = floorLayout.getNodePosition(node.id);
+            const pos = floorLayout.getShownPosition(node.id);
             if (pos && inRect(pos)) enclosedNodeIds.push(node.id);
           }
         }
         if (filter === 'all' || filter === 'paths') {
-          const samples = 24;
           for (const edge of graph.getAllEdges()) {
-            const curve = floorLayout.getEdgeCurve(edge.id);
-            if (!curve) continue;
-            for (let i = 0; i <= samples; i++) {
-              if (inRect(curve.getPointAtProgress(i / samples))) {
-                enclosedEdgeIds.push(edge.id);
-                break;
-              }
-            }
+            const curve = floorLayout.getShownCurve(edge.id);
+            if (curve && samplePoints(curve).some(inRect)) enclosedEdgeIds.push(edge.id);
           }
         }
         if (filter === 'all' || filter === 'sketches') {
@@ -2912,7 +4802,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       const screenPoint = { x: e.clientX - rect.left, y: e.clientY - rect.top };
       const viewport = currentViewport();
       const factor = Math.exp(-e.deltaY * 0.001);
-      camera.zoomAt(screenPoint, viewport, factor);
+      cameraTweenRef.current = null; // the wheel takes over from a scene move
+      directorRef.current.release();
+      zoomEaseRef.current.wheel(camera, screenPoint, factor);
     }
 
     /** StatusBar's coordinate readout -- independent of the drag-
@@ -2921,6 +4813,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
      * every hover, dragging or not, and clears to null on pointer
      * leave. */
     function onHoverMove(e: PointerEvent): void {
+      hoveredCorner = pointerMode === 'idle' && !previewRef.current ? hitTestBackdropHandle(toWorld(e.clientX, e.clientY))?.corner : undefined;
+      const framed = pointerMode === 'idle' && !previewRef.current ? selectedFrame() : undefined;
+      hoveredFrameHandle = framed ? hitFrameHandle(framed, toCanvasLocal(e.clientX, e.clientY)) : undefined;
       onCursorWorldPositionChangeRef.current?.(toWorld(e.clientX, e.clientY));
       // Falcon, 2026-09-05 ("l3 connected non linear paths"): a multi-
       // segment chain is built from individual clicks, not one
@@ -2948,6 +4843,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       }
     }
     function onHoverLeave(): void {
+      hoveredCorner = undefined;
+      hoveredFrameHandle = undefined;
       onCursorWorldPositionChangeRef.current?.(null);
     }
 
@@ -2968,6 +4865,19 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       }
     }
 
+    // A locked backdrop ignores clicks and drags; double-clicking bare
+    // map unlocks and selects it.
+    function onDoubleClick(e: MouseEvent): void {
+      if (previewRef.current || sketchArmedRef.current || measureArmedRef.current || multiSelectArmedRef.current) return;
+      const worldPoint = toWorld(e.clientX, e.clientY);
+      if (hitTestNode(worldPoint) || hitTestEdge(worldPoint) || hitTestSketch(worldPoint) || hitTestAnnotation(worldPoint)) return;
+      const id = hitTestBackdrop(worldPoint, true);
+      if (!id) return;
+      const backdrop = annotationLayer.get(id)!.backdrop!;
+      if (backdrop.locked) annotationLayer.update(id, { backdrop: { ...backdrop, locked: false } });
+      onSelectRef.current({ type: 'annotation', id });
+    }
+    canvas.addEventListener('dblclick', onDoubleClick);
     canvas.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
@@ -2985,9 +4895,23 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     }
     function onDrop(e: DragEvent): void {
       e.preventDefault();
+      if (previewRef.current) return;
       const worldPoint = toWorld(e.clientX, e.clientY);
       if (e.dataTransfer?.getData('application/x-fluxboard-annotation-calendar')) {
         onDropAnnotationRef.current({ kind: 'calendar' }, worldPoint);
+        return;
+      }
+      const surface = e.dataTransfer?.getData('application/x-fluxboard-annotation-walkway');
+      if (surface) {
+        onDropAnnotationRef.current({ kind: 'walkway', surface: SURFACES.find((s) => s.value === surface)?.value }, worldPoint);
+        return;
+      }
+      if (e.dataTransfer?.getData('application/x-fluxboard-annotation-office')) {
+        onDropAnnotationRef.current({ kind: 'office' }, worldPoint);
+        return;
+      }
+      if (e.dataTransfer?.getData('application/x-fluxboard-annotation-callout')) {
+        onDropAnnotationRef.current({ kind: 'callout' }, worldPoint);
         return;
       }
       const isText = e.dataTransfer?.getData('application/x-fluxboard-annotation-text');
@@ -3015,6 +4939,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       cameraRef.current = null;
       window.removeEventListener('resize', resize);
       resizeObserver?.disconnect();
+      canvas.removeEventListener('dblclick', onDoubleClick);
       canvas.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
@@ -3022,6 +4947,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       canvas.removeEventListener('pointerleave', onHoverLeave);
       canvas.removeEventListener('wheel', onWheel);
       window.removeEventListener('keydown', onSketchChainKeyDown);
+      floorLayout.setPose(new Map(), new Map());
       canvas.removeEventListener('dragover', onDragOver);
       canvas.removeEventListener('drop', onDrop);
     };

@@ -1,7 +1,11 @@
+import { samplePoints } from '../floor/pathSamples';
 import type { EdgePath } from '../floor/bezier';
 import type { Point } from '../floor/bezier';
 import type { Camera, Viewport } from '../floor/camera';
 import { hexWithAlpha, roundRectPath } from './canvasUtil';
+import { drawMiniItem, isMiniShape } from './miniItems';
+import { isPersonShape } from './people';
+import type { Gait } from './peopleRig';
 import type { ObjectShape } from './ObjectRegistry';
 import { annotationIcons, type AnnotationIconKind } from './annotationIcons';
 
@@ -13,7 +17,7 @@ import { annotationIcons, type AnnotationIconKind } from './annotationIcons';
  * path's own color, no belt/tube band at all — the clean PCB-trace
  * look the mockup's paths used, now a real selectable style rather
  * than an artifact of how that mockup happened to render. */
-export type EdgeStyle = 'transparent' | 'conveyor' | 'glassTube' | 'trace' | 'copper';
+export type EdgeStyle = 'transparent' | 'conveyor' | 'glassTube' | 'trace' | 'copper' | 'glow';
 
 /** Copper (design doc §5.5, 2026-09-09 follow-up): the visual identity
  * for a Sensor's signal path — the render-side half of the glow that
@@ -38,8 +42,15 @@ export interface EdgeSkin {
   /** World-space width of the path's visual band. */
   strokeWidth: number;
   itemOrientation: ItemOrientationMode;
+  /** Icon for whatever travels this route; unset = by the item. */
+  itemIcon?: string;
   /** Radians/sec — only used by 'circling' orientation. */
   spinSpeed: number;
+  /** Glow stream only; absent = bright. */
+  glowLook?: 'bright' | 'crisp';
+  /** Glow stream only: how strongly the guide line shows, percent. 0 = the
+   * lights alone, with no line under them; absent = 100. */
+  glowGuide?: number;
 }
 
 export const defaultEdgeSkin: EdgeSkin = {
@@ -50,6 +61,35 @@ export const defaultEdgeSkin: EdgeSkin = {
   spinSpeed: 2.4,
 };
 
+/** World-space outlines per path object (and per sideways offset). A path
+ * object is replaced whenever its shape changes, so entries never go stale. */
+const outlineCache = new WeakMap<EdgePath, Map<number, Path2D>>();
+
+function outline(curve: EdgePath, offset: number): Path2D {
+  let byOffset = outlineCache.get(curve);
+  if (!byOffset) outlineCache.set(curve, (byOffset = new Map()));
+  let path = byOffset.get(offset);
+  if (!path) {
+    path = new Path2D();
+    const points = samplePoints(curve);
+    for (let i = 0; i < points.length; i++) {
+      let { x, y } = points[i]!;
+      if (offset !== 0) {
+        const angle = curve.getTangentAngleAtProgress(i / (points.length - 1));
+        x -= Math.sin(angle) * offset;
+        y += Math.cos(angle) * offset;
+      }
+      if (i === 0) path.moveTo(x, y);
+      else path.lineTo(x, y);
+    }
+    byOffset.set(offset, path);
+  }
+  return path;
+}
+
+/** Strokes a curve (or a line parallel to it, `offset` world units to the
+ * side) by moving the canvas under the cached outline. `lineWidth` is in
+ * screen pixels. */
 function strokeCurve(
   ctx: CanvasRenderingContext2D,
   curve: EdgePath,
@@ -57,53 +97,46 @@ function strokeCurve(
   viewport: Viewport,
   lineWidth: number,
   color: string,
-  sampleCount = 40,
+  offset = 0,
 ): void {
   if (curve.totalLength === 0 || lineWidth <= 0) return;
-  ctx.lineWidth = lineWidth;
+  const origin = camera.worldToScreen({ x: 0, y: 0 }, viewport);
+  ctx.save();
+  ctx.translate(origin.x, origin.y);
+  ctx.scale(camera.zoom, camera.zoom);
+  ctx.lineWidth = lineWidth / camera.zoom;
   ctx.strokeStyle = color;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  ctx.beginPath();
-  for (let i = 0; i <= sampleCount; i++) {
-    const p = curve.getPointAtProgress(i / sampleCount);
-    const s = camera.worldToScreen(p, viewport);
-    if (i === 0) ctx.moveTo(s.x, s.y);
-    else ctx.lineTo(s.x, s.y);
-  }
-  ctx.stroke();
+  ctx.stroke(outline(curve, offset));
+  ctx.restore();
 }
 
-/** Strokes a curve offset perpendicular to its own tangent at every
- * sample — the glass-tube boundary lines run parallel to the curve,
- * not along it. */
-function strokeCurveOffset(
+/** How far a belt's ticks have travelled, in world units. `flowRate` is
+ * progress per TICK, so this takes the sim's tick clock rather than
+ * seconds -- that keeps belt and items together at any tick length. */
+export function beltPhaseDistance(simTicks: number, flowRate: number, pathLength: number): number {
+  return simTicks * flowRate * pathLength;
+}
+
+/** A ring that swells and fades around a node as an item lands in it.
+ * `age` runs 0..1. */
+export function drawArrivalPulse(
   ctx: CanvasRenderingContext2D,
-  curve: EdgePath,
-  camera: Camera,
-  viewport: Viewport,
-  offset: number,
-  lineWidth: number,
+  screen: Point,
+  nodeRadius: number,
+  age: number,
   color: string,
-  sampleCount = 40,
 ): void {
-  if (curve.totalLength === 0) return;
-  ctx.lineWidth = lineWidth;
+  const eased = 1 - (1 - age) * (1 - age);
+  ctx.save();
+  ctx.globalAlpha *= 0.75 * (1 - age);
   ctx.strokeStyle = color;
-  ctx.lineCap = 'round';
+  ctx.lineWidth = Math.max(1, nodeRadius * 0.14 * (1 - age));
   ctx.beginPath();
-  for (let i = 0; i <= sampleCount; i++) {
-    const t = i / sampleCount;
-    const p = curve.getPointAtProgress(t);
-    const angle = curve.getTangentAngleAtProgress(t);
-    const nx = -Math.sin(angle);
-    const ny = Math.cos(angle);
-    const offsetPoint: Point = { x: p.x + nx * offset, y: p.y + ny * offset };
-    const s = camera.worldToScreen(offsetPoint, viewport);
-    if (i === 0) ctx.moveTo(s.x, s.y);
-    else ctx.lineTo(s.x, s.y);
-  }
+  ctx.arc(screen.x, screen.y, nodeRadius * (1.05 + 0.45 * eased), 0, Math.PI * 2);
   ctx.stroke();
+  ctx.restore();
 }
 
 /** Perpendicular tick marks along the belt, offset by `phaseDistance`
@@ -185,6 +218,14 @@ export function drawPathUnder(
     const color = copperTriggered ? COPPER_TRIGGERED_COLOR : COPPER_IDLE_COLOR;
     strokeCurve(ctx, curve, camera, viewport, Math.max(2, 2.6 * zoom), color);
   }
+  else if (skin.style === 'glow') {
+    // A guide only: the packets are the light (glowStream.ts).
+    const guide = Math.max(0, Math.min(100, skin.glowGuide ?? 100)) / 100;
+    if (guide === 0) return;
+    strokeCurve(ctx, curve, camera, viewport, skin.strokeWidth * 2.4 * zoom, hexWithAlpha(skin.color, 0.05 * guide));
+    strokeCurve(ctx, curve, camera, viewport, skin.strokeWidth * zoom, hexWithAlpha(skin.color, 0.07 * guide));
+    strokeCurve(ctx, curve, camera, viewport, Math.max(1, 1.4 * zoom), hexWithAlpha(skin.color, 0.5 * guide));
+  }
   // 'transparent': nothing drawn — the base state (§5.2).
 }
 
@@ -206,8 +247,8 @@ export function drawPathOver(
   const half = (skin.strokeWidth / 2) * zoom;
   const lineWidth = Math.max(1, 1.5 * zoom);
   const highlight = hexWithAlpha(skin.color, 0.65);
-  strokeCurveOffset(ctx, curve, camera, viewport, skin.strokeWidth / 2, lineWidth, highlight);
-  strokeCurveOffset(ctx, curve, camera, viewport, -skin.strokeWidth / 2, lineWidth, highlight);
+  strokeCurve(ctx, curve, camera, viewport, lineWidth, highlight, skin.strokeWidth / 2);
+  strokeCurve(ctx, curve, camera, viewport, lineWidth, highlight, -skin.strokeWidth / 2);
   void half; // half kept for reference/future use (e.g. end caps)
 }
 
@@ -361,10 +402,22 @@ export function drawItemToken(
   strokeColor: string,
   shape: ObjectShape = 'circle',
   icon?: AnnotationIconKind,
+  /** Currency sign for a mini coin or bill. */
+  sign?: string,
+  /** How a person on a path is moving. */
+  gait?: Gait,
 ): void {
   ctx.save();
   ctx.translate(screen.x, screen.y);
-  ctx.rotate(rotation);
+  // People stay upright: `rotation` only says which way they are heading.
+  if (!isPersonShape(shape)) ctx.rotate(rotation);
+  else if (Math.cos(rotation) < -0.2) ctx.scale(-1, 1);
+
+  if (isMiniShape(shape)) {
+    drawMiniItem(ctx, shape, radius, fillColor, sign, gait);
+    ctx.restore();
+    return;
+  }
 
   // Falcon, 2026-09-09 ("icons along the path also"): an icon-shaped
   // object draws one of the built-in annotation glyphs instead of a

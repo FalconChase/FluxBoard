@@ -9,8 +9,8 @@ import type { NodeKind } from '../../types';
  * place so a future edit to it is a deliberate, visible change.
  */
 describe('getPortCapacity', () => {
-  it('source: 1 input (2026-09-10 — signal-only, a Sensor commanding it; still no onItemArrival, so a real item wired in here would vanish), 1 output (only ever sends to one edge)', () => {
-    expect(getPortCapacity('source')).toEqual({ maxInputs: 1, maxOutputs: 1 });
+  it('source: 2 inputs (signal-only, Commands driving it; still no onItemArrival, so a real item wired in here would vanish), 1 output (only ever sends to one edge)', () => {
+    expect(getPortCapacity('source')).toEqual({ maxInputs: 2, maxOutputs: 1, maxWireOutputs: 1 });
   });
 
   it('sink: 0 outputs (no send/forward action exists), inputs uncapped', () => {
@@ -143,7 +143,15 @@ describe('isDockCompatible', () => {
           (a === 'command' && b === 'source') ||
           (a === 'source' && b === 'command') ||
           (a === 'command' && b === 'counter') ||
-          (a === 'counter' && b === 'command');
+          (a === 'counter' && b === 'command') ||
+          (a === 'command' && b === 'gate') ||
+          (a === 'gate' && b === 'command') ||
+          (a === 'command' && b === 'time') ||
+          (a === 'time' && b === 'command') ||
+          (a === 'time' && b === 'sensor') ||
+          (a === 'sensor' && b === 'time') ||
+          (a === 'source' && b === 'sensor') ||
+          (a === 'sensor' && b === 'source');
         expect(isDockCompatible(a, b)).toBe(isOneOfTheAllowedPairs);
       }
     }

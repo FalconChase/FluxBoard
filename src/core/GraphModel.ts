@@ -106,6 +106,13 @@ export class GraphModel {
     if (lockedSpeed !== undefined) edge.lockedSpeed = lockedSpeed;
   }
 
+  /** What comes back along this path -- see EdgeDef.exchange. */
+  setEdgeExchange(edgeId: EdgeId, exchange: EdgeDef['exchange']): void {
+    const edge = this.edges.get(edgeId);
+    if (!edge) throw new Error(`Edge "${edgeId}" does not exist`);
+    edge.exchange = exchange;
+  }
+
   /** Two-way path toggle -- see EdgeDef.twoWay. */
   setEdgeTwoWay(edgeId: EdgeId, twoWay: boolean): void {
     const edge = this.edges.get(edgeId);
@@ -127,6 +134,12 @@ export class GraphModel {
     const edge = this.edges.get(edgeId);
     if (!edge) throw new Error(`Edge "${edgeId}" does not exist`);
     edge.respectItemSize = respectItemSize;
+  }
+
+  setEdgeFreeFlow(edgeId: EdgeId, freeFlow: boolean): void {
+    const edge = this.edges.get(edgeId);
+    if (!edge) throw new Error(`Edge "${edgeId}" does not exist`);
+    edge.freeFlow = freeFlow;
   }
 
   /** Bridged Floor-layer measurement (see EdgeDef.pathLength's own doc
@@ -178,6 +191,20 @@ export class GraphModel {
     const node = this.nodes.get(nodeId);
     if (!node) throw new Error(`Node "${nodeId}" does not exist`);
     node.config = { ...node.config, ...patch };
+  }
+
+  setNodeInitiallyHidden(nodeId: NodeId, hidden: boolean): void {
+    const node = this.nodes.get(nodeId);
+    if (!node) throw new Error(`Node "${nodeId}" does not exist`);
+    if (hidden) node.initiallyHidden = true;
+    else delete node.initiallyHidden;
+  }
+
+  setEdgeInitiallyHidden(edgeId: EdgeId, hidden: boolean): void {
+    const edge = this.edges.get(edgeId);
+    if (!edge) throw new Error(`Edge "${edgeId}" does not exist`);
+    if (hidden) edge.initiallyHidden = true;
+    else delete edge.initiallyHidden;
   }
 
   /** Removes one edge. Idempotent — removing an id that's already

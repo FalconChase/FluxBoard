@@ -90,16 +90,17 @@ export class BezierPath implements EdgePath {
 
     const targetLength = clamped * this.totalLength;
 
-    let lo = this.samples[0]!;
-    let hi = this.samples[this.samples.length - 1]!;
-    for (let i = 1; i < this.samples.length; i++) {
-      const sample = this.samples[i]!;
-      if (sample.length >= targetLength) {
-        hi = sample;
-        lo = this.samples[i - 1]!;
-        break;
-      }
+    // Binary search of the arc-length table for the first sample at or
+    // past the target.
+    let first = 1;
+    let last = this.samples.length - 1;
+    while (first < last) {
+      const mid = (first + last) >> 1;
+      if (this.samples[mid]!.length >= targetLength) last = mid;
+      else first = mid + 1;
     }
+    const lo = this.samples[first - 1]!;
+    const hi = this.samples[first]!;
 
     const span = hi.length - lo.length;
     const localT = span === 0 ? 0 : (targetLength - lo.length) / span;
@@ -279,4 +280,24 @@ export class MultiSegmentPath implements EdgePath {
     const b = this.getPointAtProgress(Math.min(1, progress + eps));
     return Math.atan2(b.y - a.y, b.x - a.x);
   }
+}
+
+/** A map arc, like a flight route: from one point to another in any direction,
+ * always bulging toward the top of the screen. `bow` is its height as a share
+ * of the distance (negative = bulge downward); 0 picks one, a little lower for
+ * westward trips so a pair of paths there and back stays apart. */
+export function arcBetween(from: Point, to: Point, bow = 0): CubicBezier {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const eastward = dx > 0 || (dx === 0 && dy > 0);
+  const height = bow !== 0 ? bow : eastward ? 0.25 : 0.14;
+  // The perpendicular to the straight line that points upward.
+  const up = dx >= 0 ? 1 : -1;
+  const lift = { x: dy * up * height * (4 / 3), y: -dx * up * height * (4 / 3) };
+  return {
+    p0: from,
+    p1: { x: from.x + dx / 3 + lift.x, y: from.y + dy / 3 + lift.y },
+    p2: { x: to.x - dx / 3 + lift.x, y: to.y - dy / 3 + lift.y },
+    p3: to,
+  };
 }

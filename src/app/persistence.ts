@@ -1,13 +1,18 @@
+import type { MotionSettings } from '../core/motion';
 import { GraphModel } from '../core/GraphModel';
 import { FloorLayout } from '../floor/floorLayout';
 import type { SimSnapshot } from '../core/SimEngine';
 import { SkinConfig, type NodeIconSkin } from '../skin/SkinConfig';
+import type { NodeCharacter } from '../skin/reactiveCharacter';
+import { isSfxId, nodeSfx, type SfxId } from '../skin/sfx';
 import type { EdgeSkin } from '../skin/pathSkin';
 import { ObjectRegistry, type ObjectTypeDef } from '../skin/ObjectRegistry';
 import { GroupRegistry, type GroupDef } from '../skin/GroupRegistry';
 import { SketchLayer, type Sketch } from './sketchLayer';
 import { AnnotationLayer, type Annotation } from './annotationLayer';
 import type { CameraScene } from './cameraScenes';
+import type { TimelineCue } from './timelineCues';
+import type { AudioAssetSaved, AudioClip, GuideAudioSaved, GuideClipSaved } from './audioClips';
 import type { CustomIconDef } from '../skin/customIconLibrary';
 import type { CanvasBackground } from './theme';
 import type { EdgeId, NodeDef, EdgeDef, NodeId } from '../core/types';
@@ -53,6 +58,8 @@ export interface ProjectMeta {
   id: string;
   name: string;
   lastOpenedAt: number;
+  /** Made from a template and not named yet: the next Save asks for a name. */
+  needsName?: boolean;
 }
 
 export interface ProjectsManifest {
@@ -72,6 +79,17 @@ export interface CanvasSettings {
   secondsPerDay?: number;
   /** Show the background grid (View tab); undefined = shown. */
   showGrid?: boolean;
+  /** SkyCity look and rules (View tab); undefined = off. */
+  skyCity?: boolean;
+  /** Node sound effects (Manage/View tab); undefined = on. */
+  nodeSounds?: boolean;
+  /** Loudness of all node sounds, 0..1; undefined = 1. */
+  nodeSoundVolume?: number;
+  /** Louder the closer the camera is to the node; undefined = on. */
+  nodeSoundFollowCamera?: boolean;
+  /** Share of their volume node sounds keep while the voiceover speaks,
+   * 0..1; undefined = NODE_SOUND_UNDER_VOICE. */
+  nodeSoundUnderVoice?: number;
 }
 
 interface EdgeGeometry {
@@ -93,7 +111,7 @@ interface EdgeGeometry {
    * segmentBows above already use. Floor-layer state (FloorLayout's
    * own edgeRouteKind map), not an EdgeDef field -- same footing as
    * `bow` on this exact record, not GraphModel's edges array. */
-  routeKind?: 'pcb';
+  routeKind?: 'pcb' | 'arc';
 }
 
 interface NodeSkinEntry {
@@ -101,6 +119,13 @@ interface NodeSkinEntry {
   locked: boolean;
   /** Node icon + badge (Properties panel); optional so old saves load. */
   icon?: NodeIconSkin;
+  /** Reactive character (Properties panel); optional likewise. */
+  character?: NodeCharacter;
+  /** Living motion; absent = holds still. */
+  motion?: MotionSettings;
+  /** The node's sound and volume, when set by hand; optional likewise. */
+  sound?: SfxId;
+  soundVolume?: number;
 }
 
 export interface SavedFile {
@@ -146,6 +171,23 @@ export interface SavedFile {
    * except `settings` gets a return value from populateState and this
    * doesn't even need that, since it's read straight off `saved`. */
   cameraScenes?: CameraScene[];
+  /** Timeline cues (timelineCues.ts), kept like cameraScenes. */
+  cues?: TimelineCue[];
+  /** The Timeline's audio line (audioClips.ts): the imported files, by name
+   * and path, and the clips cut from them. Never the audio itself. Optional,
+   * no version bump, like the fields above. */
+  audioAssets?: AudioAssetSaved[];
+  audioClips?: AudioClip[];
+  /** Earlier versions' whole-file blocks; read and converted on load. */
+  guideClips?: GuideClipSaved[];
+  /** The first version stored one file here; also converted on load. */
+  guideAudio?: GuideAudioSaved;
+}
+
+/** Sound and volume are written together, so loading needs no guessing. */
+function nodeSfxEntry(skinConfig: SkinConfig, node: NodeDef): { sound: SfxId; soundVolume: number } {
+  const { sound, volume } = nodeSfx(skinConfig, node);
+  return { sound, soundVolume: volume };
 }
 
 /** Reads everything out of the four live stores (they're the single
@@ -170,7 +212,16 @@ export function serializeState(
     const pos = floorLayout.getNodePosition(node.id);
     if (pos) nodePositions[node.id] = pos;
     const nodeIcon = skinConfig.getNodeIcon(node.id);
-    nodeSkin[node.id] = { zIndex: skinConfig.getNodeZIndex(node.id), locked: skinConfig.getNodeLocked(node.id), ...(nodeIcon ? { icon: { ...nodeIcon } } : {}) };
+    const character = skinConfig.getNodeCharacter(node.id);
+    const sound = skinConfig.getNodeSound(node.id);
+    nodeSkin[node.id] = {
+      zIndex: skinConfig.getNodeZIndex(node.id),
+      locked: skinConfig.getNodeLocked(node.id),
+      ...(nodeIcon ? { icon: { ...nodeIcon } } : {}),
+      ...(character ? { character: { ...character } } : {}),
+      ...(skinConfig.getNodeMotion(node.id) ? { motion: { ...skinConfig.getNodeMotion(node.id)! } } : {}),
+      ...(sound || skinConfig.getNodeSoundVolume(node.id) !== undefined ? nodeSfxEntry(skinConfig, node) : {}),
+    };
   }
 
   const edgeGeometry: Record<EdgeId, EdgeGeometry> = {};
@@ -185,7 +236,7 @@ export function serializeState(
         targetAnchor: anchors.targetAnchor,
         bow: floorLayout.getEdgeBow(edge.id),
         ...(interiorPoints && interiorPoints.length > 0 ? { interiorPoints, segmentBows } : {}),
-        ...(floorLayout.getEdgeRouteKind(edge.id) === 'pcb' ? { routeKind: 'pcb' as const } : {}),
+        ...(floorLayout.getEdgeRouteKind(edge.id) !== 'bezier' ? { routeKind: floorLayout.getEdgeRouteKind(edge.id) as 'pcb' | 'arc' } : {}),
       };
     }
     edgeSkin[edge.id] = skinConfig.getEdgeSkin(edge.id);
@@ -419,6 +470,12 @@ export function populateState(
       skinConfig.setNodeZIndex(node.id, skin.zIndex);
       skinConfig.setNodeLocked(node.id, skin.locked);
       if (skin.icon) skinConfig.setNodeIcon(node.id, skin.icon);
+      if (skin.character) skinConfig.setNodeCharacter(node.id, skin.character);
+      if (skin.motion) skinConfig.setNodeMotion(node.id, skin.motion);
+      if (isSfxId(skin.sound)) skinConfig.setNodeSound(node.id, skin.sound);
+      if (typeof skin.soundVolume === 'number') skinConfig.setNodeSoundVolume(node.id, skin.soundVolume);
+      // Saved by the first version, where picking a sound meant full volume.
+      else if (isSfxId(skin.sound) && skin.soundVolume === undefined) skinConfig.setNodeSoundVolume(node.id, 1);
     }
   }
 
@@ -446,8 +503,8 @@ export function populateState(
       // -- restoreEdgeCurve already built a bezier curve; this swaps
       // it for the chamfered one when the save says to, a no-op for
       // every edge (and every pre-existing save) that never set it.
-      if (geometry.routeKind === 'pcb') {
-        floorLayout.setEdgeRouteKind(edge.id, 'pcb');
+      if (geometry.routeKind) {
+        floorLayout.setEdgeRouteKind(edge.id, geometry.routeKind);
       }
     }
     const skin = saved.edgeSkin[edge.id];
@@ -559,6 +616,7 @@ export function makeBlankProjectData(settings: CanvasSettings): SavedFile {
     objectTypes: [],
     groups: [],
     cameraScenes: [],
+    cues: [],
   };
 }
 
@@ -680,6 +738,11 @@ export async function saveProjectFile(id: string, saved: SavedFile): Promise<boo
  * the same SavedFile autosave writes. */
 const FBD_FORMAT = 'fluxboard-project';
 
+/** The text of a `.fbd` file; `extra` adds fields other readers ignore. */
+export function fbdText(name: string, saved: SavedFile, extra: Record<string, unknown> = {}): string {
+  return JSON.stringify({ format: FBD_FORMAT, name, saved, ...extra });
+}
+
 /** "Save as…": asks where to put `<name>.fbd` and writes it there.
  * Returns the chosen path, or undefined if cancelled/unavailable. */
 export async function exportProjectToFile(name: string, saved: SavedFile): Promise<string | undefined> {
@@ -693,7 +756,7 @@ export async function exportProjectToFile(name: string, saved: SavedFile): Promi
       filters: [{ name: 'FluxBoard project', extensions: ['fbd'] }],
     });
     if (!path) return undefined;
-    await fs.writeTextFile(path, JSON.stringify({ format: FBD_FORMAT, name, saved }));
+    await fs.writeTextFile(path, fbdText(name, saved));
     return path;
   } catch (err) {
     console.error('FluxBoard: exporting .fbd failed', err);
@@ -735,6 +798,72 @@ export async function importProjectFromFile(): Promise<{ name: string; saved: Sa
   } catch (err) {
     console.error('FluxBoard: opening .fbd failed', err);
     return undefined;
+  }
+}
+
+/* Custom templates (templates.ts): one `.fbd` each in AppData/templates.
+ * A plain browser tab (`npm run dev`) has no files, so they are kept in
+ * localStorage there. */
+const TEMPLATES_DIR_NAME = 'templates';
+const TEMPLATE_KEY_PREFIX = 'fluxboard-template:';
+const templateFilePath = (id: string): string => `${TEMPLATES_DIR_NAME}/${id}.fbd`;
+
+export async function listTemplateFiles(): Promise<{ id: string; text: string }[]> {
+  try {
+    if (!isTauri()) {
+      return Object.keys(localStorage)
+        .filter((k) => k.startsWith(TEMPLATE_KEY_PREFIX))
+        .map((k) => ({ id: k.slice(TEMPLATE_KEY_PREFIX.length), text: localStorage.getItem(k) ?? '' }));
+    }
+    const fs = await import('@tauri-apps/plugin-fs');
+    const baseDir = fs.BaseDirectory.AppData;
+    if (!(await fs.exists(TEMPLATES_DIR_NAME, { baseDir }))) return [];
+    const found: { id: string; text: string }[] = [];
+    for (const entry of await fs.readDir(TEMPLATES_DIR_NAME, { baseDir })) {
+      if (!entry.isFile || !entry.name.endsWith('.fbd')) continue;
+      const id = entry.name.slice(0, -'.fbd'.length);
+      try {
+        found.push({ id, text: await fs.readTextFile(templateFilePath(id), { baseDir }) });
+      } catch (err) {
+        console.error(`FluxBoard: reading template "${id}" failed`, err);
+      }
+    }
+    return found;
+  } catch (err) {
+    console.error('FluxBoard: listing templates failed', err);
+    return [];
+  }
+}
+
+/** Resolves true only when the template was really written. */
+export async function writeTemplateFile(id: string, text: string): Promise<boolean> {
+  try {
+    if (!isTauri()) {
+      localStorage.setItem(TEMPLATE_KEY_PREFIX + id, text);
+      return true;
+    }
+    const fs = await readyFs();
+    await fs.mkdir(TEMPLATES_DIR_NAME, { baseDir: fs.BaseDirectory.AppData, recursive: true });
+    await fs.writeTextFile(templateFilePath(id), text, { baseDir: fs.BaseDirectory.AppData });
+    return true;
+  } catch (err) {
+    console.error(`FluxBoard: saving template "${id}" failed`, err);
+    return false;
+  }
+}
+
+export async function deleteTemplateFile(id: string): Promise<boolean> {
+  try {
+    if (!isTauri()) {
+      localStorage.removeItem(TEMPLATE_KEY_PREFIX + id);
+      return true;
+    }
+    const fs = await import('@tauri-apps/plugin-fs');
+    await fs.remove(templateFilePath(id), { baseDir: fs.BaseDirectory.AppData });
+    return true;
+  } catch (err) {
+    console.error(`FluxBoard: deleting template "${id}" failed`, err);
+    return false;
   }
 }
 

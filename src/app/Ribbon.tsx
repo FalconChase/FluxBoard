@@ -1,17 +1,36 @@
+import { SECTORS, sectorInfo, type Sector } from '../core/nodes/station';
+import { SURFACES, type Surface } from '../skin/crowd';
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { NodeKind } from '../core/types';
-import { nodeSkinDefaults } from '../skin/nodeSkin';
+import { nodeKindLabel, nodeSkinDefaults } from '../skin/nodeSkin';
 import { octagonVertices, traceClosedPath } from '../skin/octagon';
 import { COPPER_IDLE_COLOR, type EdgeStyle } from '../skin/pathSkin';
 import type { SketchStyle } from './FluxCanvas';
-import { VIDEO_FORMATS, type VideoFormat } from './videoExport';
+import type { RecordingEnd } from './exportAudio';
+import {
+  AUDIO_BITS_PER_SECOND,
+  EXPORT_FPS,
+  EXPORT_QUALITIES,
+  VIDEO_FORMATS,
+  estimateSizeMb,
+  type ExportFps,
+  type ExportQuality,
+  type ExportSettings,
+  type VideoFormat,
+} from './videoExport';
 import { hexWithAlpha } from '../skin/canvasUtil';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_ICON_LABEL, ANNOTATION_ICON_ORDER } from '../skin/annotationIcons';
 import type { AnnotationIconKind } from './annotationLayer';
+import { FEATURED_CHARACTERS } from '../skin/characters';
+import { LINE_CHARACTERS, PICTOGRAM_CHARACTERS } from '../skin/people';
+import { MAPS, findMap } from '../skin/maps';
+import { backdropPicture } from '../skin/backdrop';
+import { INK_ON_PAPER, imageStates, moodImageUrl } from '../skin/reactiveSvg';
 import type { CustomIconDef, CustomIconLibrary } from '../skin/customIconLibrary';
 import { InfoTooltip } from './InfoTooltip';
 import { overflowRowStyle, overflowRowLabelStyle, overflowPanelListStyle, overflowBackButtonStyle, overflowSectionLabelStyle } from './overflowRowStyle';
+import type { MediaDefaults } from './overlayEffects';
 import {
   theme,
   CANVAS_BACKGROUND_LABELS,
@@ -72,12 +91,16 @@ export const BASIC_NODE_KINDS: NodeKind[] = [
 export const COMPOUND_NODE_KINDS: NodeKind[] = ['transform', 'mixer'];
 /** Economics category (Falcon, 2026-10-24): nodes that model money.
  * Salary first; Allocator/Expense/Savings are planned. */
-export const ECONOMICS_NODE_KINDS: NodeKind[] = ['salary', 'allocator', 'deductive', 'account', 'yield', 'price'];
+export const ECONOMICS_NODE_KINDS: NodeKind[] = ['salary', 'allocator', 'deductive', 'account', 'yield', 'price', 'debt'];
+/** Charts / Market: the Order Book and Progress charts, the traders and their desk. */
+export const MARKET_NODE_KINDS: NodeKind[] = ['orderbook', 'progress', 'agent', 'desk', 'fx', 'tank'];
 /** Full flat list, both categories concatenated -- kept for any future
  * caller that just needs "every node kind" without caring which
  * category it's in (nothing in this file needs that today; the two
  * lists above are what NodesOverflowPanel actually renders). */
-export const NODE_KINDS: NodeKind[] = [...BASIC_NODE_KINDS, ...COMPOUND_NODE_KINDS, ...ECONOMICS_NODE_KINDS];
+/** Nodes that belong to the people side of the board. */
+export const PEOPLE_NODE_KINDS: NodeKind[] = ['station'];
+export const NODE_KINDS: NodeKind[] = [...BASIC_NODE_KINDS, ...COMPOUND_NODE_KINDS, ...ECONOMICS_NODE_KINDS, ...MARKET_NODE_KINDS, ...PEOPLE_NODE_KINDS];
 /** Falcon, 2026-09-09 ("only show 4 icons... more or all will be
  * shown on the side panel", extended to Nodes/Paths/Modify "for
  * uniformity"): the 4 most-used node kinds shown in the ribbon row
@@ -105,18 +128,72 @@ export const EDGE_STYLES: { style: EdgeStyle; label: string; color: string }[] =
   { style: 'conveyor', label: 'Conveyor', color: '#3d7fff' },
   { style: 'glassTube', label: 'Glass tube', color: '#17b3a3' },
   { style: 'copper', label: 'Wire', color: COPPER_IDLE_COLOR },
+  { style: 'glow', label: 'Glow stream', color: '#ff7056' },
 ];
+
+const KEPT_EDGE_STYLES: EdgeStyle[] = ['transparent', 'copper', 'glow', 'trace'];
+
+/** On the ribbon itself; the rest of the sectors are under More. */
+const RIBBON_SECTORS: Sector[] = ['residential', 'commercial', 'industrial', 'office'];
+
+function SectorIcon({ sector, size }: { sector: Sector; size: number }) {
+  const { color, label } = sectorInfo(sector);
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+      <rect x={2} y={4} width={20} height={16} rx={2} fill={color} />
+      <text x={12} y={16.5} textAnchor="middle" fontSize={12} fontWeight={800} fill="#fff" fontFamily="system-ui, sans-serif">
+        {label[0]}
+      </text>
+    </svg>
+  );
+}
+
+/** "More" for the Chambers and Paths groups. */
+export function PeopleOverflowPanel({
+  show,
+  armedStation,
+  onArmStation,
+  onBack,
+}: {
+  show: 'chambers' | 'walks';
+  armedStation: Sector | null;
+  onArmStation: (mode: Sector) => void;
+  onBack: () => void;
+}) {
+  return (
+    <div style={overflowPanelListStyle}>
+      <button type="button" onClick={onBack} style={overflowBackButtonStyle}>
+        ✕ Close panel
+      </button>
+      <div style={overflowSectionLabelStyle}>{show === 'chambers' ? 'All chambers' : 'All people paths'}</div>
+      {show === 'chambers' ? (
+        <>
+          {SECTORS.map(({ value, label, title }) => (
+            <OverflowRowButton key={value} preview={<SectorIcon sector={value} size={24} />} label={label} title={title} active={armedStation === value} onClick={() => onArmStation(value)} />
+          ))}
+          <SceneryButton kind="office" label="Desk scene" title="Drag onto the board: a decorative room of desks, with no routes" />
+        </>
+      ) : (
+        SURFACES.map(({ value, label }) => <SceneryButton key={value} kind="walkway" surface={value} label={label} title={`Drag onto the board: a ${label.toLowerCase()} path for people`} />)
+      )}
+    </div>
+  );
+}
 
 const TABS: { tab: RibbonTab; label: string }[] = [
   { tab: 'home', label: 'Home' },
   { tab: 'insert', label: 'Insert' },
   { tab: 'view', label: 'View' },
   { tab: 'manage', label: 'Manage' },
-  { tab: 'layers', label: 'Layers' },
+  { tab: 'layers', label: 'Design' },
   { tab: 'tools', label: 'Tools' },
 ];
 
 interface RibbonProps {
+  onShowMoreChambers: () => void;
+  onShowMorePeoplePaths: () => void;
+  armedStation: Sector | null;
+  onArmStation: (mode: Sector) => void;
   /** Title-strip project name (Falcon, 2026-09-04, comparing the port
    * against the mockup: "the rest are kind of missing" — the mockup's
    * title strip reads "FluxBoard — <project name>", centered). Null
@@ -128,14 +205,38 @@ interface RibbonProps {
    * function the project-switch/create flow already calls before
    * swapping projects. */
   onSaveNow: () => void;
+  /** Opens the Projects & Templates hub. */
+  onOpenHub: () => void;
   /** Export video (2026-10-24): click to start recording the canvas,
    * click again to stop and save (MP4, WebM fallback). */
   videoFormat: VideoFormat;
+  exportSettings: ExportSettings;
+  onExportSettingsChange: (settings: ExportSettings) => void;
   onVideoFormatChange: (f: VideoFormat) => void;
   showVideoGuide: boolean;
+  showGhosts: boolean;
+  onShowGhostsChange: (v: boolean) => void;
   onShowVideoGuideChange: (v: boolean) => void;
   isRecordingVideo: boolean;
-  recordingSeconds: number;
+  /** Mix the Timeline's guide audio into exported video. */
+  includeAudio: boolean;
+  onIncludeAudioChange: (v: boolean) => void;
+  hasGuideAudio: boolean;
+  /** Node sound effects, in playback and in exported video. */
+  nodeSounds: boolean;
+  onNodeSoundsChange: (v: boolean) => void;
+  nodeSoundVolume: number;
+  onNodeSoundVolumeChange: (v: number) => void;
+  nodeSoundFollowCamera: boolean;
+  onNodeSoundFollowCameraChange: (v: boolean) => void;
+  nodeSoundUnderVoice: number;
+  onNodeSoundUnderVoiceChange: (v: number) => void;
+  /** Where Record from Start will stop, and why. */
+  recordEnd: RecordingEnd;
+  recordEndText: string;
+  onRecordEndTextChange: (text: string) => void;
+  /** Hides the editor for a clean full-screen look at the board. */
+  onPreview: () => void;
   onToggleRecording: () => void;
   /** Undo/redo (Falcon, 2026-09-05: "i want to activate the undo and
    * redo features also") — full-project-snapshot history, App.tsx
@@ -220,6 +321,8 @@ interface RibbonProps {
   onTickIntervalMsChange: (ms: number) => void;
   secondsPerDay: number;
   showGrid: boolean;
+  skyCity: boolean;
+  onSkyCityChange: (on: boolean) => void;
   onShowGridChange: (v: boolean) => void;
   onSecondsPerDayChange: (s: number) => void;
 
@@ -229,13 +332,16 @@ interface RibbonProps {
    * snapToGrid; defaults to true (arrows shown, today's behavior). */
   showPathDirection: boolean;
   onToggleShowPathDirection: () => void;
+  /** 2026-10-28: global switch for the red stuck-token node warning. */
+  showNodeWarnings: boolean;
+  onToggleShowNodeWarnings: () => void;
   canvasBackground: CanvasBackground;
   onCanvasBackgroundChange: (bg: CanvasBackground) => void;
   /** Falcon, 2026-09-09 ("import svgs or images for user custom"):
    * the shared, app-wide custom icon library — listed as draggable
    * swatches alongside the built-in icons on the INSERT tab. */
   customIconLibrary: CustomIconLibrary;
-  onImportCustomIcon: (name: string, dataUrl: string) => void;
+  onImportCustomIcon: (name: string, dataUrl: string) => unknown;
   onDeleteCustomIcon: (id: string) => void;
   /** Falcon, 2026-09-09 ("i want the icons to be in the left side
    * pannel never to collapse the ribbon in order to not scroll
@@ -243,6 +349,7 @@ interface RibbonProps {
    * the Icons group below) -- this opens LeftPanel's full icon
    * library view (App.tsx owns that state) for the rest. */
   onShowMoreIcons: () => void;
+  onUnlockBackdrops: () => void;
   /** Falcon, 2026-09-09 ("the same from nodes sections, paths and
    * modify... for uniformity"): same idea, one overflow view per
    * group -- each opens LeftPanel's full list for that group. */
@@ -257,6 +364,10 @@ interface RibbonProps {
    * the one entry point into it, same role onShowMoreNodes etc. play
    * for their own overflow views. */
   onShowCameraScenes: () => void;
+  onShowObjects: () => void;
+  objectsShown: boolean;
+  onNewFromTemplate: () => void;
+  onSaveAsTemplate: () => void;
   /** Animate Scenes (Falcon, third pass: "Animations section on the
    * MANAGE tab with the Animate tab on it beside the scenes section
    * ... this ANIMATE SCENES button will allow to continuously play or
@@ -266,6 +377,15 @@ interface RibbonProps {
   isAnimatingScenes: boolean;
   canAnimateScenes: boolean;
   onToggleSceneAnimation: () => void;
+  /** Records every scene from the start and stops by itself. */
+  onRecordFromStart: () => void;
+  /** Fast offline render of the whole video, not in real time. */
+  onExportVideoFast: () => void;
+  onPlayFromStart: () => void;
+  onInsertMedia: () => void;
+  onInsertFrame: () => void;
+  mediaDefaults: MediaDefaults;
+  onMediaDefaultsChange: (next: MediaDefaults) => void;
   /** Falcon, 2026-09-16, phase 1 of the bottom Timeline panel
    * proposal: Ribbon carries no timeline data of its own -- just this
    * toggle, same "one entry point, state lives elsewhere" role
@@ -297,15 +417,49 @@ interface RibbonProps {
  * LAYERS is still an inert placeholder — real content needs more spec
  * first (z-axis floor stacking — see claude/build-log.md).
  */
+/** Counts up while mounted. Kept here so the once-a-second update does not
+ * re-render the whole app during a recording. */
+function RecordingTimer() {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => setSeconds((s) => s + 1), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+  return (
+    <span style={{ fontSize: 11, fontWeight: 700, color: '#dc2626', marginLeft: 2 }}>
+      ● REC {String(Math.floor(seconds / 60)).padStart(2, '0')}:{String(seconds % 60).padStart(2, '0')}
+    </span>
+  );
+}
+
 export function Ribbon({
   projectName,
   onSaveNow,
+  onOpenHub,
   videoFormat,
+  exportSettings,
+  onExportSettingsChange,
   onVideoFormatChange,
   showVideoGuide,
+  showGhosts,
+  onShowGhostsChange,
   onShowVideoGuideChange,
   isRecordingVideo,
-  recordingSeconds,
+  includeAudio,
+  onIncludeAudioChange,
+  hasGuideAudio,
+  nodeSounds,
+  onNodeSoundsChange,
+  nodeSoundVolume,
+  onNodeSoundVolumeChange,
+  nodeSoundFollowCamera,
+  onNodeSoundFollowCameraChange,
+  nodeSoundUnderVoice,
+  onNodeSoundUnderVoiceChange,
+  recordEnd,
+  recordEndText,
+  onRecordEndTextChange,
+  onPreview,
   onToggleRecording,
   canUndo,
   onUndo,
@@ -349,23 +503,43 @@ export function Ribbon({
   onTickIntervalMsChange,
   secondsPerDay,
   showGrid,
+  skyCity,
+  onSkyCityChange,
   onShowGridChange,
   onSecondsPerDayChange,
   showPathDirection,
   onToggleShowPathDirection,
+  showNodeWarnings,
+  onToggleShowNodeWarnings,
   canvasBackground,
   onCanvasBackgroundChange,
   customIconLibrary,
   onImportCustomIcon,
   onDeleteCustomIcon,
   onShowMoreIcons,
+  onUnlockBackdrops,
   onShowMoreNodes,
   onShowMorePaths,
   onShowMoreModify,
+  onShowMoreChambers,
+  onShowMorePeoplePaths,
+  armedStation,
+  onArmStation,
   onShowCameraScenes,
+  onShowObjects,
+  objectsShown,
+  onNewFromTemplate,
+  onSaveAsTemplate,
   isAnimatingScenes,
   canAnimateScenes,
   onToggleSceneAnimation,
+  onRecordFromStart,
+  onExportVideoFast,
+  onPlayFromStart,
+  onInsertMedia,
+  onInsertFrame,
+  mediaDefaults,
+  onMediaDefaultsChange,
   timelinePanelOpen,
   onToggleTimelinePanel,
 }: RibbonProps) {
@@ -388,6 +562,7 @@ export function Ribbon({
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 1 }}>
+          <QatIconButton title="Projects & Templates (Ctrl+O)" onClick={onOpenHub} icon={<FolderIcon />} />
           <QatIconButton title="Save now" onClick={onSaveNow} icon={<SaveIcon />} />
           <QatIconButton
             title={isRecordingVideo ? 'Stop recording and save the video' : 'Export video — records the canvas (MP4)'}
@@ -400,11 +575,8 @@ export function Ribbon({
               )
             }
           />
-          {isRecordingVideo && (
-            <span style={{ fontSize: 11, fontWeight: 700, color: '#dc2626', marginLeft: 2 }}>
-              ● REC {String(Math.floor(recordingSeconds / 60)).padStart(2, '0')}:{String(recordingSeconds % 60).padStart(2, '0')}
-            </span>
-          )}
+          {isRecordingVideo && <RecordingTimer />}
+          <QatIconButton title="Preview without the editor (Tab or H)" onClick={onPreview} icon={<PlayIcon />} />
           <span style={{ width: 1, height: 16, background: theme.borderSoft, margin: '0 4px' }} />
           <QatIconButton
             title={canUndo ? 'Undo (Ctrl+Z)' : 'Nothing to undo'}
@@ -451,11 +623,11 @@ export function Ribbon({
               </div>
             </RibbonGroup>
             <RibbonGroup
-              title="Paths"
-              info='The plain path styles show here — click "More" for Sketch and the full set.'
+              title="Routes"
+              info='Routes carry money and items between nodes. Click "More" for Sketch and the full set.'
             >
               <div style={{ display: 'flex', gap: 4 }}>
-                {EDGE_STYLES.map(({ style, label, color }) => (
+                {KEPT_EDGE_STYLES.map((kept) => EDGE_STYLES.find((e) => e.style === kept)!).map(({ style, label, color }) => (
                   <PathSwatchButton
                     key={style}
                     edgeStyle={style}
@@ -465,17 +637,23 @@ export function Ribbon({
                     onClick={() => onArmEdgeStyle(armedEdgeStyle === style ? null : style)}
                   />
                 ))}
-                <MoreTileButton label="More" title="Show every path style (including Sketch) in the left panel" onClick={onShowMorePaths} />
+                <MoreTileButton label="More" title="Show every route style (including Sketch) in the left panel" onClick={onShowMorePaths} />
               </div>
             </RibbonGroup>
-            <RibbonGroup title="Objects">
-              <div style={{ display: 'flex', gap: 4 }}>
-                <RibbonIconButton
-                  label="Items"
-                  title="Manage item types — shape, size, color"
-                  onClick={onOpenObjectsManager}
-                  icon={<ObjectsIcon />}
-                />
+            <RibbonGroup title="Chambers" info="The five sectors. Click one, then click the board. Draw routes to move money and goods, and paths for workers. Agricultural, Payroll, Storage and Elevator are under More.">
+              <div style={{ display: 'flex', gap: 4, alignItems: 'flex-start' }}>
+                {RIBBON_SECTORS.map((value) => (
+                  <RibbonIconButton key={value} label={sectorInfo(value).label} title={`${sectorInfo(value).title}. Click, then click the board.`} active={armedStation === value} onClick={() => onArmStation(value)} icon={<SectorIcon sector={value} size={22} />} />
+                ))}
+                <MoreTileButton label="More" title="Show every chamber in the left panel" onClick={onShowMoreChambers} />
+              </div>
+            </RibbonGroup>
+            <RibbonGroup title="Paths" info="Where people walk. Drag a path onto the board, then drag each end into a chamber.">
+              <div style={{ display: 'flex', gap: 4, alignItems: 'flex-start' }}>
+                {SURFACES.map(({ value, label }) => (
+                  <SceneryButton key={value} kind="walkway" surface={value} label={label} title={`Drag onto the board: a ${label.toLowerCase()} path for people`} />
+                ))}
+                <MoreTileButton label="More" title="Show every people path in the left panel" onClick={onShowMorePeoplePaths} />
               </div>
             </RibbonGroup>
             <RibbonGroup
@@ -531,6 +709,7 @@ export function Ribbon({
               </div>
             </RibbonGroup>
             <RibbonGroup title="Export video">
+              <div style={{ display: 'flex', gap: 12 }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                   <span style={{ fontSize: 10, fontWeight: 600, color: theme.text2 }}>Format</span>
@@ -544,6 +723,7 @@ export function Ribbon({
                       borderRadius: 5,
                       border: `1px solid ${theme.borderStrong}`,
                       color: theme.text1,
+                      background: theme.bgPanel,
                     }}
                   >
                     {(Object.keys(VIDEO_FORMATS) as VideoFormat[]).map((f) => (
@@ -557,6 +737,20 @@ export function Ribbon({
                   <input type="checkbox" checked={showVideoGuide} onChange={(e) => onShowVideoGuideChange(e.target.checked)} />
                   Show frame guide
                 </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: theme.text2, cursor: 'pointer' }} title="While paused, also show timed items that are off their time window, dimmed">
+                  <input type="checkbox" checked={showGhosts} onChange={(e) => onShowGhostsChange(e.target.checked)} />
+                  Show Ghosts
+                </label>
+                <IncludeAudioToggle checked={includeAudio} hasAudio={hasGuideAudio} disabled={isRecordingVideo} onChange={onIncludeAudioChange} />
+                <NodeSoundsToggle checked={nodeSounds} disabled={isRecordingVideo} onChange={onNodeSoundsChange} />
+              </div>
+                <ExportQualityControls
+                  settings={exportSettings}
+                  disabled={isRecordingVideo}
+                  onChange={onExportSettingsChange}
+                  durationSec={recordEnd.endSec}
+                  withAudio={includeAudio && hasGuideAudio}
+                />
               </div>
             </RibbonGroup>
             <RibbonGroup title="Grid & snap">
@@ -569,14 +763,22 @@ export function Ribbon({
                   onChange={onGridSpacingChange}
                 />
                 <RibbonToggleButton label="Show grid" active={showGrid} onClick={() => onShowGridChange(!showGrid)} />
+                <RibbonToggleButton label="SkyCity Mode" active={skyCity} onClick={() => onSkyCityChange(!skyCity)} />
                 <RibbonToggleButton label="Snap to grid" hint="F8" active={snapToGrid} onClick={onToggleSnapToGrid} />
               </div>
             </RibbonGroup>
-            <RibbonGroup title="Paths">
+            <RibbonGroup title="Routes">
               <RibbonToggleButton
                 label="Show direction"
                 active={showPathDirection}
                 onClick={onToggleShowPathDirection}
+              />
+            </RibbonGroup>
+            <RibbonGroup title="Warnings">
+              <RibbonToggleButton
+                label="Node warnings"
+                active={showNodeWarnings}
+                onClick={onToggleShowNodeWarnings}
               />
             </RibbonGroup>
             <RibbonGroup title="Simulation">
@@ -585,14 +787,26 @@ export function Ribbon({
                 value={tickIntervalMs}
                 min={10}
                 step={10}
-                onChange={onTickIntervalMsChange}
+                onChange={(newTickMs) => {
+                  // Bidirectional with "Real seconds per day": hold the
+                  // real-time day length steady by re-deriving the stored
+                  // logic seconds per day for the new tick interval.
+                  const realSecondsPerDay = (secondsPerDay * tickIntervalMs) / 1000;
+                  onTickIntervalMsChange(newTickMs);
+                  onSecondsPerDayChange((realSecondsPerDay * 1000) / newTickMs);
+                }}
               />
+              {/* Real-time view of the same project setting: the stored
+                * value stays logic seconds per day (saves unchanged);
+                * this field shows/edits it as real seconds per day =
+                * secondsPerDay x tickIntervalMs / 1000, so "1" here means
+                * one calendar day passes every real second. */}
               <RibbonNumberField
-                label="Seconds per day"
-                value={secondsPerDay}
-                min={0.1}
+                label="Real seconds per day"
+                value={Math.round(((secondsPerDay * tickIntervalMs) / 1000) * 1000) / 1000}
+                min={0.05}
                 step={0.1}
-                onChange={onSecondsPerDayChange}
+                onChange={(realSeconds) => onSecondsPerDayChange((realSeconds * 1000) / tickIntervalMs)}
               />
             </RibbonGroup>
           </>
@@ -601,13 +815,20 @@ export function Ribbon({
         {activeTab === 'insert' && (
           <>
             <RibbonGroup
+              title="Charts / Market"
+              info="Draw a path from Market Agents to an Order Book: they post resting orders, and trade when you trigger them or switch them to Automated. Draw paths from Accounts or Debts into a Progress Graph to chart them over time."
+            >
+              <div style={{ display: 'flex', gap: 4 }}>
+                {MARKET_NODE_KINDS.map((kind) => (
+                  <NodeSwatchButton key={kind} kind={kind} armed={armedKind === kind} onClick={() => onArmKind(armedKind === kind ? null : kind)} />
+                ))}
+              </div>
+            </RibbonGroup>
+            <RibbonGroup
               title="Icons"
               info='Drag an icon onto the canvas to drop a free-floating annotation there (no simulation meaning) — select it afterward to type a label or move it. Click "More" for the full set.'
             >
               <div style={{ display: 'flex', gap: 4 }}>
-                {(['marker', 'warning', 'info', 'arrow'] as const).map((kind) => (
-                  <AnnotationSwatchButton key={kind} kind={kind} />
-                ))}
                 <MoreTileButton label="More" title="Show every built-in icon in the left panel" onClick={onShowMoreIcons} />
               </div>
             </RibbonGroup>
@@ -615,13 +836,57 @@ export function Ribbon({
               <TextBoxSwatchButton />
             </RibbonGroup>
             <RibbonGroup
+              title="Callout / Media"
+              info="Circle: drag onto the board or a node; it draws itself at its Start time and fades out at its End. Frame: a PNG, JPG, WebP or GIF in a cutout, oval, book or rounded frame with a caption; it stays on the board. Media: adds a PNG, JPG, WebP, GIF, MP4 or WebM in the middle of the video frame from the playhead. The seconds set how long new overlays stay up; change any one afterwards in Properties or on the Timeline. Video clips play without their own sound."
+            >
+              <div style={{ display: 'flex', gap: 4, alignItems: 'flex-start' }}>
+                <CalloutSwatchButton />
+                <RibbonIconButton label="Media" title="Add a temporary image, GIF or video clip" onClick={onInsertMedia} icon={<MediaIcon />} />
+                <RibbonIconButton label="Frame" title="Add a framed picture of an author, a book or a company logo" onClick={onInsertFrame} icon={<FrameIcon />} />
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginRight: 18 }}>
+                  <DefaultSecondsInput label="Image (s)" value={mediaDefaults.imageSec} onCommit={(imageSec) => onMediaDefaultsChange({ ...mediaDefaults, imageSec })} />
+                  <DefaultSecondsInput label="GIF/clip (s)" value={mediaDefaults.clipSec} onCommit={(clipSec) => onMediaDefaultsChange({ ...mediaDefaults, clipSec })} />
+                </div>
+              </div>
+            </RibbonGroup>
+            <RibbonGroup title="Characters / Figures" info="Drag onto a node to attach it, or onto empty canvas to place it. Its mood follows the money it watches; set it by hand in Properties or with a Sensor → Command wire.">
+              <div style={{ display: 'flex', gap: 4, alignItems: 'flex-start' }}>
+                {FEATURED_CHARACTERS.map((icon) => (
+                  <CustomIconSwatchButton key={icon.id} icon={icon} />
+                ))}
+              </div>
+            </RibbonGroup>
+            {([['Pictograms', PICTOGRAM_CHARACTERS], ['Line figures', LINE_CHARACTERS]] as const).map(([title, pack]) => (
+              <RibbonGroup key={title} title={title} info="Standing, walking, sitting and thinking. Drag onto a node or empty canvas. To move people along a path, pick them as a source's item type.">
+                <div style={{ display: 'flex', gap: 4, alignItems: 'flex-start' }}>
+                  {/* The group names the style, so a tile only names the pose. */}
+                  {pack.map((icon) => (
+                    <CustomIconSwatchButton key={icon.id} icon={icon} label={icon.name.split(' ').pop()} />
+                  ))}
+                </div>
+              </RibbonGroup>
+            ))}
+            <RibbonGroup
+              title="Maps / Backdrops"
+              info="Drag a map onto the canvas. Place and size it, then Lock as Background in Properties and build on top of it. Double-click a locked map, or press Unlock, to unlock it again. For another country, import its .svg under Custom, drag it on, and choose Lock as Background."
+            >
+              <div style={{ display: 'flex', gap: 4, alignItems: 'flex-start' }}>
+                {MAPS.map((map) => (
+                  <CustomIconSwatchButton key={map.id} icon={map} />
+                ))}
+                <MoreTileButton label="Unlock" title="Unlock every locked background" onClick={onUnlockBackdrops} />
+              </div>
+            </RibbonGroup>
+            <RibbonGroup
               title="Custom (shared)"
               info="Import your own SVG or image (e.g. from Iconbuddy) — available in every project from then on, not just this one. Drag onto the canvas the same way as a built-in icon."
             >
-              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'flex-start', maxWidth: 320 }}>
-                {customIconLibrary.getAll().map((icon) => (
-                  <CustomIconSwatchButton key={icon.id} icon={icon} onDelete={() => onDeleteCustomIcon(icon.id)} />
-                ))}
+              <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                <div style={customIconListStyle}>
+                  {customIconLibrary.getAll().map((icon) => (
+                    <CustomIconSwatchButton key={icon.id} icon={icon} onDelete={() => onDeleteCustomIcon(icon.id)} />
+                  ))}
+                </div>
                 <ImportCustomIconButton onImport={onImportCustomIcon} />
               </div>
             </RibbonGroup>
@@ -676,6 +941,119 @@ export function Ribbon({
                 icon={isAnimatingScenes ? <StopIcon /> : <PlayIcon />}
                 dangerous={isAnimatingScenes}
               />
+              <RibbonIconButton
+                label="Play From Start"
+                title={
+                  recordEnd.endSec > 0
+                    ? 'Preview the whole video: reset the simulation to Day 1 and play scenes, cues, captions and audio from the start, without recording. Esc stops'
+                    : 'Add a scene, a timed caption or guide audio first'
+                }
+                disabled={recordEnd.endSec <= 0 || isRecordingVideo}
+                onClick={onPlayFromStart}
+                icon={<PlayIcon />}
+              />
+              <RibbonIconButton
+                label="Record from Start"
+                title={
+                  recordEnd.endSec > 0
+                    ? 'Reset the simulation to Day 1, record scenes, captions and audio from the start, then stop automatically'
+                    : 'Add a scene, a timed caption or guide audio first'
+                }
+                disabled={recordEnd.endSec <= 0 || isRecordingVideo}
+                onClick={onRecordFromStart}
+                icon={<ExportIcon />}
+              />
+              <RibbonIconButton
+                label="Export Video"
+                title={
+                  recordEnd.endSec > 0
+                    ? 'Fast Offline Render: renders every frame as fast as this computer can (no real-time wait) and saves an MP4 with the guide audio mixed in. Uses the format, quality and FPS shown here'
+                    : 'Add a scene, a timed caption or guide audio first'
+                }
+                disabled={recordEnd.endSec <= 0 || isRecordingVideo}
+                onClick={onExportVideoFast}
+                icon={<ExportIcon />}
+              />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, justifyContent: 'center', marginLeft: 4 }}>
+                <IncludeAudioToggle checked={includeAudio} hasAudio={hasGuideAudio} disabled={isRecordingVideo} onChange={onIncludeAudioChange} />
+                <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: theme.text2 }}>
+                  End (s)
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    aria-label="Recording end in seconds"
+                    value={recordEndText}
+                    disabled={isRecordingVideo}
+                    placeholder="auto"
+                    onChange={(e) => onRecordEndTextChange(e.target.value)}
+                    title="Where playback and Record from Start stop. Leave empty to stop after the last scene, caption or audio. You can also drag the END flag on the Timeline."
+                    style={{ width: 46, fontSize: 11, padding: '2px 4px', borderRadius: 4, border: `1px solid ${theme.borderStrong}`, background: theme.bgPanel, color: theme.text1 }}
+                  />
+                </label>
+                <span style={{ fontSize: 10, color: theme.text3, whiteSpace: 'nowrap' }}>{describeRecordEnd(recordEnd)}</span>
+              </div>
+              {/* The right margin keeps clear of the group's "i" badge. */}
+              <div style={{ display: 'flex', marginLeft: 6, marginRight: 18 }}>
+                <ExportQualityControls
+                  settings={exportSettings}
+                  disabled={isRecordingVideo}
+                  onChange={onExportSettingsChange}
+                  durationSec={recordEnd.endSec}
+                  withAudio={includeAudio && hasGuideAudio}
+                />
+              </div>
+            </div>
+          </RibbonGroup>
+        )}
+
+        {activeTab === 'manage' && (
+          <RibbonGroup title="Node sounds" info="Sources sound as they send an item, other nodes as they receive one. Sinks start at full volume and the rest off; set each node's sound and volume in its properties. Follow camera makes the nodes you are zoomed in on the loud ones, and silences those out of the picture or in a view of the whole board.">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, justifyContent: 'center', marginRight: 18 }}>
+              <NodeSoundsToggle checked={nodeSounds} disabled={isRecordingVideo} onChange={onNodeSoundsChange} />
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: theme.text2, whiteSpace: 'nowrap' }}>
+                Volume
+                <input
+                  type="range"
+                  aria-label="Node sound volume"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round(nodeSoundVolume * 100)}
+                  disabled={!nodeSounds || isRecordingVideo}
+                  onChange={(e) => onNodeSoundVolumeChange(Number(e.target.value) / 100)}
+                  style={{ width: 80 }}
+                />
+                {Math.round(nodeSoundVolume * 100)}%
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: theme.text2, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                <input type="checkbox" checked={nodeSoundFollowCamera} disabled={!nodeSounds || isRecordingVideo} onChange={(e) => onNodeSoundFollowCameraChange(e.target.checked)} />
+                Follow camera
+              </label>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, justifyContent: 'center', marginRight: 18, fontSize: 11, color: theme.text2, whiteSpace: 'nowrap' }}>
+              Under voice
+              <input
+                type="range"
+                aria-label="Node sound volume while the voiceover speaks"
+                title="How loud node sounds stay while the voiceover speaks. 100% leaves them alone, 0% silences them."
+                min={0}
+                max={100}
+                step={5}
+                value={Math.round(nodeSoundUnderVoice * 100)}
+                disabled={!nodeSounds || isRecordingVideo}
+                onChange={(e) => onNodeSoundUnderVoiceChange(Number(e.target.value) / 100)}
+                style={{ width: 80 }}
+              />
+              {Math.round(nodeSoundUnderVoice * 100)}%
+            </div>
+          </RibbonGroup>
+        )}
+
+        {activeTab === 'manage' && (
+          <RibbonGroup title="Templates" info="Save a board as a reusable starter, or begin a new project from one. Opening a template works on a copy.">
+            <div style={{ display: 'flex', gap: 4, marginRight: 18 }}>
+              <RibbonIconButton label="New From" title="New project from a template" onClick={onNewFromTemplate} icon={<TimelineIcon />} />
+              <RibbonIconButton label="Save As" title="Save this board as a template" onClick={onSaveAsTemplate} icon={<SaveIcon />} />
             </div>
           </RibbonGroup>
         )}
@@ -683,7 +1061,7 @@ export function Ribbon({
         {activeTab === 'manage' && (
           <RibbonGroup
             title="Timeline"
-            info="Opens a bottom panel showing Scenes and Captions laid out on a shared ruler -- drag a scene block's right edge to change how long it holds, click a block to jump to it. Phase 1: no audio track yet, and Scenes/Captions don't share a runtime clock (Scenes still plays via Animate Scenes above; Captions via the panel's own playhead)."
+            info="Opens a bottom panel with guide audio, scenes and text clips on one ruler. Drag a scene block's right edge to change how long it holds; drag text clips to retime them."
           >
             <RibbonIconButton
               label={timelinePanelOpen ? 'Close' : 'Edit Timeline'}
@@ -695,9 +1073,125 @@ export function Ribbon({
           </RibbonGroup>
         )}
 
-        {activeTab === 'layers' && <PlaceholderTabContent tab={activeTab} />}
+        {activeTab === 'layers' && (
+          <>
+            <RibbonGroup title="Objects" info="Lists everything on the canvas: maps, nodes, paths, text and sketches. Click a row to select it, the padlock to lock or unlock it, the target to centre it on screen. Also on the status bar.">
+              <MoreTileButton label={objectsShown ? 'Hide' : 'Objects'} title="List everything on the canvas" onClick={onShowObjects} />
+            </RibbonGroup>
+            <RibbonGroup title="Items" info="The kinds of item that travel on routes: shape, size and color.">
+              <RibbonIconButton label="Items" title="Manage item types — shape, size, color" onClick={onOpenObjectsManager} icon={<ObjectsIcon />} />
+            </RibbonGroup>
+          </>
+        )}
       </div>
     </div>
+  );
+}
+
+function describeRecordEnd(end: RecordingEnd): string {
+  if (end.endSec <= 0) return 'Nothing to record yet';
+  const why = end.reason === 'audio' ? 'after audio' : end.reason === 'set' ? 'set by you' : 'after content';
+  return `Stops at ${Math.round(end.endSec * 10) / 10}s, ${why}`;
+}
+
+/** "Est. ~24.5 MB • 10.5s": the size at the chosen bitrates. The encoder
+ * only aims for them: plain boards come out far smaller. */
+function describeEstimate(settings: ExportSettings, durationSec: number, withAudio: boolean): string {
+  if (durationSec <= 0) return 'Est. size: nothing to record yet';
+  const mb = estimateSizeMb(EXPORT_QUALITIES[settings.quality].videoBps, withAudio ? AUDIO_BITS_PER_SECOND : 0, durationSec);
+  return `Est. ~${mb.toFixed(1)} MB • ${Math.round(durationSec * 10) / 10}s`;
+}
+
+function ExportQualityControls({
+  settings,
+  disabled,
+  onChange,
+  durationSec,
+  withAudio,
+}: {
+  settings: ExportSettings;
+  disabled: boolean;
+  onChange: (settings: ExportSettings) => void;
+  durationSec: number;
+  withAudio: boolean;
+}) {
+  const row = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 11, color: theme.text2 } as const;
+  const select = { fontSize: 11, padding: '2px 4px', borderRadius: 4, border: `1px solid ${theme.borderStrong}`, background: theme.bgPanel, color: theme.text1 } as const;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, justifyContent: 'center' }}>
+      <label style={row}>
+        Quality
+        <select
+          aria-label="Export quality"
+          value={settings.quality}
+          disabled={disabled}
+          onChange={(e) => onChange({ ...settings, quality: e.target.value as ExportQuality })}
+          style={select}
+        >
+          {(Object.keys(EXPORT_QUALITIES) as ExportQuality[]).map((q) => (
+            <option key={q} value={q}>
+              {EXPORT_QUALITIES[q].label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label style={row}>
+        FPS
+        <select
+          aria-label="Export frames per second"
+          value={settings.fps}
+          disabled={disabled}
+          onChange={(e) => onChange({ ...settings, fps: Number(e.target.value) as ExportFps })}
+          style={select}
+        >
+          {EXPORT_FPS.map((fps) => (
+            <option key={fps} value={fps}>
+              {fps} fps
+            </option>
+          ))}
+        </select>
+      </label>
+      <span
+        title="Size of a Record from Start at this bitrate. The encoder only aims for it: boards with little movement usually record much smaller."
+        style={{ fontSize: 10, color: theme.text3, whiteSpace: 'nowrap' }}
+      >
+        {describeEstimate(settings, durationSec, withAudio)}
+      </span>
+    </div>
+  );
+}
+
+function IncludeAudioToggle({
+  checked,
+  hasAudio,
+  disabled,
+  onChange,
+}: {
+  checked: boolean;
+  hasAudio: boolean;
+  disabled: boolean;
+  onChange: (v: boolean) => void;
+}) {
+  return (
+    <label
+      title={hasAudio ? "Put the Timeline's guide audio into the exported video" : 'No guide audio loaded: exports have no voiceover'}
+      style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: hasAudio ? theme.text2 : theme.text3, cursor: 'pointer', whiteSpace: 'nowrap' }}
+    >
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+      Include audio
+    </label>
+  );
+}
+
+function NodeSoundsToggle({ checked, disabled, onChange }: { checked: boolean; disabled: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <label
+      title="Play node sounds, here and in exported video: sources as they send an item, other nodes as they receive one. Sinks start at full volume, the rest off; set each in its properties."
+      style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: theme.text2, cursor: 'pointer', whiteSpace: 'nowrap' }}
+    >
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+      Node sounds
+    </label>
   );
 }
 
@@ -947,7 +1441,7 @@ export function NodesOverflowPanel({
   return (
     <div style={overflowPanelListStyle}>
       <button type="button" onClick={onBack} style={overflowBackButtonStyle}>
-        ← Back to Projects
+        ✕ Close panel
       </button>
       <div style={overflowSectionLabelStyle}>Basic nodes</div>
       {BASIC_NODE_KINDS.map((kind) => (
@@ -983,6 +1477,17 @@ export function NodesOverflowPanel({
         />
       ))}
       <CalendarAssetRow />
+      <div style={overflowSectionLabelStyle}>Charts / Market</div>
+      {MARKET_NODE_KINDS.map((kind) => (
+        <OverflowRowButton
+          key={kind}
+          preview={<NodeIconPreview kind={kind} size={24} />}
+          label={nodeKindLabel(kind)}
+          title={`Place: ${nodeKindLabel(kind)}`}
+          active={armedKind === kind}
+          onClick={() => onArmKind(armedKind === kind ? null : kind)}
+        />
+      ))}
     </div>
   );
 }
@@ -1013,6 +1518,8 @@ function CalendarAssetRow() {
 export function PathsOverflowPanel({
   armedEdgeStyle,
   onArmEdgeStyle,
+  twoLaneArmed,
+  onArmTwoLane,
   sketchArmed,
   onArmSketch,
   sketchStyle,
@@ -1021,6 +1528,8 @@ export function PathsOverflowPanel({
 }: {
   armedEdgeStyle: EdgeStyle | null;
   onArmEdgeStyle: (style: EdgeStyle | null) => void;
+  twoLaneArmed: boolean;
+  onArmTwoLane: () => void;
   sketchArmed: boolean;
   onArmSketch: (armed: boolean) => void;
   sketchStyle: SketchStyle;
@@ -1030,9 +1539,20 @@ export function PathsOverflowPanel({
   return (
     <div style={overflowPanelListStyle}>
       <button type="button" onClick={onBack} style={overflowBackButtonStyle}>
-        ← Back to Projects
+        ✕ Close panel
       </button>
-      <div style={overflowSectionLabelStyle}>All paths</div>
+      <div style={overflowSectionLabelStyle}>All routes</div>
+      <OverflowRowButton
+        preview={
+          <svg width={24} height={24} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M3 8h17M16 4.5 20 8l-4 3.5M21 16H4M8 12.5 4 16l4 3.5" />
+          </svg>
+        }
+        label="Two-Lane Route"
+        title="Drag from one chamber or node to another: one lane each way"
+        active={twoLaneArmed}
+        onClick={onArmTwoLane}
+      />
       {EDGE_STYLES.map(({ style, label, color }) => (
         <OverflowRowButton
           key={style}
@@ -1043,7 +1563,7 @@ export function PathsOverflowPanel({
               ? 'Draw a wire — only lands between compatible nodes (Sensor, Gate, Command, Counter, Time, Source)'
               : `Apply the ${label} style`
           }
-          active={armedEdgeStyle === style}
+          active={!twoLaneArmed && armedEdgeStyle === style}
           onClick={() => onArmEdgeStyle(armedEdgeStyle === style ? null : style)}
         />
       ))}
@@ -1105,7 +1625,7 @@ export function ModifyOverflowPanel({
   return (
     <div style={overflowPanelListStyle}>
       <button type="button" onClick={onBack} style={overflowBackButtonStyle}>
-        ← Back to Projects
+        ✕ Close panel
       </button>
       <div style={overflowSectionLabelStyle}>All modify actions</div>
       <OverflowRowButton
@@ -1169,6 +1689,22 @@ export function ModifyOverflowPanel({
     </div>
   );
 }
+
+/** The custom library only grows, so it scrolls inside one row of tiles,
+ * the same height as every other group: it must never make the ribbon
+ * taller and squeeze the canvas. The top padding keeps a tile's "×"
+ * (offset -6px) from being clipped; the negative margin cancels its height. */
+const customIconListStyle: CSSProperties = {
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignContent: 'flex-start',
+  gap: 4,
+  maxWidth: 340,
+  maxHeight: 52,
+  overflowY: 'auto',
+  padding: '6px 6px 0 0',
+  marginTop: -6,
+};
 
 function RibbonGroup({ title, info, children }: { title: string; info?: string; children: ReactNode }) {
   return (
@@ -1265,9 +1801,9 @@ export function NodeIconPreview({ kind, size = 28 }: { kind: NodeKind; size?: nu
  * for the ribbon. */
 export function NodeSwatchButton({ kind, armed, onClick }: { kind: NodeKind; armed: boolean; onClick: () => void }) {
   return (
-    <button type="button" onClick={onClick} title={`Place a ${kind}`} style={swatchButtonStyle(armed)}>
+    <button type="button" onClick={onClick} title={`Place: ${nodeKindLabel(kind)}`} style={swatchButtonStyle(armed)}>
       <NodeIconPreview kind={kind} />
-      <span style={swatchLabelStyle}>{kind}</span>
+      <span style={swatchLabelStyle}>{nodeKindLabel(kind)}</span>
     </button>
   );
 }
@@ -1346,6 +1882,106 @@ function MoreTileButton({ label, title, onClick }: { label: string; title: strin
  * dataTransfer MIME type (no payload data needed — its presence alone
  * says "drop a text box here") so FluxCanvas's onDrop can tell the two
  * apart without overloading the icon key with a fake sentinel value. */
+function CalloutSwatchButton() {
+  return (
+    <div
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData('application/x-fluxboard-annotation-callout', '1');
+        e.dataTransfer.effectAllowed = 'copy';
+      }}
+      title="Drag onto the board or a node: an animated circle callout, from the playhead"
+      style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, padding: '4px 6px', cursor: 'grab', fontFamily: 'system-ui, sans-serif', fontSize: 10, fontWeight: 600, color: theme.text1 }}
+    >
+      <svg width={28} height={28} viewBox="0 0 28 28" aria-hidden="true">
+        <path d="M11 4.5C19 2 26 7.5 25 15s-8 11.5-15 9.5S1.500 15 4 10 10 4 16 4.500" fill="none" stroke="#f59e0b" strokeWidth={2.4} strokeLinecap="round" />
+      </svg>
+      Circle
+    </div>
+  );
+}
+
+/** The two pieces of the people world, dragged onto the board. */
+function SceneryButton({ kind, label, title, surface = 'standard' }: { kind: 'walkway' | 'office'; label: string; title: string; surface?: Surface }) {
+  return (
+    <div
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData(`application/x-fluxboard-annotation-${kind}`, surface);
+        e.dataTransfer.effectAllowed = 'copy';
+      }}
+      title={title}
+      style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, padding: '4px 6px', cursor: 'grab', fontFamily: 'system-ui, sans-serif', fontSize: 10, fontWeight: 600, color: theme.text1 }}
+    >
+      <svg width={28} height={28} viewBox="0 0 28 28" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        {kind === 'walkway' && surface === 'sidewalk' ? (
+          <path d="M3 10h22M3 19h22M10 10v9M18 10v9" />
+        ) : kind === 'walkway' && surface === 'crosswalk' ? (
+          <path d="M5 7v14M11 7v14M17 7v14M23 7v14" strokeWidth={3} strokeLinecap="butt" />
+        ) : kind === 'walkway' && surface === 'queue' ? (
+          <path d="M5 23V10M14 23V10M23 23V10M5 11q4.5 5 9 0q4.5 5 9 0" />
+        ) : kind === 'walkway' ? (
+          <>
+            <path d="M3 22C10 22 10 8 17 8h7" strokeDasharray="1 5" />
+            <path d="M21 4.5 25 8l-4 3.5" />
+          </>
+        ) : (
+          <>
+            <rect x={3} y={4} width={22} height={20} rx={3} />
+            <path d="M8 18h12M10 18v4M18 18v4M17 10l-2 5" />
+          </>
+        )}
+      </svg>
+      {label}
+    </div>
+  );
+}
+
+function FrameIcon() {
+  return (
+    <svg width={20} height={20} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={1.6} aria-hidden="true">
+      <circle cx={10} cy={8} r={6} />
+      <circle cx={10} cy={6.5} r={1.8} />
+      <path d="M6.5 11.5c.6-1.8 6.4-1.8 7 0" />
+      <rect x={4.5} y={14.5} width={11} height={3.5} rx={1.75} fill="currentColor" />
+    </svg>
+  );
+}
+
+function MediaIcon() {
+  return (
+    <svg width={20} height={20} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={1.6} aria-hidden="true">
+      <rect x={2.5} y={3.5} width={15} height={13} rx={2} />
+      <path d="M8 7.500l5 2.500-5 2.500z" fill="currentColor" />
+    </svg>
+  );
+}
+
+/** A default length in seconds; kept once it is a usable number. */
+function DefaultSecondsInput({ label, value, onCommit }: { label: string; value: number; onCommit: (n: number) => void }) {
+  return (
+    <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4, fontSize: 11, color: theme.text2, whiteSpace: 'nowrap' }}>
+      {label}
+      <input
+        key={value}
+        type="text"
+        inputMode="decimal"
+        aria-label={`Default length, ${label}`}
+        defaultValue={String(value)}
+        onBlur={(e) => {
+          const n = Number(e.target.value);
+          if (Number.isFinite(n) && n >= 0.2) onCommit(n);
+          else e.target.value = String(value);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') e.currentTarget.blur();
+        }}
+        style={{ width: 40, fontSize: 11, padding: '2px 4px', borderRadius: 4, border: `1px solid ${theme.borderStrong}`, background: theme.bgPanel, color: theme.text1 }}
+      />
+    </label>
+  );
+}
+
 function TextBoxSwatchButton() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -1393,7 +2029,10 @@ function TextBoxSwatchButton() {
  * raster import). A small "×" appears on hover to delete it from the
  * shared library — no confirmation dialog (matches this app's other
  * single-click destructive actions, e.g. Delete node/edge/sketch). */
-function CustomIconSwatchButton({ icon, onDelete }: { icon: CustomIconDef; onDelete: () => void }) {
+/** A map's outline is too fine for a tile, so tiles show its silhouette. */
+const THUMB_BACKDROP = { width: 100, tint: '#475569', fillOpacity: 1, lineOpacity: 1 };
+
+function CustomIconSwatchButton({ icon, onDelete, label }: { icon: CustomIconDef; onDelete?: () => void; label?: string }) {
   const [hovered, setHovered] = useState(false);
   return (
     <div
@@ -1411,12 +2050,16 @@ function CustomIconSwatchButton({ icon, onDelete }: { icon: CustomIconDef; onDel
         title={`Drag onto the canvas to place "${icon.name}"`}
         style={swatchButtonStyle(false)}
       >
-        <img src={icon.dataUrl} alt={icon.name} style={{ width: 28, height: 28, objectFit: 'contain' }} />
-        <span style={{ ...swatchLabelStyle, maxWidth: 44, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {icon.name}
+        <img
+          src={findMap(icon.id) ? backdropPicture(icon.dataUrl, THUMB_BACKDROP, INK_ON_PAPER).url : moodImageUrl(icon.dataUrl, 'neutral')}
+          alt={icon.name}
+          style={{ width: 28, height: 28, objectFit: 'contain', background: imageStates(icon.dataUrl).length > 0 || findMap(icon.id) ? '#ffffff' : undefined, borderRadius: 4 }}
+        />
+        <span style={{ ...swatchLabelStyle, maxWidth: label ? 56 : 44, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textTransform: label ? 'capitalize' : undefined }}>
+          {label ?? icon.name}
         </span>
       </button>
-      {hovered && (
+      {hovered && onDelete && (
         <button
           type="button"
           title={`Remove "${icon.name}" from the shared library`}
@@ -1554,6 +2197,22 @@ export function PathIconPreview({ edgeStyle, color, size = 28 }: { edgeStyle: Ed
       ctx.moveTo(4, midY + 5);
       ctx.lineTo(w - 4, midY + 5);
       ctx.stroke();
+    } else if (edgeStyle === 'glow') {
+      ctx.strokeStyle = hexWithAlpha(color, 0.45);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(4, midY);
+      ctx.lineTo(w - 4, midY);
+      ctx.stroke();
+      ctx.fillStyle = color;
+      for (const [x, dy, r] of [[8, -3, 1.6], [15, 2.5, 2], [w - 7, -1, 3]] as const) {
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 6;
+        ctx.beginPath();
+        ctx.arc(x, midY + dy, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.shadowBlur = 0;
     } else if (edgeStyle === 'trace') {
       // Matches the real drawPathUnder 'trace' render: a thin solid
       // line at full color opacity, plus a small arrowhead like
@@ -2030,6 +2689,14 @@ function QatIconButton({
     >
       {icon}
     </button>
+  );
+}
+
+function FolderIcon() {
+  return (
+    <svg {...iconProps(14)}>
+      <path d="M1.5 12.5v-9h4.5l1.5 2h7v7z" />
+    </svg>
   );
 }
 

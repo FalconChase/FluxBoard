@@ -5,8 +5,8 @@ import { theme } from './theme';
  * Shared "named list row" primitives (Falcon, 2026-09-15, third pass —
  * "why its separate i desperately want it to render the same").
  *
- * FileTab.tsx (Projects) and CameraScenesPanel.tsx (Camera Scenes)
- * both need the identical row shape: a name button plus rename/delete
+ * The former Projects rail (FileTab.tsx) and CameraScenesPanel.tsx
+ * both needed the identical row shape: a name button plus rename/delete
  * icon buttons. CameraScenesPanel was originally built by hand-copying
  * FileTab's version of these exact styles rather than sharing one
  * source — which is exactly how they drifted out of sync: the

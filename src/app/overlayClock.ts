@@ -24,10 +24,13 @@
  * readout live while playing -- this class itself never schedules
  * anything.
  */
+import { nowMs } from './timeSource';
+
 export class OverlayClock {
   private accumulatedMs = 0;
   private playing = false;
   private playStartWallMs = 0;
+  private seek = { version: 0, sec: 0 };
 
   isPlaying(): boolean {
     return this.playing;
@@ -38,17 +41,26 @@ export class OverlayClock {
    * whatever it was the moment `pause()` was called otherwise. */
   getElapsedMs(): number {
     if (!this.playing) return this.accumulatedMs;
-    return this.accumulatedMs + (performance.now() - this.playStartWallMs);
+    return this.accumulatedMs + Math.max(0, nowMs() - this.playStartWallMs);
+  }
+
+  /** False while paused, and during a delayed start's lead-in. */
+  isRolling(): boolean {
+    return this.playing && nowMs() >= this.playStartWallMs;
   }
 
   getElapsedSec(): number {
     return this.getElapsedMs() / 1000;
   }
 
-  play(): void {
+  /** `delayMs` holds the position for that long first, so a recording can
+   * line the picture up with audio scheduled the same time ahead. */
+  play(delayMs = 0): void {
     if (this.playing) return;
-    this.playStartWallMs = performance.now();
+    this.playStartWallMs = nowMs() + delayMs;
     this.playing = true;
+    // Starting off counts too: the Timeline may have moved while paused.
+    this.seek = { version: this.seek.version + 1, sec: this.accumulatedMs / 1000 };
   }
 
   /** Banks the current position into `accumulatedMs` so a later
@@ -72,7 +84,13 @@ export class OverlayClock {
   seekMs(ms: number): void {
     const clamped = Math.max(0, ms);
     this.accumulatedMs = clamped;
-    if (this.playing) this.playStartWallMs = performance.now();
+    if (this.playing) this.playStartWallMs = nowMs();
+    this.seek = { version: this.seek.version + 1, sec: clamped / 1000 };
+  }
+
+  /** The latest jump or start of play, so that playback can tell one from time passing. */
+  getSeek(): { version: number; sec: number } {
+    return this.seek;
   }
 
   seekSec(sec: number): void {
@@ -85,5 +103,6 @@ export class OverlayClock {
   reset(): void {
     this.accumulatedMs = 0;
     this.playing = false;
+    this.seek = { version: this.seek.version + 1, sec: 0 };
   }
 }

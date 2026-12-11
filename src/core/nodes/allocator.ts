@@ -74,7 +74,13 @@ const onItemArrival: OnItemArrival = (item, node, state, outputEdges, _arrivalEd
   }
 
   return {
-    newState: { ...state, carry: remainder, allocatedCount: allocatedCount + 1 },
+    newState: {
+      ...state,
+      carry: remainder,
+      allocatedCount: allocatedCount + 1,
+      // Everything ever split, for the Progress Graph.
+      allocatedTotal: (typeof state.allocatedTotal === 'number' ? state.allocatedTotal : 0) + item.value,
+    },
     actions: [
       { type: 'consume', item },
       ...outgoing.map((o) => ({ type: 'send' as const, edgeId: o.edge.id, item: o.item })),

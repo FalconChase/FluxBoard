@@ -1,3 +1,5 @@
+import type { CurrencyCode } from './money';
+
 /**
  * Logic-layer types (see design doc §2, §4.4).
  *
@@ -21,9 +23,37 @@ export interface Item {
   /** Money label this item's value is shown with on its token
    * (Economics, 2026-10-24); absent = numbers only. Set by Salary,
    * inherited by Allocator's shares. */
-  currency?: 'peso' | 'dollar';
+  currency?: CurrencyCode;
   /** true = don't draw this item's value on its token. */
   hideValue?: boolean;
+  /** Sent back in exchange for a delivery (EdgeDef.exchange). */
+  exchange?: boolean;
+  /** An order travelling from a Market Agent to an Order Book. */
+  order?: OrderTicket;
+  /** Money lent by this Debt: an Agent taking it in trades on margin. */
+  loanFrom?: NodeId;
+  /** A Market Agent's repayment to its lender, from this Agent. */
+  repayFrom?: NodeId;
+}
+
+export interface OrderLeg {
+  side: 'buy' | 'sell';
+  qty: number;
+  /** Integer centavos. */
+  limit: number;
+  /** A resting position: waits in the book instead of trading. */
+  post?: boolean;
+  /** A block trade: fills whatever the book holds and moves the price. */
+  block?: boolean;
+}
+
+export interface OrderTicket {
+  agentId: NodeId;
+  legs: OrderLeg[];
+  /** A margin call: pull the Agent's resting orders and sell everything. */
+  liquidate?: boolean;
+  /** Ticks an unfilled triggered order stays in the book. */
+  ttl: number;
 }
 
 export type NodeKind =
@@ -139,7 +169,27 @@ export type NodeKind =
   | 'price'
   /** Deductive (Economics, 2026-10-24): fixed amounts per output,
    * the blank output takes the overflow. See deductive.ts. */
-  | 'deductive';
+  | 'deductive'
+  /** Debt (Economics, 2026-10-28): a loan with interest and terms; one
+   * port, repayments in, the loan and any change back along the same
+   * path. See debt.ts. */
+  | 'debt'
+  /** Market Agent: a trader with its own cash and units that sends buy and
+   * sell orders to an Order Book. See agent.ts. */
+  | 'agent'
+  | 'desk'
+  /** Order Book & Chart: matches orders and keeps the price history it
+   * draws as a chart card. See orderbook.ts. */
+  | 'orderbook'
+  /** Currency Exchange: converts money between two currencies (nodes/fx.ts). */
+  | 'fx'
+  /** Chamber node: money meets people (nodes/station.ts). */
+  | 'station'
+  /** Tank: a liquid or stacked level (nodes/tank.ts). */
+  | 'tank'
+  /** Progress / Balance Graph: charts what other nodes hold over time,
+   * through observer links that never take from them. See progress.ts. */
+  | 'progress';
 
 /** Pure topology + static config for one node. No runtime state here. */
 export interface NodeDef {
@@ -149,6 +199,8 @@ export interface NodeDef {
   // is intentionally left to be added per node type as milestone 3 builds
   // out the registry (design doc §4.2, §4.6).
   config: Record<string, unknown>;
+  /** Not drawn until a Reveal cue shows it. The sim runs it regardless. */
+  initiallyHidden?: boolean;
 }
 
 /** Pure topology + static config for one edge. No geometry, no style. */
@@ -240,6 +292,12 @@ export interface EdgeDef {
    * Undefined/false = the old behavior (a refused item waits at the
    * end of the path and is retried). */
   twoWay?: boolean;
+  /** A trade: every item the target accepts from this path sends `count`
+   * items of `itemType` back to the source. What comes back carries no money
+   * value, so a trade never creates money; the source just takes it in. */
+  exchange?: { itemType: ItemType; count: number };
+  /** The returning lane of a two-lane route: the id of the outgoing lane. */
+  laneOf?: EdgeId;
   /** Falcon, 2026-09-09 ("is it possible to never overlap the items
    * like they wont continue piling up ... respects the size of the
    * object along a path"; then, same day, "i want it to be by default
@@ -276,4 +334,10 @@ export interface EdgeDef {
    * explicitly false, same convention as lockedSpeed while
    * speedLocked is false. */
   pathLength?: number;
+  /** Packets may ride close together (the Glow stream style fans them out
+   * instead). Kept in step with the path's style by App.tsx's poll. */
+  freeFlow?: boolean;
+  /** Not drawn until a Reveal or Cascade cue shows it. The sim runs it
+   * regardless. For a two-lane route the outgoing lane's flag counts. */
+  initiallyHidden?: boolean;
 }

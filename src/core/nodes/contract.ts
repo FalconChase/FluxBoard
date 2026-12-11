@@ -1,3 +1,5 @@
+import type { MarketVerb, PaceVerb } from '../market';
+import type { Mood } from './mood';
 import type { Item, NodeDef, EdgeDef, NodeId, EdgeId } from '../types';
 import type { RuntimeState } from '../NodeRuntimeState';
 
@@ -77,12 +79,21 @@ import type { RuntimeState } from '../NodeRuntimeState';
  */
 
 export type Action =
-  | { type: 'send'; edgeId: string; item: Item }
+  /** `lag`: how far behind the start it enters, in path progress. */
+  | { type: 'send'; edgeId: string; item: Item; lag?: number }
   | { type: 'forward'; edgeId: string; item: Item }
+  /** Debt-style reverse send (2026-10-28): the item enters the path at its TARGET end already
+   * travelling back toward the edge's SOURCE node (`returning`), so a node can
+   * answer along the same two-way path it was reached by. */
+  | { type: 'sendBack'; edgeId: string; item: Item }
   | { type: 'consume'; item: Item }
   | { type: 'signal'; edgeId: string; value: boolean }
   | { type: 'pulse'; edgeId: string }
-  | { type: 'resetSignal'; edgeId: string; value: boolean };
+  | { type: 'resetSignal'; edgeId: string; value: boolean }
+  /** A one-shot instruction to a Market Agent or Order Book. */
+  | { type: 'command'; edgeId: string; verb: MarketVerb | PaceVerb }
+  /** A Command setting (or letting go of) the target's character mood. */
+  | { type: 'mood'; edgeId: string; mood: Mood | 'auto' | null };
 
 export interface OnItemArrivalResult {
   newState: RuntimeState;
@@ -181,6 +192,8 @@ export interface NodeTickContext {
    * advancing by the project-wide "seconds per day" setting. 30-day
    * months. Optional like every other ctx member. */
   getDay?: () => number;
+  /** How many items are travelling along a route right now. */
+  itemsOnEdge?: (edgeId: EdgeId) => number;
 }
 
 export interface PerTickResult {
@@ -229,4 +242,7 @@ export interface NodeBehavior {
    * future kind reusing this same slot for its own per-tick,
    * not-item-shaped bookkeeping. */
   onTick?: PerTickHook;
+  /** Progress Graph: runs after every node's hooks above, to read the
+   * tick's finished figures. It may not return actions. */
+  observe?: PerTickHook;
 }

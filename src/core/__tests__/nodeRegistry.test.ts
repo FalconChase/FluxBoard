@@ -107,7 +107,7 @@ describe('distributor', () => {
    */
   it('refuses the item (accepted: false) once its round-robin target buffer is already at capacity', () => {
     const n = node('dist', 'distributor');
-    const eA = edge('eA', 'dist', 'bufA', { sourcePort: 0 });
+    const eA = { ...edge('eA', 'dist', 'bufA', { sourcePort: 0 }), edgeKind: 'dock' as const };
     const arrival = edge('e0', 'src', 'dist');
     const fullBuffer = node('bufA', 'buffer', { capacity: 2 });
     const ctx = {
@@ -141,7 +141,7 @@ describe('distributor', () => {
 
   it('broadcast mode holds ALL copies if even one active target buffer is full, rather than dropping just that copy', () => {
     const n = node('dist', 'distributor', { mode: 'broadcast' });
-    const eA = edge('eA', 'dist', 'bufA', { sourcePort: 0 });
+    const eA = { ...edge('eA', 'dist', 'bufA', { sourcePort: 0 }), edgeKind: 'dock' as const };
     const eB = edge('eB', 'dist', 'snkB', { sourcePort: 1 }); // not a buffer -- always has "room"
     const arrival = edge('e0', 'src', 'dist');
     const fullBuffer = node('bufA', 'buffer', { capacity: 1 });
@@ -233,7 +233,7 @@ describe('distributor', () => {
 
     it('onItemArrival: holds on the same weighted slot (state unchanged) when its target buffer is full, same convention as plain round-robin', () => {
       const n = node('dist', 'distributor', { mode: 'weighted', weights: { '0': 2 } });
-      const eA = edge('eA', 'dist', 'bufA', { sourcePort: 0 });
+      const eA = { ...edge('eA', 'dist', 'bufA', { sourcePort: 0 }), edgeKind: 'dock' as const };
       const arrival = edge('e0', 'src', 'dist');
       const fullBuffer = node('bufA', 'buffer', { capacity: 1 });
       const ctx = {
@@ -490,7 +490,7 @@ describe('buffer', () => {
    * never reflected in the target's queue either. */
   it('holds its queue (does not dequeue) when the immediate downstream Buffer is already at capacity', () => {
     const n = node('buf', 'buffer', { capacity: 10, outputPort: 0 });
-    const outEdge = edge('eOut', 'buf', 'fullTarget', { sourcePort: 0 });
+    const outEdge = { ...edge('eOut', 'buf', 'fullTarget', { sourcePort: 0 }), edgeKind: 'dock' as const };
     const ctx = {
       getNode: () => node('fullTarget', 'buffer', { capacity: 2 }),
       getNodeState: () => ({ queue: [item('a'), item('b')] }), // already at its capacity of 2
@@ -619,7 +619,7 @@ describe('distributor + sorter SimEngine integration', () => {
     graph.addNode(node('dist', 'distributor'));
     graph.addNode(node('buf', 'buffer', { capacity: 3 }));
     graph.addEdge(edge('e0', 'src', 'dist'));
-    graph.addEdge(edge('e1', 'dist', 'buf', { sourcePort: 0 }));
+    graph.addEdge({ ...edge('e1', 'dist', 'buf', { sourcePort: 0 }), edgeKind: 'dock' as const });
 
     const engine = new SimEngine(graph);
     for (let i = 0; i < 30; i++) engine.tick(1);
@@ -1005,7 +1005,7 @@ describe('counter', () => {
     const nodes = { buf: node('buf', 'buffer', { capacity: 2 }) };
     const states = { buf: { queue: [item('x'), item('y')] } };
     const result = handler(
-      item('i1'), node('c', 'counter'), { count: 2 }, [edge('out', 'c', 'buf')], edge('in', 'src', 'c'), makeItemId,
+      item('i1'), node('c', 'counter'), { count: 2 }, [{ ...edge('out', 'c', 'buf'), edgeKind: 'dock' as const }], edge('in', 'src', 'c'), makeItemId,
       ctxFor(states, nodes),
     );
     expect(result.accepted).toBe(false);
@@ -1115,9 +1115,27 @@ describe('command', () => {
   const handler = nodeHandlers.command!.evaluateSignals!;
   const signalEdge = (id: string, active = true): EdgeDef => ({ ...edge(id, 'cmd', 'src', { active }), edgeKind: 'signal' });
 
-  it('defaults to commanded=true (no effect until commanded) before it has ever received a signal', () => {
-    const result = handler(node('cmd', 'command'), {}, [signalEdge('out')], 0.1, makeItemId);
-    expect(result.actions).toEqual([{ type: 'signal', edgeId: 'out', value: true }]);
+  it('has no effect before it has ever received a signal', () => {
+    for (const config of [{}, { verb: 'deactivate' }, { duration: 'pulse', verb: 'close' }]) {
+      const result = handler(node('cmd', 'command', config), {}, [signalEdge('out')], 0.1, makeItemId);
+      expect(result.actions).toEqual([]);
+      expect(result.newState).toEqual({});
+    }
+  });
+
+  it('leaves a Source spawning when nothing has ever commanded the Command', () => {
+    const graph = new GraphModel();
+    graph.addNode(node('src', 'source', { cooldown: 0, itemType: 'widget' }));
+    graph.addNode(node('cmd', 'command'));
+    graph.addNode(node('snk', 'sink'));
+    graph.addEdge(edge('e1', 'src', 'snk'));
+    graph.addEdge({ ...edge('sig', 'cmd', 'src'), edgeKind: 'signal' });
+
+    const engine = new SimEngine(graph);
+    for (let i = 0; i < 10; i++) engine.tick(1);
+
+    expect(engine.getNodeState('src')?.open).toBeUndefined();
+    expect(engine.getNodeState('src')?.spawnedCount).toBe(10);
   });
 
   it('relays a received state.open === false as commanded=false', () => {
@@ -1130,10 +1148,10 @@ describe('command', () => {
     expect(asSignal(result.actions[0]!).value).toBe(true);
   });
 
-  it('broadcasts to every active signal edge and skips inactive ones and plain item edges', () => {
-    const outs: EdgeDef[] = [signalEdge('a'), signalEdge('b'), signalEdge('c', false), edge('d', 'cmd', 'src')];
+  it('signals only its first active signal edge, skipping inactive ones and plain item edges', () => {
+    const outs: EdgeDef[] = [signalEdge('c', false), edge('d', 'cmd', 'src'), signalEdge('a'), signalEdge('b')];
     const result = handler(node('cmd', 'command'), { open: false }, outs, 0.1, makeItemId);
-    expect(result.actions.map((a) => asSignal(a).edgeId).sort()).toEqual(['a', 'b']);
+    expect(result.actions.map((a) => asSignal(a).edgeId).sort()).toEqual(['a']);
   });
 
   it('re-emits every tick unconditionally (level-based, not a one-shot pulse)', () => {
@@ -1391,7 +1409,7 @@ describe('transform', () => {
     const states = { buf: { queue: [item('x'), item('y')] } };
     const result = handler(
       item('i1', 'ore'), node('t', 'transform', { inputType: 'ore', outputType: 'steel' }), { convertedCount: 2 },
-      [edge('out', 't', 'buf')], edge('in', 'src', 't'), makeItemId, ctxFor(states, nodes),
+      [{ ...edge('out', 't', 'buf'), edgeKind: 'dock' as const }], edge('in', 'src', 't'), makeItemId, ctxFor(states, nodes),
     );
     expect(result.accepted).toBe(false);
     expect(result.newState.convertedCount).toBe(2);

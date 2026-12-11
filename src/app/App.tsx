@@ -1,14 +1,46 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { FloorLayout, NODE_RADIUS } from '../floor/floorLayout';
 import { ConfirmDialog } from './ConfirmDialog';
 import { FluxCanvas, type FluxCanvasHandle, type SketchStyle } from './FluxCanvas';
-import { startCanvasRecording, saveRecording, videoFormatRatio, type CanvasRecording, type VideoFormat } from './videoExport';
+import { advancePlayback, sceneIndexAt } from './scenePlayback';
+import { glideTowards } from './sceneDirector';
+import { createAutosave } from './autosave';
+import { createCommitScheduler } from './commitScheduler';
+import { ProjectsHub, type HubTab } from './ProjectsHub';
+import { findMap } from '../skin/maps';
+import { nodeKindLabel } from '../skin/nodeSkin';
+import { MAX_ORDER_BOOKS, nextCompany, MARKET_VERBS, PACE_VERBS, isPaceVerb, type MarketVerb, type PaceVerb } from '../core/market';
+import { NameProjectDialog, SaveTemplateDialog } from './TemplateDialogs';
+import { aspectLabel, cloneFromTemplate, saveTemplate, templateData, type Template, type TemplateCamera } from './templates';
+import { CursorStore, ViewStore } from './cursorStore';
+import { createExportAudio, recordingEnd, type ExportAudio, type RecordingEnd } from './exportAudio';
+import { SFX_SILENT, SfxLimiter, SfxTrack, nodeSfx, sfxDurationSec, sfxSamples } from '../skin/sfx';
+import { newOffice, newWalkway, type Surface } from '../skin/crowd';
+import type { Sector } from '../core/nodes/station';
+import { piecesOf } from '../skin/commute';
+import { snapPiece } from '../skin/building';
+import { NODE_SOUND_UNDER_VOICE, VoiceActivity } from './voiceDuck';
+import { playSfxAloud } from './sfxPlayer';
+import {
+  DEFAULT_EXPORT_SETTINGS,
+  startCanvasRecording,
+  warmUpEncoder,
+  videoFormatRatio,
+  DEFAULT_VIDEO_FORMAT,
+  type CanvasRecording,
+  type ExportSettings,
+  type VideoFormat,
+} from './videoExport';
 import { RecordingGuide } from './RecordingGuide';
 import { GraphModel } from '../core/GraphModel';
 import type { EdgeId, NodeId, NodeKind } from '../core/types';
 import { shapeCenter, flipPoints, type Point } from '../floor/bezier';
 import { SkinConfig } from '../skin/SkinConfig';
 import { getPortCapacity, isDockCompatible, applicableOutputCap, relevantOutputEdges } from '../core/nodes/portCapacity';
+import { progressWiringError } from '../core/nodes/progress';
+import { isSideEdge, isSideLink } from '../core/nodes/margin';
+import { isMoodOnlyTarget } from '../core/nodes/command';
+import { freeCharacterSize, isMultiState } from '../skin/reactiveCharacter';
 import type { EdgeStyle } from '../skin/pathSkin';
 import { LeftPanel } from './LeftPanel';
 import { Ribbon, type RibbonTab } from './Ribbon';
@@ -18,6 +50,8 @@ import { ObjectRegistryManager } from './ObjectRegistryManager';
 import { collapseSelection, type Selection } from './selection';
 import {
   normalizeCameraScenes,
+  sceneMode,
+  cameraSceneTimings,
   DEFAULT_CAMERA_SCENE_TRANSITION_KIND,
   DEFAULT_CAMERA_SCENE_TRANSITION_SPEED,
   DEFAULT_CAMERA_SCENE_DELAY_MS,
@@ -27,6 +61,21 @@ import {
 import { SketchLayer, getSketchReshapePoints, applySketchReshapePoints, type Sketch, type SketchAttachment, type SketchSegment } from './sketchLayer';
 import { AnnotationLayer, type AnnotationIconKind } from './annotationLayer';
 import { OverlayClock } from './overlayClock';
+import { setVirtualNow } from './timeSource';
+import { chooseSaveTarget, describeDrawProfile, formatDuration, describeTimings, frameCount, runOfflineExport } from './offlineExport';
+import { CueFields } from './CueFields';
+import { ANNOTATION_KEY, actionsFor, cueGroup, isOneShot } from '../core/cues';
+import { pruneLayout, withEdge, withElement, withoutEdge, withoutElement, type ElementOverride, type SceneLayout } from '../core/sceneLayout';
+import { SceneElementFields, SceneLayoutSection } from './SceneLayoutFields';
+import { defaultFrame } from '../skin/mediaFrameSkin';
+import { buildReveal, hiddenAtStart } from '../core/reveal';
+import { RevealPreviewContext } from './RevealFields';
+import { CUE_HOLD_SEC, CueRunner, cueSeekPlan, cueTargets, cueTickAt, cuesEndSec, normalizeCues, roundCueSec, scheduleCues, sortCues, type TimelineCue } from './timelineCues';
+import { newTextTiming } from './textTiming';
+import { DEFAULT_CALLOUT, DEFAULT_CALLOUT_SEC, DEFAULT_MEDIA_FADE_SEC, loadMediaDefaults, mediaDurationFor, newOverlayTiming, saveMediaDefaults, type MediaDefaults } from './overlayEffects';
+import { importFramePicture, mediaStore, pickMediaFile } from './mediaStore';
+import { timelineContentEndSec } from './textTimeline';
+import { GuideAudio, pickAudioFiles } from './guideAudio';
 import { TimelinePanel, DEFAULT_TIMELINE_PANEL_HEIGHT } from './TimelinePanel';
 import { CustomIconLibrary, type CustomIconDef } from '../skin/customIconLibrary';
 import { ObjectRegistry } from '../skin/ObjectRegistry';
@@ -126,6 +175,7 @@ function buildDemoFloorLayout(): FloorLayout {
   layout.setEdgeCurve('e-dist-buf', 'dist', 'buf', 0.2);
   layout.setEdgeCurve('e-dist-snk2', 'dist', 'snk2', 0.25);
   layout.setEdgeCurve('e-buf-snk1', 'buf', 'snk1', 0.2);
+  for (const id of ['e-src-dist', 'e-dist-buf', 'e-dist-snk2', 'e-buf-snk1']) layout.setEdgeRouteKind(id, 'pcb');
   return layout;
 }
 
@@ -236,38 +286,76 @@ function defaultConfigFor(kind: NodeKind): Record<string, unknown> {
     // Operation (build prompt "Operation Node," 2026-09-17):
     // subtract is the default per the build prompt's own worked
     // example (inflow - outflow = net); General Number display until
-    // explicitly switched to Currency, and a Philippine-peso symbol
-    // pre-filled since that's this project's own locale (build
+    // explicitly switched to Currency, and a US-dollar symbol
+    // pre-filled as the project-wide default currency (build
     // prompt: "project's default currency symbol/locale" -- there's
     // no project-wide currency setting yet, so this is the per-node
     // starting point, editable in the panel).
     case 'operation':
-      return { operation: 'subtract', format: 'number', currencySymbol: '₱' };
+      return { operation: 'subtract', format: 'number', currencySymbol: '$' };
     // Salary (Economics, 2026-10-24): monthly, P1,000 per payday,
     // first payday right away; 1 in-app day = 1 tick (30 ticks/month).
     case 'salary':
-      return { periodPreset: 'monthly', amount: 1000, itemType: 'money', firstPaydayNow: true };
+      return { periodPreset: 'monthly', amount: 1000, itemType: 'money', firstPaydayNow: true, currencyLabel: 'dollar' };
     // Allocator (Economics, 2026-10-24): every output weighs 1 until set.
     case 'allocator':
       return { weights: {} };
     // Account (Economics, 2026-10-24): no starting balance, no
     // schedules until set per output port.
     case 'account':
-      return { schedules: {}, itemType: 'money', payoutOrder: 'inOrder' };
+      return { schedules: {}, itemType: 'money', payoutOrder: 'inOrder', currencyLabel: 'dollar' };
     // Deductive (Economics, 2026-10-24): no amounts yet -- every
     // output is overflow until amounts are set.
     case 'deductive':
       return { amounts: {} };
     // Price (Economics, 2026-10-24): no prices until set per item type.
     case 'price':
-      return { inputType: 'goods', price: 0 };
+      return { inputType: 'goods', price: 0, currencyLabel: 'dollar' };
     // Yield (Economics, 2026-10-24): 6% per annum effective, interest
     // compounds unless an output wire takes it.
     case 'yield':
-      return { rateInput: 'annual', rate: 6, itemType: 'money', withdrawMode: 'amount', withdrawAmount: 1000, withdrawPercent: 50 };
+      return { rateInput: 'annual', rate: 6, itemType: 'money', withdrawMode: 'amount', withdrawAmount: 1000, withdrawPercent: 50, currencyLabel: 'dollar' };
+    // Debt (Economics, 2026-10-28): P10,000 at 12% per annum over 12
+    // months until set; nothing is lent until Send loan is pressed.
+    case 'debt':
+      return { rateInput: 'annual', rate: 12, termMonths: 12, loanAmount: 10000, itemType: 'money', currencyLabel: 'dollar' };
+    // Amounts and trade style come from the role until edited.
+    case 'agent':
+      return { role: 'retail', mode: 'manual' };
+    // The simulator starts off: the chart only moves with real orders.
+    case 'orderbook':
+      return { symbol: 'ACME', startPrice: 100, candleTicks: 4, simulator: false, chartStyle: 'candles', showDepth: true, cardView: 'both', ladderStyle: 'blocks', ladderLayout: 'vertical', cardSide: 'above', currencyLabel: 'dollar' };
+    case 'station':
+      return { sector: 'commercial' };
+    case 'tank':
+      return { tankMode: 'liquid', capacity: 100, initialLevel: 0, fillColor: '#10b981', showRuler: true, unitLabel: 'mL' };
+    case 'fx':
+      return { mode: 'set', base: 'dollar', quote: 'yen', rate: 150, stepPct: 1, reserves: 1000, breakJumpPct: 20, cardSide: 'above', cardWidth: 380, cardHeight: 260 };
+    // 'auto' takes the symbol from whatever is tracked.
+    case 'progress':
+      return { title: 'Account Record', chartStyle: 'passbook', windowDays: 60, currencyLabel: 'auto', goalEnabled: false, goalAmount: 50000, cardSide: 'above', cardWidth: 400, cardHeight: 320 };
     default:
       return {};
   }
+}
+
+/** A Command wired in only to set a character's mood takes no input slot. */
+const isMoodWire = (source: NodeKind, target: NodeKind): boolean => source === 'command' && isMoodOnlyTarget(target);
+
+const inputSlotsTaken = (graph: GraphModel, id: NodeId): number =>
+  graph.inputEdges(id).filter((e) => !isMoodWire(graph.getNode(e.source)?.kind ?? 'sink', graph.getNode(id)!.kind)).length;
+
+/** Market wiring: Agents only talk to an Order Book, which only listens. A
+ * message when the pair can't be connected. */
+function marketWiringError(source: NodeKind, target: NodeKind): string | undefined {
+  if (source === 'orderbook') return 'An Order Book has no outputs — wire Agents, a Trading Desk or a Command into it.';
+  if (source === 'desk' && target !== 'orderbook') return 'A Trading Desk passes orders on to an Order Book only.';
+  if (source === 'agent' && target !== 'orderbook' && target !== 'desk' && target !== 'debt') return 'A Market Agent sends orders to an Order Book or Trading Desk, or repayments to a Debt.';
+  if (target === 'desk' && source !== 'agent') return 'Only Market Agents plug into a Trading Desk.';
+  if (target === 'orderbook' && source !== 'agent' && source !== 'desk' && source !== 'command') return 'An Order Book only takes Market Agents or a Trading Desk. For a sudden shock, add an Agent with a Shock role.';
+  if (isMoodOnlyTarget(source) && target === 'command') return 'Draw this wire from the Command to the node: there it sets the mood of its character.';
+  if (source === 'sensor' && (target === 'orderbook' || target === 'agent')) return "A Sensor can't drive the market directly — wire it through a Command node.";
+  return undefined;
 }
 
 /** Copper-path wiring rule (design doc §5.5, 2026-09-09 follow-up):
@@ -458,7 +546,7 @@ function sensorMustRouteThroughCommand(targetKind: NodeKind): boolean {
  * doc comment), so it can't answer "is this a valid Command partner"
  * on its own either. */
 function isCommandCompatible(kind: NodeKind): boolean {
-  return kind === 'sensor' || kind === 'source' || kind === 'counter' || kind === 'gate' || kind === 'time';
+  return isMoodOnlyTarget(kind) || kind === 'sensor' || kind === 'source' || kind === 'counter' || kind === 'gate' || kind === 'time' || kind === 'orderbook' || kind === 'agent';
 }
 
 /** Docking (design doc §5.6, 2026-09-09 — "attaching the node without
@@ -494,9 +582,21 @@ function advanceNextIdPast(ref: { current: number }, ids: string[]): void {
   }
 }
 
+const UNDO_HISTORY_LIMIT = 100;
+/** Quiet time after an edit-ending input before the undo check runs. */
+const UNDO_QUIET_MS = 400;
+const AUTOSAVE_POLL_MS = 1000;
+/** Gap between the recorder starting and t = 0 of picture and sound. */
+const RECORD_LEAD_MS = 200;
+const EXPORT_INFO_POLL_MS = 500;
+
+/** One undo step: the saved content, plus the scenes' layouts. */
+type UndoSnapshot = SavedFile & { sceneLayouts?: Record<string, SceneLayout> };
+
 export function App() {
   const graph = useMemo(() => buildDemoGraph(), []);
   const floorLayout = useMemo(() => buildDemoFloorLayout(), []);
+  floorLayout.isChamber = (id) => graph.getNode(id)?.kind === 'station';
   // 2026-09-10 ("the ports are named according to compass"): the demo
   // graph's edges above are hand-authored with the same pre-migration
   // sourcePort/targetPort (0/1 picked by hand, not by anchor) every
@@ -521,6 +621,7 @@ export function App() {
   // "stable singleton, mutated directly" convention as the store
   // above, deliberately separate from Camera Scenes/RUN/HOLD.
   const overlayClock = useMemo(() => new OverlayClock(), []);
+  const guideAudio = useMemo(() => new GuideAudio(), []);
   // Falcon, 2026-09-09 ("can i make my own custom icon library...
   // became preloded on the app?"): a SHARED, app-wide store -- unlike
   // every other store here, deliberately not threaded through
@@ -556,7 +657,127 @@ export function App() {
   // selection -- the two are mutually exclusive, and PropertiesPanel
   // trusts that instead of re-checking both on every branch.
   const [selectedCameraSceneId, setSelectedCameraSceneId] = useState<string | null>(null);
+  /** Timeline cues: setting changes at points in time (timelineCues.ts). */
+  const [cues, setCues] = useState<TimelineCue[]>([]);
+  const cuesRef = useRef(cues);
+  cuesRef.current = cues;
+  const [selectedCueId, setSelectedCueId] = useState<string | null>(null);
+  const cueRunner = useMemo(() => new CueRunner(), []);
+  /** True during a take, when the sim fires the cues on its own ticks. */
+  const simFiresCuesRef = useRef(false);
+  /** Applies whatever cues the timeline clock has reached. */
+  function runCues(sec = overlayClock.getElapsedSec()): void {
+    if (simFiresCuesRef.current) return;
+    const ops = cueRunner.advance(cuesRef.current, sec, overlayClock.getSeek());
+    if (ops.length > 0) fluxCanvasRef.current?.applyCueOps(ops);
+  }
+  const runCuesRef = useRef(runCues);
+  runCuesRef.current = runCues;
+
+  /** Set when going to a point on the Timeline held a running simulation. */
+  const heldBySeekRef = useRef(false);
+  /** A board with cues follows the playhead: its sim is put where a take
+   * would have it at that time, and held there while the Timeline is paused. */
+  function restoreSimAt(sec = overlayClock.getElapsedSec()): void {
+    if (cuesRef.current.length === 0 || simFiresCuesRef.current || recordingBusyRef.current) return;
+    fluxCanvasRef.current?.seekSim(cueSeekPlan(cuesRef.current, sec, tickIntervalMsRef.current));
+    cueRunner.caughtUp(sec, overlayClock.getSeek().version);
+    if (!overlayClock.isPlaying() && fluxCanvasRef.current?.holdSim()) heldBySeekRef.current = true;
+  }
+
+  /** Hands the cues back to the Timeline once a take is over. */
+  function endCueTake(): void {
+    if (!simFiresCuesRef.current) return;
+    simFiresCuesRef.current = false;
+    fluxCanvasRef.current?.setCueSchedule([]);
+    cueRunner.caughtUp(overlayClock.getElapsedSec(), overlayClock.getSeek().version);
+  }
+
+  /** Another project: its cues, and nothing remembered of the last one's. */
+  function loadCues(saved: unknown): void {
+    setCues(normalizeCues(saved));
+    setSelectedCueId(null);
+    cueRunner.forget(overlayClock.getSeek().version);
+  }
+
+  const listCueTargets = () => cueTargets({ graph, skinConfig, annotationLayer, customIconLibrary });
+
+  function selectCue(id: string): void {
+    updateSelection(null);
+    setSelectedCueId(id);
+  }
+
+  function addCueAtPlayhead(): void {
+    const targets = listCueTargets();
+    const picked = selection?.type === 'node' ? selection.id : selection?.type === 'annotation' ? `a:${selection.id}` : selection?.type === 'edge' ? `e:${selection.id}` : undefined;
+    const target = targets.find((t) => t.key === picked) ?? targets.find((t) => t.kinds.includes('orderbook')) ?? targets[0];
+    if (!target) {
+      flashMessage('Nothing for a cue to act on yet — add an Order Book, Agent, Account or character');
+      return;
+    }
+    const id = `cue-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4).toString(36)}`;
+    const cue: TimelineCue = { id, atSec: roundCueSec(overlayClock.getElapsedSec()), target: target.key, action: target.hidden ? 'do:reveal' : actionsFor(target.kinds)[0]!.id, ...(target.rate === undefined ? {} : { value: target.rate }) };
+    setCues((prev) => sortCues([...prev, cue]));
+    cueRunner.forget(overlayClock.getSeek().version);
+    selectCue(id);
+  }
+
+  /** Changes a cue, or removes it (`patch` null). What it had overridden is
+   * let go; the cues are worked out again from the playhead. */
+  function changeCue(id: string, patch: Partial<TimelineCue> | null): void {
+    const old = cuesRef.current.find((c) => c.id === id);
+    if (!old) return;
+    const moves = patch === null || (patch.target ?? old.target) !== old.target || (patch.action ?? old.action) !== old.action;
+    const group = cueGroup(old.action);
+    if (moves && !isOneShot(group)) fluxCanvasRef.current?.applyCueOps([{ type: 'release', key: old.target, group }]);
+    setCues((prev) => sortCues(patch === null ? prev.filter((c) => c.id !== id) : prev.map((c) => (c.id === id ? { ...c, ...patch, atSec: roundCueSec(patch.atSec ?? c.atSec) } : c))));
+    cueRunner.forget(overlayClock.getSeek().version);
+    if (patch === null) setSelectedCueId(null);
+  }
+
+  /** The audio clip picked on the Timeline, if any. */
+  const [selectedAudioClipId, setSelectedAudioClipId] = useState<string | null>(null);
+
+  function selectAudioClip(id: string): void {
+    updateSelection(null);
+    setSelectedAudioClipId(id);
+  }
+
+  /** A one-press audio edit is its own Undo step. */
+  function editAudio(change: () => void): void {
+    undoScheduler.flush();
+    change();
+    commitUndoRef.current();
+  }
+
+  function splitAudioClip(id: string): void {
+    if (!guideAudio.getClip(id)) return;
+    editAudio(() => {
+      if (guideAudio.splitClip(id, overlayClock.getElapsedSec()) === null) flashMessage('Put the playhead inside the selected audio clip to split it');
+    });
+  }
+
+  function deleteAudioClip(id: string): void {
+    editAudio(() => guideAudio.removeClip(id));
+    setSelectedAudioClipId((current) => (current === id ? null : current));
+  }
+
+  /** S splits and Delete / Backspace removes the selected audio clip. Kept in
+   * a ref so the window listener always sees today's selection. */
+  const audioKeyRef = useRef<(e: KeyboardEvent) => boolean>(() => false);
+  audioKeyRef.current = (e) => {
+    const id = selectedAudioClipId;
+    if (!id || !timelinePanelOpen || !guideAudio.getClip(id) || e.ctrlKey || e.metaKey || e.altKey) return false;
+    if (e.key === 'Delete' || e.key === 'Backspace') deleteAudioClip(id);
+    else if (e.key === 's' || e.key === 'S') {
+      if (!e.repeat) splitAudioClip(id);
+    } else return false;
+    return true;
+  };
+
   function updateSelection(next: Selection | null): void {
+    setSelectedAudioClipId(null);
+    setSelectedCueId(null);
     setSelectedCameraSceneId(null);
     setSelection(next);
   }
@@ -570,85 +791,164 @@ export function App() {
    * a ref (not state) since it's a plain scheduling handle, not
    * something any render needs to read. */
   const [animatingSceneId, setAnimatingSceneId] = useState<string | null>(null);
-  const sceneAnimationTimeoutRef = useRef<number | null>(null);
-  /** Falcon, 2026-09-16 ("scenes keep repeating even though the
-   * timeblocks already passed"): a generation counter, bumped on
-   * every start/stop. Each recursive `playSceneAtIndex` step is
-   * stamped with the generation it was scheduled under and checks it
-   * against this ref before doing anything -- so a chain that gets
-   * superseded (stopped, or a fresh play started) can never "come
-   * back to life" and keep advancing on its own, even if two starts
-   * ever raced (e.g. the Ribbon's own Animate Scenes button and the
-   * Timeline panel's Play button, which now both funnel through this
-   * same chain). Without this, a stale chain whose timeout id got
-   * overwritten in `sceneAnimationTimeoutRef` before it fired was
-   * never actually cancelled -- clearTimeout only clears the id
-   * that's CURRENTLY in the ref, not any earlier one -- so it kept
-   * recursing to completion on its own schedule, invisible to
-   * stopSceneAnimation. That's the exact shape of "auto-stop looks
-   * right for one pass, but it still repeats." */
-  const sceneAnimationGenerationRef = useRef(0);
+  /** The scene playback is on; null when not playing. Advanced by the
+   * canvas's render loop (stepScenePlayback), never by timers. */
+  const playbackRef = useRef<{ index: number; only?: boolean } | null>(null);
 
+  /** The scene whose layout is being edited on the canvas. */
+  const [layoutEditSceneId, setLayoutEditSceneId] = useState<string | null>(null);
+  const layoutEditRef = useRef(layoutEditSceneId);
+  layoutEditRef.current = layoutEditSceneId;
+
+  // Anything that takes over the scenes also ends layout editing.
   function stopSceneAnimation(): void {
-    sceneAnimationGenerationRef.current += 1;
-    if (sceneAnimationTimeoutRef.current !== null) {
-      window.clearTimeout(sceneAnimationTimeoutRef.current);
-      sceneAnimationTimeoutRef.current = null;
-    }
+    playbackRef.current = null;
     setAnimatingSceneId(null);
+    setLayoutEditSceneId(null);
   }
 
-  // Unmount safety -- nothing else clears this timeout if the
-  // component goes away mid-playback.
-  useEffect(() => {
-    return () => {
-      if (sceneAnimationTimeoutRef.current !== null) window.clearTimeout(sceneAnimationTimeoutRef.current);
-    };
-  }, []);
+  function updateSceneLayout(sceneId: string | null, change: (layout: SceneLayout | undefined) => SceneLayout | undefined): void {
+    if (!sceneId) return;
+    setCameraScenes((prev) =>
+      prev.map((s) => {
+        if (s.id !== sceneId) return s;
+        const { layout, ...rest } = s;
+        const next = change(layout);
+        return next ? { ...rest, layout: next } : rest;
+      }),
+    );
+  }
 
-  /** Plays `cameraScenes[index]`, then schedules `index + 1` after that
-   * scene's own transition duration plus its own delay -- each scene
-   * carries its own pacing, there's no single global speed. Falling
-   * off the end (index >= length) is the auto-stop Falcon asked for:
-   * "the animation will auto stop once the last scene was played" --
-   * no wraparound back to the first scene. */
-  function playSceneAtIndex(index: number, generation: number): void {
-    // Superseded by a stop or a newer play -- this chain is dead,
-    // regardless of what its own index/timeout still thinks.
-    if (generation !== sceneAnimationGenerationRef.current) return;
-    if (index >= cameraScenes.length) {
-      stopSceneAnimation();
+  function handleLayoutElement(key: string, patch: ElementOverride): void {
+    updateSceneLayout(layoutEditRef.current, (layout) => withElement(layout, key, patch));
+  }
+
+  function handleStartLayoutEdit(id: string): void {
+    handleSelectCameraScene(id);
+    overlayClock.pause();
+    setLayoutEditSceneId(id);
+  }
+
+  function handleEndLayoutEdit(): void {
+    const id = layoutEditRef.current;
+    setLayoutEditSceneId(null);
+    if (id) handleSelectCameraScene(id);
+  }
+
+  function handleCopyPreviousLayout(id: string): void {
+    const previous = cameraScenes[cameraScenes.findIndex((s) => s.id === id) - 1];
+    updateSceneLayout(id, () => (previous?.layout ? (JSON.parse(JSON.stringify(previous.layout)) as SceneLayout) : undefined));
+  }
+
+  /** Makes a scene's positions and bends the resting board's. Size, turn and
+   * opacity have no resting value, so they stay with the scene. */
+  function handleApplyLayoutToBoard(id: string): void {
+    const layout = cameraScenes.find((s) => s.id === id)?.layout;
+    if (!layout) return;
+    const moves = Object.entries(layout.elements ?? {}).filter(([, o]) => o.x !== undefined || o.y !== undefined);
+    const target = new Map<NodeId, Point>();
+    for (const [key, o] of moves) {
+      const at = floorLayout.getNodePosition(key);
+      if (at) target.set(key, { x: o.x ?? at.x, y: o.y ?? at.y });
+    }
+    const placed = graph.getAllNodes().map((n) => ({ id: n.id, at: target.get(n.id) ?? floorLayout.getNodePosition(n.id) }));
+    const clash = placed.some((a) => target.has(a.id) && placed.some((b) => a.id !== b.id && a.at && b.at && Math.hypot(a.at.x - b.at.x, a.at.y - b.at.y) < NODE_RADIUS * 2));
+    if (clash) {
+      flashMessage("Can't apply — some nodes would overlap on the resting board.");
       return;
     }
-    const scene = cameraScenes[index];
-    if (!scene) {
-      stopSceneAnimation();
-      return;
+    for (const [nodeId, at] of target) floorLayout.setNodePosition(nodeId, at);
+    for (const edge of graph.getAllEdges()) {
+      if (target.has(edge.source) || target.has(edge.target)) floorLayout.recomputeEdgeCurve(edge.id, edge.source, edge.target);
     }
-    setAnimatingSceneId(scene.id);
-    fluxCanvasRef.current?.jumpToCamera(scene.x, scene.y, scene.zoom, {
-      kind: scene.transitionKind,
-      speed: scene.transitionSpeed,
+    for (const sketch of sketchLayer.getAll()) {
+      const points = [...sketch.points];
+      const ends = [
+        [sketch.fromAttachment, 0],
+        [sketch.toAttachment, points.length - 1],
+      ] as const;
+      for (const [attached, index] of ends) {
+        const at = attached && target.has(attached.nodeId) ? floorLayout.getAnchorPoint(attached.nodeId, attached.anchorIndex) : undefined;
+        if (at) points[index] = at;
+      }
+      sketchLayer.update(sketch.id, { points });
+    }
+    for (const [key, o] of moves) {
+      if (!key.startsWith(ANNOTATION_KEY)) continue;
+      const a = annotationLayer.get(key.slice(ANNOTATION_KEY.length));
+      if (a) annotationLayer.update(a.id, { position: { x: o.x ?? a.position.x, y: o.y ?? a.position.y }, screenPreset: undefined });
+    }
+    for (const [edgeId, o] of Object.entries(layout.edges ?? {})) if (o.bow !== undefined) floorLayout.setEdgeBow(edgeId, o.bow);
+    updateSceneLayout(id, (current) => {
+      const elements = Object.fromEntries(
+        Object.entries(current?.elements ?? {}).flatMap(([key, { x: _x, y: _y, ...kept }]) => (Object.keys(kept).length > 0 ? [[key, kept]] : [])),
+      );
+      return Object.keys(elements).length > 0 ? { elements } : undefined;
     });
-    const transitionMs = scene.transitionKind === 'smooth' ? CAMERA_SCENE_TRANSITION_DURATIONS_MS[scene.transitionSpeed] : 0;
-    sceneAnimationTimeoutRef.current = window.setTimeout(() => {
-      playSceneAtIndex(index + 1, generation);
-    }, transitionMs + scene.delayMs);
   }
 
+  /** Forgets scene overrides for things just deleted. */
+  function pruneSceneLayouts(): void {
+    const hasElement = (key: string): boolean => (key.startsWith(ANNOTATION_KEY) ? !!annotationLayer.get(key.slice(ANNOTATION_KEY.length)) : !!graph.getNode(key));
+    const hasEdge = (id: string): boolean => !!graph.getEdge(id);
+    for (const scene of cameraScenesRef.current) {
+      if (pruneLayout(scene.layout, hasElement, hasEdge) !== scene.layout) updateSceneLayout(scene.id, (layout) => pruneLayout(layout, hasElement, hasEdge));
+    }
+  }
+
+  function enterScene(index: number, moveCamera: boolean): void {
+    const scene = cameraScenes[index];
+    if (!scene) return;
+    setAnimatingSceneId(scene.id);
+    const startSec = cameraSceneTimings(cameraScenes)[index]!.startSec;
+    // A single-scene take opens on its shot rather than flying to it.
+    if (moveCamera) jumpToSceneView(scene, { blend: !playbackRef.current?.only, clock: () => overlayClock.getElapsedSec() - startSec });
+  }
+
+  /** Once per rendered frame: moves on to whichever scene the timeline
+   * clock is now inside, and stops after the last one. */
+  function stepScenePlayback(): void {
+    const playback = playbackRef.current;
+    if (!playback || playback.only) return;
+    // A recording also waits for captions or voiceover after the last scene.
+    const holdUntilSec = recordEndRef.current ?? 0;
+    const step = advancePlayback(cameraSceneTimings(cameraScenes), playback.index, overlayClock.getElapsedSec(), holdUntilSec);
+    step.entered.forEach((i, n) => enterScene(i, n === step.entered.length - 1));
+    if (step.index === null) {
+      stopSceneAnimation();
+      return;
+    }
+    playback.index = step.index;
+  }
+
+  /** Starts the scenes at the scene (and the point inside it) that the
+   * overlay clock's `sec` falls in, so the running scenes, the playhead and
+   * the Timeline's scene blocks all share one position. Returns false when
+   * there is nothing left to play at/after `sec`. */
+  function startScenePlaybackAt(sec: number, only = false): boolean {
+    const hit = sceneIndexAt(cameraSceneTimings(cameraScenes), sec);
+    if (hit < 0) return false;
+    // A canvas/scene selection sitting open while the camera auto-jumps
+    // around would leave PropertiesPanel showing stale properties.
+    setSelection(null);
+    setSelectedCameraSceneId(null);
+    stopSceneAnimation();
+    playbackRef.current = { index: hit, only };
+    enterScene(hit, true);
+    return true;
+  }
+
+  /** Ribbon's Animate Scenes button: plays the whole sequence from the top
+   * and drives the Timeline playhead with it (stop pauses both). */
   function handleToggleSceneAnimation(): void {
     if (animatingSceneId !== null) {
       stopSceneAnimation();
+      overlayClock.pause();
       return;
     }
     if (cameraScenes.length === 0) return;
-    // A canvas/scene selection sitting open while the camera auto-jumps
-    // around would leave PropertiesPanel showing stale properties for
-    // wherever the user last clicked -- clear both before playback.
-    setSelection(null);
-    setSelectedCameraSceneId(null);
-    sceneAnimationGenerationRef.current += 1;
-    playSceneAtIndex(0, sceneAnimationGenerationRef.current);
+    overlayClock.seekSec(0);
+    if (startScenePlaybackAt(0)) overlayClock.play();
   }
 
   /** Falcon, 2026-09-16 ("should Play also kick off Animate Scenes" --
@@ -661,14 +961,58 @@ export function App() {
    * starts/stops if it isn't already in that state, so this stays a
    * no-op on whichever one the Ribbon's own Animate Scenes button (or
    * a previous call to this same handler) already started/stopped. */
+  /** Guide audio (2026-10-28): pick one or more audio files and add each as
+   * a block on the Timeline's audio line (placed one after another, in
+   * file-name order). Export can mix them into the video. */
+  async function handleImportGuideAudio(): Promise<void> {
+    let failed = 0;
+    try {
+      const picked = await pickAudioFiles(true);
+      for (const p of picked) {
+        try {
+          await guideAudio.addClip(p.name, p.bytes, p.path);
+          commitUndoRef.current();
+        } catch {
+          failed++;
+        }
+      }
+    } catch {
+      failed++;
+    }
+    if (failed > 0) flashMessage(failed === 1 ? 'Could not read that audio file' : `Could not read ${failed} audio files`);
+  }
+
+  /** Points a "not found" audio block at a file the user picks. */
+  async function handleRelinkGuideClip(id: string): Promise<void> {
+    try {
+      const [p] = await pickAudioFiles(false);
+      if (p) {
+        await guideAudio.relinkClip(id, p.name, p.bytes, p.path);
+        commitUndoRef.current();
+      }
+    } catch {
+      flashMessage('Could not read that audio file');
+    }
+  }
+
   function handleToggleTimelinePlayback(): void {
     const willPlay = !overlayClock.isPlaying();
     overlayClock.toggle();
     if (willPlay) {
-      if (animatingSceneId === null && cameraScenes.length > 0) handleToggleSceneAnimation();
+      if (heldBySeekRef.current && !isRunning) fluxCanvasRef.current?.toggleRunning();
+      heldBySeekRef.current = false;
+      // Scenes join at the playhead's position (not always scene 1).
+      if (cameraScenes.length > 0) startScenePlaybackAt(overlayClock.getElapsedSec());
     } else if (animatingSceneId !== null) {
       stopSceneAnimation();
     }
+  }
+
+  /** After the user scrubs/types a time: if it's playing, re-align the
+   * running scenes to the new playhead position. */
+  function handleTimelineSeekEnd(): void {
+    restoreSimAt();
+    if (overlayClock.isPlaying() && cameraScenes.length > 0) startScenePlaybackAt(overlayClock.getElapsedSec());
   }
   const [placementKind, setPlacementKind] = useState<NodeKind | null>(null);
   // Falcon, 2026-09-03: wants an 8-unit grid, on by default (was
@@ -679,6 +1023,7 @@ export function App() {
   // tab display preference, same on/off shape as snapToGrid above.
   // Defaults to true so existing behavior (arrows shown) is unchanged.
   const [showPathDirection, setShowPathDirection] = useState(false);
+  const [showNodeWarnings, setShowNodeWarnings] = useState(true);
   const nextIdRef = useRef(1);
 
   // UI chrome: which ribbon tab is showing, the PATHS group's armed
@@ -697,23 +1042,15 @@ export function App() {
   const [timelinePanelHeight, setTimelinePanelHeight] = useState(DEFAULT_TIMELINE_PANEL_HEIGHT);
   // Falcon, 2026-09-09 ("i want the icons to be in the left side
   // pannel never to collapse the ribbon in order to not scroll
-  // sideward"): LeftPanel (Falcon's "options panel") now swaps between
-  // the Projects list and the full built-in icon library depending on
-  // this.
-  //
-  // Revised 2026-09-15 (second pass): the previous reset rule here
-  // ("any tab that isn't INSERT resets to 'projects'") didn't actually
-  // match the "projects will only show when home tab was clicked" it
-  // claimed to implement -- MANAGE/VIEW/TOOLS all fell through to
-  // 'projects' too. Fixed for real this time in onTabChange below:
-  // HOME -> 'projects', MANAGE -> 'cameraScenes' via its own "Scenes"
-  // tile (onShowCameraScenes), INSERT left alone (its own "More" tile
-  // is the only thing that changes it), everything else -> 'none'
-  // (matches nothing below, so the rail just renders empty).
-  const [leftPanelView, setLeftPanelView] = useState<'projects' | 'icons' | 'nodes' | 'paths' | 'modify' | 'cameraScenes' | 'none'>(
-    'projects',
-  );
+  // sideward"): LeftPanel shows a full tool list when a "More" (or
+  // "Scenes") tile asks for it. 'none' = no rail, the canvas gets the
+  // width. Changing ribbon tab closes it, except onto INSERT.
+  const [leftPanelView, setLeftPanelView] = useState<'icons' | 'nodes' | 'paths' | 'modify' | 'chambers' | 'walks' | 'cameraScenes' | 'objects' | 'none'>('none');
+  /** Which window the next chamber node placed will be. */
+  const [sector, setSector] = useState<Sector>('residential');
   const [armedEdgeStyle, setArmedEdgeStyle] = useState<EdgeStyle | null>(null);
+  /** The next route drawn gets a lane back the other way. */
+  const [twoLaneArmed, setTwoLaneArmed] = useState(false);
   // Planning sketches (Falcon, 2026-09-03): pure visual scratch lines,
   // no simulation meaning, not tied to any node — sketchArmed mirrors
   // placementKind/armedEdgeStyle's arm-then-act flow but the "act" is
@@ -760,6 +1097,23 @@ export function App() {
   const [tickIntervalMs, setTickIntervalMs] = useState(400);
   const [secondsPerDay, setSecondsPerDay] = useState(1);
   const [showGrid, setShowGrid] = useState(false);
+  const [skyCity, setSkyCity] = useState(false);
+  const skyCityRef = useRef(skyCity);
+  skyCityRef.current = skyCity;
+  floorLayout.isSky = () => skyCityRef.current;
+  floorLayout.laneProvider = (id) => {
+    const primary = graph.getEdge(id)?.laneOf;
+    if (primary && graph.getEdge(primary)) return { primary, returning: true };
+    return graph.getAllEdges().some((e) => e.laneOf === id) ? { primary: id, returning: false } : undefined;
+  };
+  // Routes take their shape from the mode, so redraw them when it changes.
+  useEffect(() => {
+    for (const e of graph.getAllEdges()) floorLayout.recomputeEdgeCurve(e.id, e.source, e.target);
+  }, [skyCity, graph, floorLayout]);
+  const [nodeSounds, setNodeSounds] = useState(true);
+  const [nodeSoundVolume, setNodeSoundVolume] = useState(1);
+  const [nodeSoundFollowCamera, setNodeSoundFollowCamera] = useState(true);
+  const [nodeSoundUnderVoice, setNodeSoundUnderVoice] = useState(NODE_SOUND_UNDER_VOICE);
   // Falcon, 2026-09-04: "I WANT THE BOARD OR THE WORKSPACE BE SET TO
   // WHITE ALSO MAYBE WE NEED SETTINGS ON VIEW FOR WORKSPACE THEME OR
   // BACKGROUND COLOR" — per-project, persisted alongside gridSpacing/
@@ -770,7 +1124,44 @@ export function App() {
   // state (not a class store) since nothing here is ever read from the
   // hot per-frame canvas loop — see cameraScenes.ts's own doc comment.
   const [cameraScenes, setCameraScenes] = useState<CameraScene[]>([]);
-  const [cursorWorldPosition, setCursorWorldPosition] = useState<Point | null>(null);
+
+  // End-of-timeline stop that doesn't depend on the Timeline panel being
+  // open/mounted: whenever the clock plays past the end marker, park it
+  // exactly there and pause.
+  const cameraScenesLatestRef = useRef(cameraScenes);
+  cameraScenesLatestRef.current = cameraScenes;
+  /** Where the running "Record from Start" ends; null at all other times. */
+  const recordEndRef = useRef<number | null>(null);
+  /** plannedRecordingEnd of the latest render, for the interval below. */
+  const plannedEndRef = useRef<() => number>(() => 0);
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (!overlayClock.isPlaying()) return;
+      // With nothing to record, guide audio alone can still be listened to.
+      const end =
+        recordEndRef.current ??
+        (plannedEndRef.current() || Math.max(timelineContentEndSec(cameraScenesLatestRef.current, annotationLayer.getAll(), guideAudio.getEndSec()), cuesEndSec(cuesRef.current)));
+      if (end > 0 && overlayClock.getElapsedSec() >= end) {
+        // A cue sitting right on the end still fires.
+        runCuesRef.current(end);
+        // Pause first, so the playhead rests exactly on the end and a clip
+        // ending there still counts as on.
+        overlayClock.pause();
+        overlayClock.seekSec(end);
+        // An end set before the last scene stops the scenes too. (A recording
+        // is wound up by handleCanvasFrame.)
+        if (recordEndRef.current === null) stopSceneAnimation();
+      }
+    }, 100);
+    return () => window.clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [overlayClock]);
+  const sceneSpans = useMemo(
+    () => cameraSceneTimings(cameraScenes).map((t) => ({ id: t.scene.id, startSec: t.startSec, endSec: t.endSec })),
+    [cameraScenes],
+  );
+  const cursorStore = useMemo(() => new CursorStore(), []);
+  const viewStore = useMemo(() => new ViewStore(), []);
   const [isRunning, setIsRunning] = useState(true);
   const fluxCanvasRef = useRef<FluxCanvasHandle | null>(null);
   // FBP011 (2026-09-05): the ribbon's Objects button opens this modal
@@ -796,52 +1187,53 @@ export function App() {
   secondsPerDayRef.current = secondsPerDay;
   const showGridRef = useRef(showGrid);
   showGridRef.current = showGrid;
+  const nodeSoundsRef = useRef(nodeSounds);
+  nodeSoundsRef.current = nodeSounds;
+  const nodeSoundVolumeRef = useRef(nodeSoundVolume);
+  nodeSoundVolumeRef.current = nodeSoundVolume;
+  const nodeSoundFollowCameraRef = useRef(nodeSoundFollowCamera);
+  nodeSoundFollowCameraRef.current = nodeSoundFollowCamera;
+  const nodeSoundUnderVoiceRef = useRef(nodeSoundUnderVoice);
+  nodeSoundUnderVoiceRef.current = nodeSoundUnderVoice;
   const canvasBackgroundRef = useRef(canvasBackground);
   canvasBackgroundRef.current = canvasBackground;
   const cameraScenesRef = useRef(cameraScenes);
   cameraScenesRef.current = cameraScenes;
 
   /** Undo/redo (Falcon, 2026-09-05: "i want to activate the undo and
-   * redo features also"). Implemented as full-project snapshots —
-   * Falcon's own pick after asking which approach — reusing
-   * persistence.ts's serializeState/clearAllStores/populateState
-   * verbatim, the same "wipe everything, rebuild from JSON" code the
-   * autosave/project-load paths already rely on, rather than hand-
-   * writing an inverse for every mutating call across the 5 stores
-   * (GraphModel/FloorLayout/SkinConfig/ObjectRegistry/SketchLayer are
-   * all mutated directly from PropertiesPanel/ObjectRegistryManager/
-   * FluxCanvas as well as App.tsx's own handlers — there's no single
-   * choke point to hang per-action undo records off of).
+   * redo features also"). Implemented as full-project snapshots using
+   * persistence.ts's serializeState/clearAllStores/populateState, because
+   * the stores are mutated from many places with no single choke point.
    *
-   * Scope, per Falcon's own pick: content only (nodes, paths,
-   * sketches, object types, and their positions/skins) — camera pan/
-   * zoom, grid spacing, snap-to-grid, tick rate, and canvas
-   * background are never captured as a step and are never reverted.
-   * That's why every comparison below strips `settings` out first,
-   * and a restore never applies the snapshot's `settings` back.
+   * Scope: content only (nodes, paths, sketches, annotations, object types
+   * and their positions/skins). Camera, grid, tick rate and background are
+   * never captured, so comparisons strip `settings` and restores ignore it.
    *
-   * Granularity, per Falcon's own pick: "a whole drag is one step",
-   * not one step per frame or per keystroke. None of the 5 stores
-   * emit a change event (design doc §4.6: plain mutated classes, read
-   * every frame, never a second source of truth to keep in sync) —
-   * so instead of instrumenting every call site, this polls a cheap
-   * JSON snapshot every 250ms and only COMMITS a step once the
-   * content has gone quiet for 600ms (see the effect further below).
-   * A burst of rapid changes — continuous drag frames, keystroke-by-
-   * keystroke property edits — keeps resetting that quiet timer, so
-   * it collapses into exactly one step by the time it commits.
-   * (Simulation itself — items flowing while Run is active — never
-   * shows up here at all: serializeState already deliberately
-   * excludes NodeRuntimeState, so a running sim doesn't spam the
-   * history with phantom "changes" every frame.) */
+   * Granularity: "a whole drag is one step". A snapshot is only taken once
+   * an edit-ending input has happened (see commitScheduler.ts) -- never on
+   * a timer, so an idle or merely hovered board is not serialized at all.
+   * The running simulation is not part of serializeState. */
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const undoHistoryRef = useRef<SavedFile[]>([]);
   const undoIndexRef = useRef(0);
   const undoLastSeenRef = useRef<string | null>(null);
-  const undoLastChangeAtRef = useRef(0);
-  const undoDirtyRef = useRef(false);
   const undoRestoringRef = useRef(false);
+  const commitUndoRef = useRef<() => void>(() => {});
+  const undoScheduler = useMemo(() => createCommitScheduler(() => commitUndoRef.current(), UNDO_QUIET_MS), []);
+  const writeProjectRef = useRef<() => Promise<boolean>>(async () => false);
+  const autosaveBusyRef = useRef<() => boolean>(() => false);
+  const isRunningRef = useRef(isRunning);
+  isRunningRef.current = isRunning;
+  const autosave = useMemo(
+    () =>
+      createAutosave({
+        save: () => writeProjectRef.current(),
+        isBusy: () => autosaveBusyRef.current(),
+        isSimRunning: () => isRunningRef.current,
+      }),
+    [],
+  );
 
   // Multiple named projects (Falcon, 2026-09-03: "the file tab...
   // create new projects, manages, and contains the existing/saved
@@ -853,6 +1245,14 @@ export function App() {
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const activeProjectIdRef = useRef<string | null>(null);
+
+  /** Presentation preview: the board alone, as a recording would draw it. */
+  const [presenting, setPresenting] = useState(false);
+  const presentingRef = useRef(presenting);
+  presentingRef.current = presenting;
+  const modalOpenRef = useRef(false);
+  const templateDialogOpenRef = useRef(false);
+  const openHubRef = useRef<() => void>(() => {});
 
   // Move/delete/snap feature set: Delete/Backspace removes whatever is
   // selected, F8 toggles snap-to-grid. Both are window-level so they
@@ -868,6 +1268,26 @@ export function App() {
     }
 
     function onKeyDown(e: KeyboardEvent): void {
+      // Ctrl/Cmd+O: the projects hub. Always swallowed, so the webview's
+      // own "open file" never appears.
+      const openKey = (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'o' || e.key === 'O');
+      if (openKey) e.preventDefault();
+      // The hub or a project dialog owns the keyboard: nothing behind it
+      // is edited.
+      if (templateDialogOpenRef.current) return;
+      if (openKey) {
+        if (!e.repeat && !modalOpenRef.current && !presentingRef.current && !isEditableTarget(e.target)) openHubRef.current();
+        return;
+      }
+      // Presentation preview: Tab or H toggles it, Esc leaves. While it
+      // is on, nothing else edits the board.
+      const toggle = (e.key === 'Tab' || e.key === 'h' || e.key === 'H') && !e.ctrlKey && !e.metaKey && !e.altKey;
+      if (!modalOpenRef.current && !isEditableTarget(e.target) && (toggle || (e.key === 'Escape' && presentingRef.current))) {
+        e.preventDefault();
+        if (!e.repeat) setPresenting(toggle ? !presentingRef.current : false);
+        return;
+      }
+      if (presentingRef.current) return;
       if (e.key === 'F8') {
         e.preventDefault();
         setSnapToGrid((v) => !v);
@@ -891,18 +1311,21 @@ export function App() {
         handleRedo();
         return;
       }
-      if ((e.key === 'Delete' || e.key === 'Backspace') && !isEditableTarget(e.target)) {
+      if (!isEditableTarget(e.target) && audioKeyRef.current(e)) {
         e.preventDefault();
-        handleDeleteSelection();
+        return;
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && !modalOpenRef.current && !isEditableTarget(e.target)) {
+        e.preventDefault();
+        deleteSelectionRef.current();
       }
     }
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-    // handleDeleteSelection/handleUndo/handleRedo close over current
-    // state on every render already (plain functions, not memoized) —
-    // omitted from deps deliberately, same reasoning FluxCanvas's own
-    // effect documents for its interaction props.
+    // Registered once, so this listener only ever sees the first render.
+    // Anything that reads render state goes through a ref (audioKeyRef,
+    // deleteSelectionRef); handleUndo/handleRedo read only refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -941,9 +1364,14 @@ export function App() {
           canvasBackground: canvasBackgroundRef.current,
           secondsPerDay: secondsPerDayRef.current,
           showGrid: showGridRef.current,
+          skyCity: skyCityRef.current,
+          nodeSounds: nodeSoundsRef.current,
+          nodeSoundVolume: nodeSoundVolumeRef.current,
+          nodeSoundFollowCamera: nodeSoundFollowCameraRef.current,
+          nodeSoundUnderVoice: nodeSoundUnderVoiceRef.current,
         };
         const data =
-          legacy ?? { ...serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings), cameraScenes: [] };
+          legacy ?? { ...serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings), cameraScenes: [], cues: [] };
         await saveProjectFile(id, data);
         manifest = {
           activeProjectId: id,
@@ -963,8 +1391,17 @@ export function App() {
         setCanvasBackground(settings.canvasBackground ?? 'white');
       setSecondsPerDay(settings.secondsPerDay ?? 1);
       setShowGrid(settings.showGrid ?? true);
+      setSkyCity(settings.skyCity ?? false);
+      setNodeSounds(settings.nodeSounds ?? true);
+      setNodeSoundVolume(settings.nodeSoundVolume ?? 1);
+      setNodeSoundFollowCamera(settings.nodeSoundFollowCamera ?? true);
+      setNodeSoundUnderVoice(settings.nodeSoundUnderVoice ?? NODE_SOUND_UNDER_VOICE);
         fluxCanvasRef.current?.setSimState(activeData.simState);
-        setCameraScenes(normalizeCameraScenes(activeData.cameraScenes));
+        cameraScenesRef.current = normalizeCameraScenes(activeData.cameraScenes);
+        setCameraScenes(cameraScenesRef.current);
+        setLayoutEditSceneId(null);
+        loadCues(activeData.cues);
+        loadGuideAudio(activeData);
         setSelectedCameraSceneId(null);
         stopSceneAnimation();
         overlayClock.reset();
@@ -1013,68 +1450,80 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Autosave: a periodic tick plus every "the person might be about
-  // to lose this" moment (tab/window hidden — covers minimizing, the
-  // case Falcon reported — and the page actually closing). Settings
-  // are read through the refs above so this effect never needs
-  // gridSpacing/tickIntervalMs/canvasBackground in its deps and the
-  // interval never has to be torn down and restarted when they
-  // change. Targets whichever project is CURRENTLY active via
-  // activeProjectIdRef, same reason — switching projects doesn't need
-  // to restart this effect either. Skips silently until the mount
-  // effect above has resolved an active project (a few ticks at
-  // most).
+  // Autosave: only when something is unsaved, shortly after the change, in
+  // idle time, and never during recording, playback or a drag (autosave.ts
+  // decides when). Hiding or closing the window still saves right away.
+  // Board edits are reported by the undo check above; everything else that
+  // goes into the project file is watched here.
   useEffect(() => {
-    function doSave(): void {
+    if (activeProjectIdRef.current) autosave.markDirty();
+  }, [autosave, cameraScenes, cues, gridSpacing, tickIntervalMs, canvasBackground, secondsPerDay, showGrid, skyCity, nodeSounds, nodeSoundVolume, nodeSoundFollowCamera, nodeSoundUnderVoice, isRunning]);
+
+  useEffect(() => {
+    let guideVersion = guideAudio.getVersion();
+    const intervalId = window.setInterval(() => {
       if (!activeProjectIdRef.current) return;
-      const settings: CanvasSettings = {
-        gridSpacing: gridSpacingRef.current,
-        tickIntervalMs: tickIntervalMsRef.current,
-        canvasBackground: canvasBackgroundRef.current,
-          secondsPerDay: secondsPerDayRef.current,
-          showGrid: showGridRef.current,
-      };
-      const saved = serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings);
-      // Camera Scenes (2026-09-15) — view state, same as `settings`
-      // above, so it rides the autosave but (see captureContentSnapshot
-      // below) deliberately stays OUT of the undo/redo content
-      // fingerprint, same treatment `settings` itself already gets.
-      void saveProjectFile(activeProjectIdRef.current, { ...saved, cameraScenes: cameraScenesRef.current, simState: fluxCanvasRef.current?.getSimState() ?? undefined });
+      if (guideAudio.getVersion() !== guideVersion) {
+        guideVersion = guideAudio.getVersion();
+        autosave.markDirty();
+      }
+      autosave.poll();
+    }, AUTOSAVE_POLL_MS);
+
+    function saveBeforeLeaving(): void {
+      if (activeProjectIdRef.current) void autosave.saveNow();
     }
-
-    const intervalId = window.setInterval(doSave, 3000);
-
     function onVisibilityChange(): void {
-      if (document.visibilityState === 'hidden') doSave();
+      if (document.visibilityState === 'hidden') saveBeforeLeaving();
     }
     document.addEventListener('visibilitychange', onVisibilityChange);
-    window.addEventListener('pagehide', doSave);
+    window.addEventListener('pagehide', saveBeforeLeaving);
 
     return () => {
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', onVisibilityChange);
-      window.removeEventListener('pagehide', doSave);
+      window.removeEventListener('pagehide', saveBeforeLeaving);
+      autosave.dispose();
     };
-    // graph/floorLayout/skinConfig/sketchLayer are stable singletons —
-    // safe to omit, same reasoning as the load effect just above.
+    // guideAudio is a stable singleton — safe to omit.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [autosave]);
 
-  const UNDO_HISTORY_LIMIT = 100;
-  const UNDO_POLL_MS = 250;
-  const UNDO_QUIET_MS = 600;
 
-  /** Same shape flushActiveProjectSave/doSave already build — one
+  /** Same shape writeActiveProject builds — one
    * full snapshot of the 5 live stores plus today's settings. */
   function captureContentSnapshot(): SavedFile {
+    // So a snapshot never differs from the next one only because the
+    // path-length poll had not caught up with a moved node yet.
+    syncPathMetrics();
     const settings: CanvasSettings = {
       gridSpacing: gridSpacingRef.current,
       tickIntervalMs: tickIntervalMsRef.current,
       canvasBackground: canvasBackgroundRef.current,
           secondsPerDay: secondsPerDayRef.current,
           showGrid: showGridRef.current,
+          skyCity: skyCityRef.current,
+          nodeSounds: nodeSoundsRef.current,
+          nodeSoundVolume: nodeSoundVolumeRef.current,
+          nodeSoundFollowCamera: nodeSoundFollowCameraRef.current,
+          nodeSoundUnderVoice: nodeSoundUnderVoiceRef.current,
     };
-    return serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings);
+    const sceneLayouts = Object.fromEntries(cameraScenesRef.current.flatMap((s) => (s.layout ? [[s.id, s.layout]] : [])));
+    return {
+      ...serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings),
+      audioClips: guideAudio.getEdit(),
+      ...(Object.keys(sceneLayouts).length > 0 ? { sceneLayouts } : {}),
+    };
+  }
+
+  /** Opens a project's audio. Its clips are there at once, so the first Undo
+   * step has them; files of older saves may only then reveal their length. */
+  function loadGuideAudio(data: SavedFile): void {
+    void guideAudio.restore(data).then(() => {
+      undoHistoryRef.current = undoHistoryRef.current.map((s) => ({ ...s, audioClips: guideAudio.resolveEdit(s.audioClips) }));
+      const current = undoHistoryRef.current[undoIndexRef.current];
+      if (current) undoLastSeenRef.current = contentFingerprint(current);
+    });
   }
 
   /** `settings` deliberately excluded (undo/redo scope note above) —
@@ -1095,79 +1544,92 @@ export function App() {
     undoHistoryRef.current = [snap];
     undoIndexRef.current = 0;
     undoLastSeenRef.current = contentFingerprint(snap);
-    undoDirtyRef.current = false;
+    undoScheduler.cancel();
     setCanUndo(false);
     setCanRedo(false);
   }
 
   /** Shared by handleUndo/handleRedo — jumps to an exact index in the
-   * history and re-syncs the poller's own bookkeeping so it doesn't
-   * mistake this restore for a fresh user change on its very next
-   * tick (undoRestoringRef.current guards the poller itself too). */
+   * history and records it as already seen, so the check that follows
+   * the triggering click doesn't mistake the restore for a new edit. */
   function restoreUndoSnapshot(index: number): void {
     const snap = undoHistoryRef.current[index];
     if (!snap) return;
     undoRestoringRef.current = true;
     clearAllStores(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry);
     populateState(snap, graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry);
+    guideAudio.applyEdit(snap.audioClips);
+    // Only the layouts: undo leaves the scenes' own settings alone.
+    cameraScenesRef.current = cameraScenesRef.current.map((s) => {
+      const { layout: _layout, ...scene } = s;
+      const layout = (snap as UndoSnapshot).sceneLayouts?.[s.id];
+      return layout ? { ...scene, layout } : scene;
+    });
+    setCameraScenes(cameraScenesRef.current);
     // The returned settings are deliberately NOT applied here — see
     // the undo/redo scope note above; today's live grid/tick/theme
     // values are left exactly as they were.
     undoIndexRef.current = index;
     undoLastSeenRef.current = contentFingerprint(snap);
-    undoDirtyRef.current = false;
     updateSelection(null);
     setCanUndo(undoIndexRef.current > 0);
     setCanRedo(undoIndexRef.current < undoHistoryRef.current.length - 1);
     undoRestoringRef.current = false;
+    autosave.markDirty();
   }
 
   function handleUndo(): void {
+    undoScheduler.flush(); // an edit made a moment ago is its own step
     if (undoIndexRef.current <= 0) return;
     restoreUndoSnapshot(undoIndexRef.current - 1);
   }
 
   function handleRedo(): void {
+    undoScheduler.flush();
     if (undoIndexRef.current >= undoHistoryRef.current.length - 1) return;
     restoreUndoSnapshot(undoIndexRef.current + 1);
   }
 
-  // Polls for a quiet moment after a content change to commit exactly
-  // ONE undo step per completed action (see the undo/redo state block
-  // above for the full reasoning). Skipped entirely while a restore
-  // is in progress (undoRestoringRef) or before any project has
-  // loaded yet (activeProjectIdRef).
+  /** Adds one undo step if the content differs from the last one. */
+  function commitUndoIfChanged(): void {
+    if (undoRestoringRef.current || !activeProjectIdRef.current) return;
+    const current = captureContentSnapshot();
+    const fingerprint = contentFingerprint(current);
+    if (fingerprint === undoLastSeenRef.current) return;
+    undoLastSeenRef.current = fingerprint;
+    undoHistoryRef.current = undoHistoryRef.current.slice(0, undoIndexRef.current + 1);
+    undoHistoryRef.current.push(current);
+    if (undoHistoryRef.current.length > UNDO_HISTORY_LIMIT) undoHistoryRef.current.shift();
+    undoIndexRef.current = undoHistoryRef.current.length - 1;
+    setCanUndo(undoIndexRef.current > 0);
+    setCanRedo(false);
+    autosave.markDirty();
+  }
+  commitUndoRef.current = commitUndoIfChanged;
+
+  // Every edit starts as one of these inputs, wherever the store is
+  // mutated from (canvas, panels, timeline, dialogs). Capture phase, so a
+  // handler that stops propagation can't hide its edit.
   useEffect(() => {
-    function tick(): void {
-      if (undoRestoringRef.current || !activeProjectIdRef.current) return;
-      const current = captureContentSnapshot();
-      const fingerprint = contentFingerprint(current);
-
-      if (fingerprint !== undoLastSeenRef.current) {
-        undoLastSeenRef.current = fingerprint;
-        undoLastChangeAtRef.current = Date.now();
-        undoDirtyRef.current = true;
-        return;
-      }
-
-      if (undoDirtyRef.current && Date.now() - undoLastChangeAtRef.current >= UNDO_QUIET_MS) {
-        undoHistoryRef.current = undoHistoryRef.current.slice(0, undoIndexRef.current + 1);
-        undoHistoryRef.current.push(current);
-        if (undoHistoryRef.current.length > UNDO_HISTORY_LIMIT) undoHistoryRef.current.shift();
-        undoIndexRef.current = undoHistoryRef.current.length - 1;
-        undoDirtyRef.current = false;
-        setCanUndo(undoIndexRef.current > 0);
-        setCanRedo(false);
-      }
-    }
-
-    const intervalId = window.setInterval(tick, UNDO_POLL_MS);
-    return () => window.clearInterval(intervalId);
-    // graph/floorLayout/skinConfig/sketchLayer/objectRegistry are
-    // stable singletons and everything else here is a ref — safe to
-    // omit, same reasoning as the autosave effect just above.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    const listeners: [string, () => void][] = [
+      ['pointerdown', undoScheduler.hold],
+      ['pointerup', undoScheduler.release],
+      ['pointercancel', undoScheduler.release],
+      ['keyup', undoScheduler.touch],
+      ['input', undoScheduler.touch],
+      ['change', undoScheduler.touch],
+      ['click', undoScheduler.touch],
+      ['drop', undoScheduler.touch],
+    ];
+    for (const [type, fn] of listeners) window.addEventListener(type, fn, true);
+    // A release outside the window may never arrive.
+    window.addEventListener('blur', undoScheduler.release);
+    return () => {
+      for (const [type, fn] of listeners) window.removeEventListener(type, fn, true);
+      window.removeEventListener('blur', undoScheduler.release);
+      undoScheduler.cancel();
+    };
+  }, [undoScheduler]);
 
   const SPEED_LOCK_POLL_MS = 250;
 
@@ -1191,62 +1653,89 @@ export function App() {
    * must never read floorLayout itself), so it reuses this loop and
    * cadence rather than standing up a second interval that would just
    * duplicate the same reasoning. */
-  useEffect(() => {
-    function tick(): void {
-      for (const edge of graph.getAllEdges()) {
-        if (edge.speedLocked && edge.lockedSpeed !== undefined) {
-          const length = floorLayout.getEdgeCurve(edge.id)?.totalLength ?? 0;
-          if (length > 0) {
-            const targetFlowRate = edge.lockedSpeed / length;
-            if (Math.abs(edge.flowRate - targetFlowRate) > 1e-9) {
-              graph.setEdgeFlowRate(edge.id, targetFlowRate);
-            }
-          }
-        }
-        // Falcon, 2026-09-09 ("by default to respect item sizes"):
-        // respectItemSize is now on unless a path explicitly opts out
-        // (edge.respectItemSize === false) — see EdgeDef's own doc
-        // comment — so this keeps pathLength synced for virtually
-        // every ordinary path, not just ones someone happened to
-        // check a box on. Dock edges are excluded on purpose (see
-        // SimEngine.spacingEnabled's reasoning) even though their
-        // respectItemSize is never explicitly false.
-        if (edge.edgeKind !== 'dock' && edge.respectItemSize !== false) {
-          const length = floorLayout.getEdgeCurve(edge.id)?.totalLength ?? 0;
-          if (length > 0 && edge.pathLength !== length) {
-            graph.setEdgePathLength(edge.id, length);
+  function syncPathMetrics(): void {
+    for (const edge of graph.getAllEdges()) {
+      const freeFlow = skinConfig.getEdgeSkin(edge.id).style === 'glow';
+      if (freeFlow !== (edge.freeFlow === true)) graph.setEdgeFreeFlow(edge.id, freeFlow);
+      if (edge.speedLocked && edge.lockedSpeed !== undefined) {
+        const length = floorLayout.getEdgeCurve(edge.id)?.totalLength ?? 0;
+        if (length > 0) {
+          const targetFlowRate = edge.lockedSpeed / length;
+          if (Math.abs(edge.flowRate - targetFlowRate) > 1e-9) {
+            graph.setEdgeFlowRate(edge.id, targetFlowRate);
           }
         }
       }
+      // Falcon, 2026-09-09 ("by default to respect item sizes"):
+      // respectItemSize is now on unless a path explicitly opts out
+      // (edge.respectItemSize === false) — see EdgeDef's own doc
+      // comment — so this keeps pathLength synced for virtually
+      // every ordinary path, not just ones someone happened to
+      // check a box on. Dock edges are excluded on purpose (see
+      // SimEngine.spacingEnabled's reasoning) even though their
+      // respectItemSize is never explicitly false.
+      if (edge.edgeKind !== 'dock' && edge.respectItemSize !== false) {
+        const length = floorLayout.getEdgeCurve(edge.id)?.totalLength ?? 0;
+        if (length > 0 && edge.pathLength !== length) {
+          graph.setEdgePathLength(edge.id, length);
+        }
+      }
     }
-    const intervalId = window.setInterval(tick, SPEED_LOCK_POLL_MS);
+  }
+
+  useEffect(() => {
+    const intervalId = window.setInterval(syncPathMetrics, SPEED_LOCK_POLL_MS);
     return () => window.clearInterval(intervalId);
     // graph/floorLayout are stable singletons — safe to omit, same
     // reasoning as the undo-poll effect just above.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /** Writes the CURRENTLY active project's data immediately (not
-   * waiting for the next autosave tick) — called right before
-   * switching/creating a project so nothing typed in the last few
-   * seconds is lost to the interval's own timing. No-op if no project
-   * is active yet (mount effect above hasn't resolved). */
-  async function flushActiveProjectSave(): Promise<boolean> {
-    if (!activeProjectIdRef.current) return false;
+  /** Everything a project file holds, as the board is right now. */
+  function projectSnapshot(): SavedFile {
     const settings: CanvasSettings = {
       gridSpacing: gridSpacingRef.current,
       tickIntervalMs: tickIntervalMsRef.current,
       canvasBackground: canvasBackgroundRef.current,
           secondsPerDay: secondsPerDayRef.current,
           showGrid: showGridRef.current,
+          skyCity: skyCityRef.current,
+          nodeSounds: nodeSoundsRef.current,
+          nodeSoundVolume: nodeSoundVolumeRef.current,
+          nodeSoundFollowCamera: nodeSoundFollowCameraRef.current,
+          nodeSoundUnderVoice: nodeSoundUnderVoiceRef.current,
     };
     const saved = serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings);
-    return saveProjectFile(activeProjectIdRef.current, { ...saved, cameraScenes: cameraScenesRef.current, simState: fluxCanvasRef.current?.getSimState() ?? undefined });
+    return { ...saved, cameraScenes: cameraScenesRef.current, cues: cuesRef.current, ...guideAudio.getSaveInfo(), simState: fluxCanvasRef.current?.getSimState() ?? undefined };
   }
 
-  /** Save icon: writes now and tells the user whether it really worked. */
+  /** One full write of the active project; autosave.ts decides when. */
+  async function writeActiveProject(): Promise<boolean> {
+    if (!activeProjectIdRef.current) return false;
+    return saveProjectFile(activeProjectIdRef.current, projectSnapshot());
+  }
+  writeProjectRef.current = writeActiveProject;
+
+  /** Writes the CURRENTLY active project's data immediately — called by
+   * the Save button and right before switching/creating a project. No-op
+   * if no project is active yet (mount effect above hasn't resolved). */
+  function flushActiveProjectSave(): Promise<boolean> {
+    return activeProjectIdRef.current ? autosave.saveNow() : Promise.resolve(false);
+  }
+
+  /** Save icon: writes now and tells the user whether it really worked. A
+   * project fresh from a template is named first. */
   async function handleSaveNow(): Promise<void> {
-    const name = projects.find((p) => p.id === activeProjectIdRef.current)?.name ?? 'project';
+    const meta = projects.find((p) => p.id === activeProjectIdRef.current);
+    if (meta?.needsName) {
+      updateSelection(null);
+      setTemplateDialog({ kind: 'name', projectId: meta.id, defaultName: meta.name });
+      return;
+    }
+    await saveAndReport(meta?.name ?? 'project');
+  }
+
+  async function saveAndReport(name: string): Promise<void> {
     const ok = await flushActiveProjectSave();
     const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     showSaveToast(ok ? { ok: true, text: `Saved "${name}" at ${time}` } : { ok: false, text: 'Save failed — your changes were NOT saved (works only in the desktop app)' });
@@ -1273,36 +1762,462 @@ export function App() {
   // Export video (Falcon, 2026-10-24): records the canvas to MP4 (WebM
   // if the webview can't); click Export once to start, again to stop.
   const recordingRef = useRef<CanvasRecording | null>(null);
-  const [videoFormat, setVideoFormat] = useState<VideoFormat>('short');
+  const [videoFormat, setVideoFormat] = useState<VideoFormat>(DEFAULT_VIDEO_FORMAT);
+  const [exportSettings, setExportSettings] = useState<ExportSettings>(DEFAULT_EXPORT_SETTINGS);
   const [showVideoGuide, setShowVideoGuide] = useState(true);
+  const [showGhosts, setShowGhosts] = useState(false);
   const [isRecordingVideo, setIsRecordingVideo] = useState(false);
-  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const frameHandlerRef = useRef<() => void>(() => {});
+  frameHandlerRef.current = () => handleCanvasFrame();
+  /** True from "Record from Start" until its recording is handed off. */
+  const autoRecordRef = useRef(false);
+  /** File name, fixed when recording starts so switching projects mid-way
+   * cannot rename the video. */
+  const recordingNameRef = useRef('fluxboard');
+  const recordingBusyRef = useRef(false);
+  /** Set when Record from Start had to release a held simulation. */
+  const holdAfterRecordingRef = useRef(false);
+  /** True while "Play from Start" runs: a take that records nothing. */
+  const previewTakeRef = useRef(false);
+  /** Sound for the recording in progress; undefined = silent export. */
+  const exportAudioRef = useRef<ExportAudio | undefined>(undefined);
+  const [includeAudio, setIncludeAudio] = useState(true);
+  /** Typed end for Record from Start, in seconds; '' = automatic. */
+  const [recordEndText, setRecordEndText] = useState('');
+
+  function plannedRecordingEnd(): RecordingEnd {
+    const audioEnd = includeAudio ? guideAudio.getExportSources().endSec : 0;
+    // A long cascade can still be drawing after the last cue's own hold.
+    const revealEndMs = buildReveal(cuesRef.current, graph, (key) => hiddenAtStart(graph, (id) => annotationLayer.get(id)?.initiallyHidden === true, key)).endMs;
+    const content = Math.max(timelineContentEndSec(cameraScenesRef.current, annotationLayer.getAll(), 0), cuesEndSec(cuesRef.current), revealEndMs > 0 ? revealEndMs / 1000 + CUE_HOLD_SEC : 0);
+    const typed = recordEndText.trim() === '' ? undefined : Number(recordEndText);
+    return recordingEnd(content, audioEnd, Number.isFinite(typed) ? typed : undefined);
+  }
+
+  plannedEndRef.current = () => plannedRecordingEnd().endSec;
+
+  // What the ribbon shows about the next export. Captions and audio change
+  // without re-rendering App, so it is polled.
+  const [exportInfo, setExportInfo] = useState<RecordingEnd & { hasAudio: boolean }>({ endSec: 0, reason: 'content', hasAudio: false });
+  const exportInfoRef = useRef<() => void>(() => {});
+  exportInfoRef.current = () => {
+    const next = { ...plannedRecordingEnd(), hasAudio: guideAudio.getClips().length > 0 };
+    setExportInfo((prev) => (prev.endSec === next.endSec && prev.reason === next.reason && prev.hasAudio === next.hasAudio ? prev : next));
+  };
   useEffect(() => {
-    if (!isRecordingVideo) return;
-    const t = window.setInterval(() => setRecordingSeconds((s) => s + 1), 1000);
-    return () => window.clearInterval(t);
-  }, [isRecordingVideo]);
-  async function handleToggleRecording(): Promise<void> {
-    const active = recordingRef.current;
-    if (active) {
-      recordingRef.current = null;
-      setIsRecordingVideo(false);
-      const blob = await active.stop();
-      const name = projects.find((p) => p.id === activeProjectIdRef.current)?.name ?? 'fluxboard';
-      const saved = await saveRecording(name, blob, active.ext);
-      flashMessage(saved ? `Saved ${saved}` : 'Recording discarded');
+    exportInfoRef.current();
+    const id = window.setInterval(() => exportInfoRef.current(), EXPORT_INFO_POLL_MS);
+    return () => window.clearInterval(id);
+  }, [includeAudio, recordEndText, cameraScenes, cues]);
+  // Saving can drop a frame, so autosave waits for all of these to pass.
+  autosaveBusyRef.current = () =>
+    recordingRef.current !== null ||
+    recordingBusyRef.current ||
+    previewTakeRef.current ||
+    playbackRef.current !== null ||
+    undoScheduler.isHeld() ||
+    (overlayClock.isPlaying() && (timelineContentEndSec(cameraScenesRef.current, annotationLayer.getAll(), guideAudio.getEndSec()) > 0 || cuesRef.current.length > 0));
+  const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+
+  /** Switches the canvas to record mode and waits for it to draw a frame,
+   * so the recorder never opens on a blank or editing-view image. */
+  async function prepareCapture(): Promise<void> {
+    fluxCanvasRef.current?.setCapture(videoFormat);
+    await nextFrame();
+    await nextFrame();
+  }
+
+  /** Node sounds are on and at least one node is turned up. */
+  const hasNodeSounds = (): boolean => nodeSoundsRef.current && graph.getAllNodes().some((n) => nodeSfx(skinConfig, n).volume > 0);
+
+  /** Set while a fast export runs: effects go into its mix, not the speakers. */
+  const sfxTrackRef = useRef<SfxTrack | undefined>(undefined);
+  const sfxLimiterRef = useRef(new SfxLimiter());
+
+  const voiceRef = useRef(new VoiceActivity());
+
+  /** What node sounds are turned down to right now because of the voiceover. */
+  function underVoiceLevel(soundSec: number): number {
+    const exporting = sfxTrackRef.current !== undefined || exportAudioRef.current !== undefined;
+    // A video made without the voiceover has nothing to make way for.
+    if (exporting && !includeAudio) return 1;
+    const atSec = sfxTrackRef.current ? sfxTrackRef.current.getTime() : overlayClock.isPlaying() ? overlayClock.getElapsedSec() : undefined;
+    if (atSec === undefined) return 1;
+    return voiceRef.current.speakingAt(guideAudio.getExportSources().sources, atSec, soundSec) ? nodeSoundUnderVoiceRef.current : 1;
+  }
+
+  /** Status bar: the camera, and how loud the selected node is from here. */
+  function handleViewChange({ nodeId, nearness, ...view }: { x: number; y: number; zoom: number; nodeId?: string; nearness?: number }): void {
+    const node = nodeId ? graph.getNode(nodeId) : undefined;
+    const own = node && nodeSoundsRef.current ? nodeSfx(skinConfig, node).volume : 0;
+    viewStore.set({ ...view, soundLevel: own > 0 ? nodeSoundVolumeRef.current * own * (nodeSoundFollowCameraRef.current ? (nearness ?? 0) : 1) : undefined });
+  }
+
+  function handleNodeSound(nodeId: string, cameraNearness: number): void {
+    const node = graph.getNode(nodeId);
+    if (!node || !nodeSoundsRef.current) return;
+    const { sound, volume } = nodeSfx(skinConfig, node);
+    const set = nodeSoundVolumeRef.current * volume * (nodeSoundFollowCameraRef.current ? cameraNearness : 1);
+    const level = set * underVoiceLevel(sfxDurationSec(sound));
+    // Checked before the limiter, so a node nobody can hear takes no voice.
+    if (level < SFX_SILENT) return;
+    if (sfxTrackRef.current) {
+      sfxTrackRef.current.play(nodeId, sound, level);
       return;
     }
+    if (!sfxLimiterRef.current.allow(nodeId, sound, performance.now() / 1000)) return;
+    playSfxAloud(sound, level);
+    exportAudioRef.current?.playSamples(sfxSamples(sound), level);
+  }
+
+  /** The sound for a new recording: undefined for a silent one (no guide audio
+   * wanted and no node sounds), null if it was wanted but can't be prepared. */
+  async function prepareExportAudio(): Promise<ExportAudio | undefined | null> {
+    const { sources } = guideAudio.getExportSources();
+    const guide = includeAudio ? sources : [];
+    if (guide.length === 0 && !hasNodeSounds()) return undefined;
+    if (hasNodeSounds()) await voiceRef.current.prepare(guide);
+    try {
+      return await createExportAudio(guide);
+    } catch (err) {
+      console.error('FluxBoard: preparing the export audio failed', err);
+      flashMessage('Could not prepare the audio — turn "Include audio" off to record without it');
+      return null;
+    }
+  }
+
+  /** Leaves record mode without a recording. */
+  function abandonCapture(): void {
+    endCueTake();
+    exportAudioRef.current?.dispose();
+    exportAudioRef.current = undefined;
+    fluxCanvasRef.current?.setCapture(null);
+  }
+
+  function beginRecorder(): CanvasRecording | undefined {
     const canvas = fluxCanvasRef.current?.getCanvas();
-    const rec = canvas ? startCanvasRecording(canvas, videoFormat) : undefined;
+    const name = projects.find((p) => p.id === activeProjectIdRef.current)?.name ?? 'fluxboard';
+    const rec = canvas ? startCanvasRecording(canvas, videoFormat, exportSettings, exportAudioRef.current?.track, name) : undefined;
     if (!rec) {
+      abandonCapture();
       flashMessage('Video recording is not supported in this window');
-      return;
+      return undefined;
     }
     recordingRef.current = rec;
-    setRecordingSeconds(0);
+    recordingNameRef.current = name;
     setIsRecordingVideo(true);
-    flashMessage(`Recording ${rec.ext.toUpperCase()} — click Export again to stop and save`);
+    return rec;
+  }
+
+  async function finishRecording(): Promise<void> {
+    const active = recordingRef.current;
+    if (!active) return;
+    recordingRef.current = null;
+    autoRecordRef.current = false;
+    recordEndRef.current = null;
+    endCueTake();
+    setIsRecordingVideo(false);
+    const audio = exportAudioRef.current;
+    exportAudioRef.current = undefined;
+    const take = await active.stop();
+    audio?.dispose();
+    fluxCanvasRef.current?.setCapture(null);
+    if (holdAfterRecordingRef.current) {
+      holdAfterRecordingRef.current = false;
+      fluxCanvasRef.current?.toggleRunning();
+    }
+    if (take.size === 0) {
+      flashMessage('The recording came out empty — please record again');
+      return;
+    }
+    const missing = audio && includeAudio ? guideAudio.getExportSources().missing : 0;
+    const note = missing > 0 ? ` — ${missing} audio block${missing === 1 ? '' : 's'} not found, left silent` : '';
+    const { saved, kept, cutShort } = await take.save(recordingNameRef.current);
+    const short = cutShort ? ' — the disk stopped accepting data, so the video ends early' : '';
+    // A toast is gone in under three seconds; where a rescued file is must not be.
+    if (kept) window.alert(`Could not save there. The video is still in %APPDATA%\\com.corelogix.fluxboard\\${kept.replace('/', '\\')}${short}`);
+    else if (saved && cutShort) window.alert(`Saved ${saved}${note}${short}`);
+    else flashMessage(saved ? `Saved ${saved}${note}` : 'Recording discarded');
+  }
+
+  async function handleToggleRecording(): Promise<void> {
+    if (recordingRef.current) {
+      if (autoRecordRef.current) {
+        stopSceneAnimation();
+        overlayClock.pause();
+      }
+      await finishRecording();
+      return;
+    }
+    if (recordingBusyRef.current) return;
+    recordingBusyRef.current = true;
+    try {
+      const audio = await prepareExportAudio();
+      if (audio === null) return;
+      exportAudioRef.current = audio;
+      await prepareCapture();
+      if (beginRecorder()) {
+        flashMessage(
+          audio ? 'Recording — audio follows the Timeline: press Play there. Click Export again to stop' : 'Recording — click Export again to stop and save',
+        );
+      }
+    } finally {
+      recordingBusyRef.current = false;
+    }
+  }
+
+  /** One click: rewind to scene 1 and the start of the timeline, record,
+   * play every scene, caption and the voiceover, and stop by itself. */
+  async function handleRecordFromStart(): Promise<void> {
+    await runTake();
+  }
+
+  /** Progress of a fast offline export; null when none is running. */
+  const [fastExport, setFastExport] = useState<{ frame: number; total: number; phase: string; stats?: string; etaSec?: number } | null>(null);
+  const fastCancelRef = useRef(false);
+
+  /** Manage -> Export Video (Fast Offline Render). The same take as Record
+   * from Start (scenes, cues, captions, sim from Day 1) but stepped on a
+   * virtual clock of exactly 1/fps per frame, so it renders as fast as the
+   * machine can draw and encode instead of in real time. The sound is mixed
+   * offline at its exact timeline positions. */
+  async function handleExportVideoFast(): Promise<void> {
+    if (recordingRef.current || recordingBusyRef.current || previewTakeRef.current) return;
+    const end = plannedRecordingEnd().endSec;
+    if (end <= 0) return;
+    recordingBusyRef.current = true;
+    const canvasApi = fluxCanvasRef.current;
+    let offline = false;
+    let toggledRun = false;
+    const wasRunning = isRunning;
+    try {
+      const name = projects.find((p) => p.id === activeProjectIdRef.current)?.name ?? 'fluxboard';
+      const save = await chooseSaveTarget(name);
+      if (!save) return;
+      const { sources, missing } = guideAudio.getExportSources();
+      const audio = includeAudio ? sources : [];
+      const sfx = hasNodeSounds() ? new SfxTrack() : undefined;
+      sfxTrackRef.current = sfx;
+      if (sfx) await voiceRef.current.prepare(audio);
+      fastCancelRef.current = false;
+      guideAudio.setMonitorOff(true);
+      setFastExport({ frame: 0, total: frameCount(end, exportSettings.fps), phase: 'Preparing' });
+      stopSceneAnimation();
+      overlayClock.pause();
+      overlayClock.seekSec(0);
+      const first = cameraScenes[0];
+      if (first) jumpToSceneView(first, { blend: false, clock: () => 0 });
+      await prepareCapture();
+      const canvas = canvasApi?.getCanvas();
+      if (!canvas) throw new Error('The canvas is not ready');
+      await Promise.all(annotationLayer.getAll().flatMap((a) => (a.media ? [mediaStore.load(a.media)] : [])));
+      simFiresCuesRef.current = true;
+      canvasApi?.restartSim(cueTickAt(cuesRef.current, 0, tickIntervalMs), scheduleCues(cuesRef.current, tickIntervalMs));
+      autosave.markDirty();
+      await nextFrame();
+      if (first) startScenePlaybackAt(0);
+      recordEndRef.current = end;
+      if (!wasRunning) {
+        canvasApi?.toggleRunning();
+        toggledRun = true;
+      }
+      // From here the render loop is ours: a virtual clock, one fixed step per frame.
+      canvasApi?.beginOffline();
+      offline = true;
+      const base = performance.now();
+      setVirtualNow(base);
+      canvasApi?.renderFrameAt(base);
+      overlayClock.play();
+      setFastExport((p) => (p ? { ...p, phase: 'Rendering' } : p));
+      const result = await runOfflineExport({
+        canvas,
+        format: videoFormat,
+        settings: exportSettings,
+        durationSec: end,
+        audio,
+        sfx,
+        save,
+        isCancelled: () => fastCancelRef.current,
+        onProgress: (frame, total, stats, etaSec) => setFastExport({ frame, total, phase: 'Rendering', stats, etaSec }),
+        renderFrame: (_index, timeSec) => {
+          const ms = base + timeSec * 1000;
+          setVirtualNow(ms);
+          canvasApi?.renderFrameAt(ms);
+        },
+      });
+      if (result.cancelled) flashMessage('Export cancelled');
+      else {
+        const note = [
+          audio.length > 0 && missing > 0 ? `${missing} audio block${missing === 1 ? '' : 's'} not found, left silent` : '',
+          result.audio === 'unavailable' ? 'this window cannot encode audio — saved without sound' : '',
+          result.audio === 'opus' ? 'sound is Opus (AAC unavailable)' : '',
+          result.videoCodec !== 'avc' ? `video is ${result.videoCodec.toUpperCase()}, not H.264` : '',
+        ].filter(Boolean);
+        console.info(`FluxBoard export finished: ${describeTimings(result.timings)}`);
+        flashMessage(`${result.path ? `Saved ${result.path}` : 'Saved'} — ${result.frames} frames in ${Math.round(result.seconds)} s (${describeTimings(result.timings)}; ${describeDrawProfile()})${note.length ? ` (${note.join('; ')})` : ''}`);
+      }
+    } catch (err) {
+      console.error('FluxBoard: fast export failed', err);
+      flashMessage(`Fast export failed — ${err instanceof Error ? err.message : String(err)}. Record from Start still works`);
+    } finally {
+      // Pause on the virtual clock first so the banked position is exact.
+      stopSceneAnimation();
+      overlayClock.pause();
+      setVirtualNow(null);
+      guideAudio.setMonitorOff(false);
+      sfxTrackRef.current = undefined;
+      if (offline) canvasApi?.endOffline();
+      overlayClock.seekSec(0);
+      recordEndRef.current = null;
+      endCueTake();
+      canvasApi?.setCapture(null);
+      if (toggledRun) canvasApi?.toggleRunning();
+      setFastExport(null);
+      recordingBusyRef.current = false;
+    }
+  }
+
+  /** The same take as Record from Start, watched in the presentation
+   * preview with the guide audio, and nothing recorded. */
+  async function handlePlayFromStart(): Promise<void> {
+    await runTake(undefined, true);
+  }
+
+  /** Winds up "Play from Start": at its end point, or when the user leaves. */
+  function endPreviewTake(reached: boolean): void {
+    if (!previewTakeRef.current) return;
+    previewTakeRef.current = false;
+    const end = recordEndRef.current;
+    recordEndRef.current = null;
+    stopSceneAnimation();
+    overlayClock.pause();
+    if (reached && end !== null) overlayClock.seekSec(end);
+    guideAudio.pausePlayback();
+    endCueTake();
+    if (holdAfterRecordingRef.current) {
+      holdAfterRecordingRef.current = false;
+      fluxCanvasRef.current?.toggleRunning();
+    }
+    setPresenting(false);
+  }
+
+  // Leaving the presentation preview (Esc, Tab, H) stops the playback.
+  useEffect(() => {
+    if (!presenting) endPreviewTake(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [presenting]);
+
+  /** Records one scene on its own: its camera, captions and slice of the
+   * voiceover, with the simulation where a full take would have it. */
+  async function handleRecordScene(id: string): Promise<void> {
+    const shot = cameraSceneTimings(cameraScenes).find((t) => t.scene.id === id);
+    if (!shot) return;
+    if (shot.endSec <= shot.startSec) {
+      flashMessage('This scene has no length yet — give it a delay above 0 seconds first');
+      return;
+    }
+    await runTake(shot);
+  }
+
+  /** One deterministic run from the top (or of one scene): recorded, or
+   * with `preview` only shown. */
+  async function runTake(shot?: { scene: CameraScene; startSec: number; endSec: number }, preview = false): Promise<void> {
+    if (recordingRef.current || recordingBusyRef.current || previewTakeRef.current) return;
+    const first = shot?.scene ?? cameraScenes[0];
+    const startSec = shot?.startSec ?? 0;
+    const end = shot?.endSec ?? plannedRecordingEnd().endSec;
+    if (end <= startSec) return;
+    recordingBusyRef.current = true;
+    try {
+      stopSceneAnimation();
+      overlayClock.pause();
+      overlayClock.seekSec(startSec);
+      const project = activeProjectIdRef.current;
+      if (preview) {
+        if (hasNodeSounds()) await voiceRef.current.prepare(guideAudio.getExportSources().sources);
+        guideAudio.pausePlayback();
+        setPresenting(true);
+        // The board is resized before the first shot is framed.
+        await nextFrame();
+        await nextFrame();
+        if (first) jumpToSceneView(first, { blend: false, clock: () => 0 });
+      } else {
+        const audio = await prepareExportAudio();
+        if (audio === null) return;
+        exportAudioRef.current = audio;
+        // Open on the first shot rather than flying there from the editing view.
+        if (first) jumpToSceneView(first, { blend: false, clock: () => 0 });
+        await prepareCapture();
+        const canvas = fluxCanvasRef.current?.getCanvas();
+        if (canvas) {
+          flashMessage('Preparing the video encoder…');
+          await warmUpEncoder(canvas, videoFormat, exportSettings);
+        }
+      }
+      if (activeProjectIdRef.current !== project || (preview && !presentingRef.current)) {
+        abandonCapture();
+        return;
+      }
+      // Overlays are decoded before the clock starts, so none pops in late.
+      await Promise.all(annotationLayer.getAll().flatMap((a) => (a.media ? [mediaStore.load(a.media)] : [])));
+      // Every take starts from Day 1, so retakes match each other.
+      // The sim fires the cues itself, on the same tick in every take.
+      simFiresCuesRef.current = true;
+      fluxCanvasRef.current?.restartSim(cueTickAt(cuesRef.current, startSec, tickIntervalMs), scheduleCues(cuesRef.current, tickIntervalMs));
+      autosave.markDirty();
+      await nextFrame();
+      if (first && !startScenePlaybackAt(startSec, shot !== undefined)) {
+        abandonCapture();
+        if (preview) setPresenting(false);
+        return;
+      }
+      if (!preview && !beginRecorder()) {
+        stopSceneAnimation();
+        return;
+      }
+      if (shot) recordingNameRef.current = `${recordingNameRef.current} - ${shot.scene.name}`;
+      // Picture and sound share one t = 0, a moment into the recording, so
+      // the first syllable can't be clipped. (The recorder keeps everything
+      // from start(), even while its encoder is still spinning up.)
+      overlayClock.seekSec(startSec);
+      // A silent export has no syllable to protect and starts at once.
+      const leadMs = exportAudioRef.current ? RECORD_LEAD_MS : 0;
+      overlayClock.play(leadMs);
+      exportAudioRef.current?.startAt(startSec, leadMs / 1000);
+      recordEndRef.current = end;
+      if (preview) previewTakeRef.current = true;
+      else autoRecordRef.current = true;
+      if (!isRunning) {
+        holdAfterRecordingRef.current = true;
+        fluxCanvasRef.current?.toggleRunning();
+      }
+    } finally {
+      recordingBusyRef.current = false;
+    }
+  }
+
+  /** Render-loop hook: advance scenes, keep the export audio with the
+   * timeline, and end an automatic recording at its end point (or as soon
+   * as playback is stopped by hand). */
+  function handleCanvasFrame(): void {
+    if (overlayClock.isRolling()) runCues();
+    stepScenePlayback();
+    exportAudioRef.current?.follow(overlayClock.isPlaying(), overlayClock.getElapsedSec());
+    if (previewTakeRef.current) guideAudio.sync(overlayClock.isRolling(), overlayClock.getElapsedSec());
+    const end = recordEndRef.current;
+    if ((!autoRecordRef.current && !previewTakeRef.current) || end === null) return;
+    const reached = overlayClock.getElapsedSec() >= end - 1e-6;
+    const stopped = !overlayClock.isPlaying() || (cameraScenes.length > 0 && !playbackRef.current);
+    if (!reached && !stopped) return;
+    if (previewTakeRef.current) {
+      endPreviewTake(reached);
+      return;
+    }
+    autoRecordRef.current = false;
+    stopSceneAnimation();
+    overlayClock.pause();
+    if (reached) overlayClock.seekSec(end);
+    void finishRecording();
   }
 
   // Double-clicking a `.fbd` in Windows: the app is launched with the
@@ -1336,7 +2251,7 @@ export function App() {
     })();
   }, [activeProjectId]);
 
-  /** Left rail: switch to a different existing project. Flushes the
+  /** Hub: switch to a different existing project. Flushes the
    * outgoing project's save first (so a switch never loses recent
    * work), then clears/repopulates the SAME live store instances from
    * the target project's data — identical in spirit to the mount
@@ -1365,8 +2280,17 @@ export function App() {
       setCanvasBackground(settings.canvasBackground ?? 'white');
       setSecondsPerDay(settings.secondsPerDay ?? 1);
       setShowGrid(settings.showGrid ?? true);
+      setSkyCity(settings.skyCity ?? false);
+      setNodeSounds(settings.nodeSounds ?? true);
+      setNodeSoundVolume(settings.nodeSoundVolume ?? 1);
+      setNodeSoundFollowCamera(settings.nodeSoundFollowCamera ?? true);
+      setNodeSoundUnderVoice(settings.nodeSoundUnderVoice ?? NODE_SOUND_UNDER_VOICE);
       fluxCanvasRef.current?.setSimState(data.simState);
-      setCameraScenes(normalizeCameraScenes(data.cameraScenes));
+      cameraScenesRef.current = normalizeCameraScenes(data.cameraScenes);
+      setCameraScenes(cameraScenesRef.current);
+      setLayoutEditSceneId(null);
+      loadCues(data.cues);
+      loadGuideAudio(data);
       setSelectedCameraSceneId(null);
       stopSceneAnimation();
       overlayClock.reset();
@@ -1378,34 +2302,30 @@ export function App() {
       ]);
     } else {
       fluxCanvasRef.current?.setSimState(undefined);
+      guideAudio.clear();
       nextIdRef.current = 1;
     }
     resetUndoHistory();
+    autosave.reset();
+    setRecordEndText('');
+    setVideoFormat(DEFAULT_VIDEO_FORMAT);
     updateSelection(null);
     activeProjectIdRef.current = id;
     setActiveProjectId(id);
     persistManifest(id, nextProjects);
   }
 
-  /** File tab: "Save as .fbd" -- writes the CURRENT project to a
+  /** Hub: "Save Current as .fbd" -- writes the CURRENT project to a
    * standalone `<project name>.fbd` the user picks a place for. */
   async function handleExportProject(): Promise<void> {
     const id = activeProjectIdRef.current;
     const meta = projects.find((p) => p.id === id);
     if (!id || !meta) return;
-    const settings: CanvasSettings = {
-      gridSpacing: gridSpacingRef.current,
-      tickIntervalMs: tickIntervalMsRef.current,
-      canvasBackground: canvasBackgroundRef.current,
-      secondsPerDay: secondsPerDayRef.current,
-      showGrid: showGridRef.current,
-    };
-    const saved = serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings);
-    const path = await exportProjectToFile(meta.name, { ...saved, cameraScenes: cameraScenesRef.current, simState: fluxCanvasRef.current?.getSimState() ?? undefined });
+    const path = await exportProjectToFile(meta.name, projectSnapshot());
     flashMessage(path ? `Saved ${path}` : 'Save as .fbd cancelled');
   }
 
-  /** File tab: "Open .fbd" -- the chosen file becomes a NEW project in
+  /** Hub: "Open .fbd" -- the chosen file becomes a NEW project in
    * the list (a copy; the file itself is never touched afterward) and
    * is opened right away. */
   async function handleOpenProjectFile(): Promise<void> {
@@ -1429,7 +2349,7 @@ export function App() {
     flashMessage(`Opened "${picked.name}"`);
   }
 
-  /** Left rail: "+ New project" — flushes the outgoing project, then
+  /** Hub: "+ Blank Project" — flushes the outgoing project, then
    * clears the canvas down to a genuinely blank one (no demo content)
    * for the new project, using today's grid-spacing/snap/background
    * defaults (SES025, then the ribbon port) rather than whatever the
@@ -1446,29 +2366,152 @@ export function App() {
     setCanvasBackground(settings.canvasBackground ?? 'white');
       setSecondsPerDay(settings.secondsPerDay ?? 1);
       setShowGrid(settings.showGrid ?? false);
+      setSkyCity(settings.skyCity ?? false);
+      setNodeSounds(settings.nodeSounds ?? true);
+      setNodeSoundVolume(settings.nodeSoundVolume ?? 1);
+      setNodeSoundFollowCamera(settings.nodeSoundFollowCamera ?? true);
+      setNodeSoundUnderVoice(settings.nodeSoundUnderVoice ?? NODE_SOUND_UNDER_VOICE);
     fluxCanvasRef.current?.setSimState(undefined);
+    cameraScenesRef.current = [];
     setCameraScenes([]);
+    setLayoutEditSceneId(null);
+    loadCues([]);
+    guideAudio.clear();
     setSelectedCameraSceneId(null);
     overlayClock.reset();
     nextIdRef.current = 1;
     resetUndoHistory();
+    autosave.reset();
+    setRecordEndText('');
+    setVideoFormat(DEFAULT_VIDEO_FORMAT);
     updateSelection(null);
     activeProjectIdRef.current = id;
     setActiveProjectId(id);
     persistManifest(id, [...projects, { id, name, lastOpenedAt: Date.now() }]);
   }
 
-  /** Left rail: rename — manifest-only, doesn't touch the project's
+  type TemplateDialog =
+    | { kind: 'hub'; tab: HubTab }
+    | { kind: 'save'; defaultName: string; thumbnail: string; format: VideoFormat; camera: TemplateCamera | undefined }
+    | { kind: 'name'; projectId: string; defaultName: string };
+  const [templateDialog, setTemplateDialog] = useState<TemplateDialog | null>(null);
+
+  function recordingBlocks(what: string): boolean {
+    if (!recordingRef.current && !recordingBusyRef.current) return false;
+    flashMessage(`Finish the recording before ${what}`);
+    return true;
+  }
+
+  /** A small picture of the export frame, drawn without editing aids. */
+  async function captureThumbnail(): Promise<string> {
+    try {
+      await prepareCapture();
+      const canvas = fluxCanvasRef.current?.getCanvas();
+      if (!canvas) return '';
+      const scale = 320 / Math.max(canvas.width, canvas.height);
+      const small = document.createElement('canvas');
+      small.width = Math.max(1, Math.round(canvas.width * scale));
+      small.height = Math.max(1, Math.round(canvas.height * scale));
+      const ctx = small.getContext('2d');
+      if (!ctx) return '';
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(canvas, 0, 0, small.width, small.height);
+      return small.toDataURL('image/jpeg', 0.82);
+    } catch (err) {
+      console.error('FluxBoard: taking the template thumbnail failed', err);
+      return '';
+    } finally {
+      fluxCanvasRef.current?.setCapture(null);
+    }
+  }
+
+  async function handleSaveAsTemplate(): Promise<void> {
+    if (recordingBlocks('saving a template')) return;
+    const defaultName = projects.find((p) => p.id === activeProjectIdRef.current)?.name ?? 'My template';
+    const camera = fluxCanvasRef.current?.getCameraSnapshot() ?? undefined;
+    updateSelection(null);
+    const thumbnail = await captureThumbnail();
+    setTemplateDialog({ kind: 'save', defaultName, thumbnail, format: videoFormat, camera });
+  }
+
+  async function confirmSaveTemplate(from: Extract<TemplateDialog, { kind: 'save' }>, name: string, description: string): Promise<void> {
+    setTemplateDialog(null);
+    const ready = new Set(guideAudio.getClips().flatMap((c) => (c.status === 'ready' && c.path !== undefined ? [c.path] : [])));
+    const info = { description, format: from.format, thumbnail: from.thumbnail, createdAt: Date.now(), ...(from.camera ? { camera: from.camera } : {}) };
+    const ok = await saveTemplate(name, info, templateData(projectSnapshot(), ready));
+    showSaveToast(ok ? { ok: true, text: `Saved template "${name}"` } : { ok: false, text: 'The template could not be saved' });
+  }
+
+  function openHub(tab: HubTab = 'projects'): void {
+    if (recordingBlocks('opening projects')) return;
+    setTemplateDialog({ kind: 'hub', tab });
+  }
+  openHubRef.current = () => openHub();
+
+  /** Hub: copies a project into the list without leaving the open one.
+   * Resolves with a message if it could not. */
+  async function handleDuplicateProject(id: string): Promise<string | undefined> {
+    const activeId = activeProjectIdRef.current;
+    const meta = projects.find((p) => p.id === id);
+    if (!activeId || !meta) return 'That project is no longer there';
+    await flushActiveProjectSave();
+    const data = id === activeId ? projectSnapshot() : await loadProjectFile(id);
+    if (!data) return `Could not read "${meta.name}", so it was not duplicated`;
+    const copyId = newProjectId();
+    const written = await saveProjectFile(copyId, data);
+    if (!written && '__TAURI_INTERNALS__' in window) return `Could not write the copy of "${meta.name}"`;
+    persistManifest(activeId, [...projects, { id: copyId, name: `${meta.name} copy`, lastOpenedAt: Date.now() }]);
+    return undefined;
+  }
+
+  /** Hub actions that leave it: close first, then do the work. */
+  function leaveHub(then: () => void): void {
+    setTemplateDialog(null);
+    then();
+  }
+
+  /** Opens a copy of the template as a new project at Day 1. It autosaves
+   * like any project; the template file is never written to. */
+  async function handleUseTemplate(template: Template): Promise<void> {
+    setTemplateDialog(null);
+    if (recordingBlocks('opening a template')) return;
+    await flushActiveProjectSave();
+    const id = newProjectId();
+    const data = cloneFromTemplate(template.saved);
+    await saveProjectFile(id, data);
+    applyLoadedProject(id, data, [...projects, { id, name: template.name, lastOpenedAt: Date.now(), needsName: true }]);
+    setVideoFormat(template.info.format);
+    flashMessage(`New project from "${template.name}" — press Save to name it`);
+    // The camera is framed against the new format and canvas, so wait for them.
+    await nextFrame();
+    await nextFrame();
+    const camera = template.info.camera;
+    if (camera && activeProjectIdRef.current === id) {
+      fluxCanvasRef.current?.jumpToCamera(camera.x, camera.y, camera.zoom, undefined, { w: camera.viewW, h: camera.viewH });
+    }
+  }
+
+  function confirmProjectName(projectId: string, name: string): void {
+    setTemplateDialog(null);
+    if (activeProjectIdRef.current !== projectId) return;
+    persistManifest(
+      projectId,
+      projects.map((p) => (p.id === projectId ? { id: p.id, name, lastOpenedAt: p.lastOpenedAt } : p)),
+    );
+    void saveAndReport(name);
+  }
+
+  /** Hub: rename — manifest-only, doesn't touch the project's
    * own saved graph data at all. */
   function handleRenameProject(id: string, name: string): void {
     if (!activeProjectIdRef.current) return;
     persistManifest(
       activeProjectIdRef.current,
-      projects.map((p) => (p.id === id ? { ...p, name } : p)),
+      projects.map((p) => (p.id === id ? { id: p.id, name, lastOpenedAt: p.lastOpenedAt } : p)),
     );
   }
 
-  /** Left rail: delete — the panel itself disables this for whichever
+  /** Hub: delete — the hub itself disables this for whichever
    * project is currently active, so there's never a question of what
    * replaces the open canvas as a result of this call. */
   async function handleDeleteProject(id: string): Promise<void> {
@@ -1484,6 +2527,10 @@ export function App() {
    * ~2.6s, then reverts to whatever contextual hint would normally be
    * there — used at every silent-rejection point below (Falcon,
    * 2026-09-05). */
+  function toggleObjectsPanel(): void {
+    setLeftPanelView((view) => (view === 'objects' ? 'none' : 'objects'));
+  }
+
   function flashMessage(message: string): void {
     setTransientMessage(message);
     if (transientMessageTimeoutRef.current !== null) window.clearTimeout(transientMessageTimeoutRef.current);
@@ -1548,7 +2595,12 @@ export function App() {
    * alongside `deleteNodeCascade` so a multi-select delete's
    * `edgeIds` loop reuses it instead of duplicating it. */
   function deleteEdgeOnly(edgeId: EdgeId): void {
+    const edge = graph.getEdge(edgeId);
+    if (!edge) return;
+    // Both lanes of a two-lane route go together.
+    const partner = edge.laneOf ?? graph.getAllEdges().find((e) => e.laneOf === edgeId)?.id;
     graph.removeEdge(edgeId);
+    if (partner) deleteEdgeOnly(partner);
     floorLayout.removeEdgeCurve(edgeId);
     skinConfig.removeEdge(edgeId);
     groupRegistry.removeEdgeMember(edgeId);
@@ -1601,6 +2653,9 @@ export function App() {
     updateSelection(next);
   }
 
+  const deleteSelectionRef = useRef<() => void>(() => {});
+  deleteSelectionRef.current = handleDeleteSelection;
+
   function handleDeleteSelection(): void {
     if (!selection) return;
     if (selection.type === 'node') {
@@ -1616,6 +2671,7 @@ export function App() {
     } else {
       deleteEdgeOnly(selection.id);
     }
+    pruneSceneLayouts();
     updateSelection(null);
   }
 
@@ -1650,6 +2706,12 @@ export function App() {
       }
     }
 
+    const copiedBooks = sourceIds.filter((id) => graph.getNode(id)?.kind === 'orderbook').length;
+    if (copiedBooks > 0 && orderBooks().length + copiedBooks > MAX_ORDER_BOOKS) {
+      flashMessage(`Can't duplicate — a board holds up to ${MAX_ORDER_BOOKS} Order Books, one per company.`);
+      return;
+    }
+
     const idMap = new Map<NodeId, NodeId>();
     const newIds: NodeId[] = [];
     for (const oldId of sourceIds) {
@@ -1661,8 +2723,11 @@ export function App() {
       // safe (design doc §4.4), and this guarantees editing the copy
       // (e.g. a sorter's rules array) never mutates the original's
       // config through a shared reference.
-      graph.addNode({ id: newId, kind: node.kind, config: JSON.parse(JSON.stringify(node.config)) });
+      graph.addNode({ id: newId, kind: node.kind, config: { ...JSON.parse(JSON.stringify(node.config)), ...(node.kind === 'orderbook' ? newListing() : {}) }, ...(node.initiallyHidden ? { initiallyHidden: true } : {}) });
       floorLayout.setNodePosition(newId, pos);
+      skinConfig.setNodeSound(newId, skinConfig.getNodeSound(oldId));
+      skinConfig.setNodeSoundVolume(newId, skinConfig.getNodeSoundVolume(oldId));
+      skinConfig.setNodeMotion(newId, skinConfig.getNodeMotion(oldId));
       idMap.set(oldId, newId);
       newIds.push(newId);
     }
@@ -1685,6 +2750,7 @@ export function App() {
       // picked. Same "curve first, then read back the real anchor"
       // order as handleCreateEdge above.
       floorLayout.setEdgeCurve(newEdgeId, newSource, newTarget, floorLayout.getEdgeBow(edge.id));
+      floorLayout.setEdgeRouteKind(newEdgeId, floorLayout.getEdgeRouteKind(edge.id));
       const newAnchors = floorLayout.getEdgeAnchors(newEdgeId);
       graph.addEdge({
         id: newEdgeId,
@@ -1694,6 +2760,8 @@ export function App() {
         targetPort: newAnchors?.targetAnchor ?? edge.targetPort,
         flowRate: edge.flowRate,
         active: edge.active,
+        ...(edge.initiallyHidden ? { initiallyHidden: true } : {}),
+        ...(edge.exchange ? { exchange: { ...edge.exchange } } : {}),
         // Bug fix (2026-09-18 — Falcon, after duplicating a docked
         // pair: "the wire path from counter node seems flowing item
         // ... the docking thing ... shape between docked nodes was
@@ -1798,6 +2866,10 @@ export function App() {
     updateSelection({ type: 'multi', nodeIds: selection.nodeIds, edgeIds: selection.edgeIds, sketchIds: selection.sketchIds });
   }
 
+  const orderBooks = () => graph.getAllNodes().filter((n) => n.kind === 'orderbook');
+  /** The company a new Order Book lists: one no other book has. */
+  const newListing = () => nextCompany(orderBooks().map((n) => n.config.symbol));
+
   function handlePlaceNode(kind: NodeKind, worldPoint: Point): void {
     // Falcon, 2026-09-05: "dont allow overlapping of nodes and paths
     // ... even creating new node it will hardblock if attempted or
@@ -1809,9 +2881,19 @@ export function App() {
       flashMessage("Can't place there \u2014 it would overlap another node.");
       return;
     }
+    if (kind === 'orderbook' && orderBooks().length >= MAX_ORDER_BOOKS) {
+      flashMessage(`A board holds up to ${MAX_ORDER_BOOKS} Order Books, one per company.`);
+      return;
+    }
     const id = `user-node-${nextIdRef.current++}`;
-    graph.addNode({ id, kind, config: defaultConfigFor(kind) });
-    floorLayout.setNodePosition(id, worldPoint);
+    graph.addNode({ id, kind, config: { ...defaultConfigFor(kind), ...(kind === 'orderbook' ? newListing() : {}), ...(kind === 'station' ? { sector } : {}) } });
+    // A home or elevator placed against a building joins it.
+    const others = piecesOf(
+      graph.getAllNodes().flatMap((n) => (n.id !== id && n.kind === 'station' ? [{ id: n.id, position: floorLayout.getNodePosition(n.id)!, config: n.config }] : [])),
+    );
+    const piece = kind === 'station' && sector !== 'agricultural';
+    const snapped = piece ? snapPiece({ id, position: worldPoint, lift: sector === 'elevator' }, others) : undefined;
+    floorLayout.setNodePosition(id, snapped ?? worldPoint);
     updateSelection({ type: 'node', id });
     setPlacementKind(null);
   }
@@ -1821,7 +2903,8 @@ export function App() {
     targetNodeId: NodeId,
     explicitAnchors?: { sourceAnchor?: number; targetAnchor?: number },
     style?: EdgeStyle,
-  ): void {
+    returning = false,
+  ): EdgeId | undefined {
     // Per-socket wiring (Falcon, 2026-09-03): max 8 paths per node,
     // one per octagon side. Falcon, 2026-09-05 ("snap on those
     // dots"): when the drag targeted one SPECIFIC dot, check that
@@ -1844,7 +2927,7 @@ export function App() {
           ? 'That connection point is already taken.'
           : 'That node already has all 8 connection points in use.',
       );
-      return;
+      return undefined;
     }
 
     // Per-kind "nature" caps (Falcon, 2026-09-03: a source only ever
@@ -1852,7 +2935,12 @@ export function App() {
     // silent-rejection style as the anchor cap above.
     const sourceNode = graph.getNode(sourceNodeId);
     const targetNode = graph.getNode(targetNodeId);
-    if (!sourceNode || !targetNode) return;
+    if (!sourceNode || !targetNode) return undefined;
+    const marketError = marketWiringError(sourceNode.kind, targetNode.kind) ?? progressWiringError(sourceNode, targetNode, graph.inputEdges(targetNodeId));
+    if (marketError) {
+      flashMessage(marketError);
+      return undefined;
+    }
 
     // Copper-path wiring rule (design doc §5.5, 2026-09-09 follow-up):
     // checked BEFORE the generic port-capacity caps below, since it's
@@ -1861,11 +2949,11 @@ export function App() {
     const touchesSensor = sourceNode.kind === 'sensor' || targetNode.kind === 'sensor';
     if (touchesSensor && (!isCopperCompatible(sourceNode.kind) || !isCopperCompatible(targetNode.kind))) {
       flashMessage('A Sensor only connects via a copper path, to another Sensor or a Gate.');
-      return;
+      return undefined;
     }
     if (isCommandOnlyTarget(targetNode.kind) && sourceNode.kind !== 'command') {
       flashMessage(`A ${targetNode.kind} only accepts an incoming connection from a Command node.`);
-      return;
+      return undefined;
     }
     // 2026-09-14 bug fix (see sensorMustRouteThroughCommand's own doc
     // comment): a Gate/Counter's real physical input is fair game for
@@ -1874,14 +2962,14 @@ export function App() {
     // enforce for these two kinds.
     if (sensorMustRouteThroughCommand(targetNode.kind) && sourceNode.kind === 'sensor') {
       flashMessage(`A Sensor can't drive a ${targetNode.kind} directly — wire it through a Command node instead.`);
-      return;
+      return undefined;
     }
     const touchesCommand = sourceNode.kind === 'command' || targetNode.kind === 'command';
     if (touchesCommand) {
       const other = sourceNode.kind === 'command' ? targetNode : sourceNode;
       if (!isCommandCompatible(other.kind)) {
-        flashMessage('A Command node only connects to a Sensor, a Source, a Gate, a Counter, or a Time node.');
-        return;
+        flashMessage('A Command node connects to a Sensor, and to a Source, Gate, Counter, Time, Order Book, Market Agent, Account, Yield, Debt or Sink.');
+        return undefined;
       }
     }
 
@@ -1893,13 +2981,14 @@ export function App() {
     // Operation's own connectivity rule (build prompt "Operation
     // Node," 2026-09-17) — checked alongside the Sensor/Command
     // copper rules above, same "closed, easy-to-extend list" shape.
-    const touchesOperation = sourceNode.kind === 'operation' || targetNode.kind === 'operation';
+    const isObserver = targetNode.kind === 'progress';
+    const touchesOperation = !isObserver && (sourceNode.kind === 'operation' || targetNode.kind === 'operation');
     if (touchesOperation && (!isOperationCompatible(sourceNode.kind) || !isOperationCompatible(targetNode.kind))) {
       flashMessage('An Operation node only connects via a copper wire, to a Counter, a Buffer, a Source, a Time node, another Operation node, or a Sensor.');
-      return;
+      return undefined;
     }
 
-    const willBeWireEdge = touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation;
+    const willBeWireEdge = touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation || isObserver;
 
     // Manual "Wire" arm (2026-09-11 follow-up — Falcon: "why i still
     // cant see a wire option in paths", confirmed via AskUserQuestion:
@@ -1914,20 +3003,20 @@ export function App() {
     // copper skin.
     if (style === 'copper' && !willBeWireEdge) {
       flashMessage('A wire can only connect a Sensor, Gate, Command, Counter, Time, or Source to a compatible node.');
-      return;
+      return undefined;
     }
 
     const targetCap = getPortCapacity(targetNode.kind);
     const outCap = applicableOutputCap(sourceNode.kind, willBeWireEdge);
-    if (outCap !== undefined && relevantOutputEdges(sourceNode.kind, graph.outputEdges(sourceNodeId), willBeWireEdge).length >= outCap) {
+    if (!isSideLink(sourceNode.kind, targetNode.kind) && outCap !== undefined && relevantOutputEdges(sourceNode.kind, ownOutputs(sourceNodeId), willBeWireEdge).length >= outCap) {
       flashMessage(
         `A ${sourceNode.kind} can only have ${outCap}${willBeWireEdge ? ' wire' : ''} output${outCap === 1 ? '' : 's'}.`,
       );
-      return;
+      return undefined;
     }
-    if (targetCap.maxInputs !== undefined && graph.inputEdges(targetNodeId).length >= targetCap.maxInputs) {
+    if (targetCap.maxInputs !== undefined && !isMoodWire(sourceNode.kind, targetNode.kind) && inputSlotsTaken(graph, targetNodeId) >= targetCap.maxInputs) {
       flashMessage(`A ${targetNode.kind} can only accept ${targetCap.maxInputs} input${targetCap.maxInputs === 1 ? '' : 's'}.`);
-      return;
+      return undefined;
     }
 
     const id = `user-edge-${nextIdRef.current++}`;
@@ -1941,6 +3030,9 @@ export function App() {
     // ignored which physical side the wire was drawn from. The anchor
     // checks above already guarantee this succeeds.
     floorLayout.setEdgeCurve(id, sourceNodeId, targetNodeId, 0, explicitAnchors);
+    // New wiring is circuit-board (PCB) routed by default; the properties
+    // panel's Route style switches a path back to a Bezier curve.
+    floorLayout.setEdgeRouteKind(id, 'pcb');
     const pickedAnchors = floorLayout.getEdgeAnchors(id);
     graph.addEdge({
       id,
@@ -1951,7 +3043,7 @@ export function App() {
       flowRate: 0.15,
       active: true,
     });
-    if (touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation) {
+    if (willBeWireEdge) {
       // Copper-path wiring rule (design doc §5.5), extended 2026-09-10
       // to a Sensor->Source/Gate/Counter/Time edge too (isCommandOnlyTarget), and again
       // the same day to any edge touching a Command node (Command's
@@ -1968,13 +3060,27 @@ export function App() {
       // drag-to-create gesture passes the armed style straight through
       // here, tagged onto the same new edge in one call, then disarms
       // -- the same one-shot arm-then-act convention placement/sketch/
-      // apply-style-to-an-existing-edge all already follow. A plain
-      // Shift+drag with nothing armed never passes a style, so this is
-      // a no-op for that path.
+      // apply-style-to-an-existing-edge all already follow.
       skinConfig.setEdgeSkin(id, { style });
       setArmedEdgeStyle(null);
+    } else {
+      // A plain Shift+drag draws a visible circuit-board trace.
+      skinConfig.setEdgeSkin(id, { style: 'trace' });
+    }
+    // A two-lane route is a pair: this edge, and one back drawn beside it.
+    if (twoLaneArmed && !returning && !willBeWireEdge) {
+      const back = handleCreateEdge(targetNodeId, sourceNodeId, undefined, style, true);
+      if (back) graph.getEdge(back)!.laneOf = id;
+      setTwoLaneArmed(false);
     }
     updateSelection({ type: 'edge', id });
+    return id;
+  }
+
+  /** A node's outputs, leaving out the links that take none of its output
+   * slots (Progress Graph links, margin repayment paths). */
+  function ownOutputs(nodeId: NodeId) {
+    return graph.outputEdges(nodeId).filter((e) => !isSideEdge(e, (id) => graph.getNode(id)));
   }
 
   /** Docking (design doc §5.6, 2026-09-09 — "attaching the node
@@ -2199,7 +3305,7 @@ export function App() {
     const dockOutCap = applicableOutputCap(edgeSourceNode.kind, dockWillBeWireEdge);
     if (
       dockOutCap !== undefined &&
-      relevantOutputEdges(edgeSourceNode.kind, graph.outputEdges(edgeSourceId), dockWillBeWireEdge).length >= dockOutCap
+      relevantOutputEdges(edgeSourceNode.kind, ownOutputs(edgeSourceId), dockWillBeWireEdge).length >= dockOutCap
     ) {
       flashMessage(
         `Can't dock — a ${edgeSourceNode.kind} can only have ${dockOutCap}${dockWillBeWireEdge ? ' wire' : ''} output${dockOutCap === 1 ? '' : 's'}.`,
@@ -2291,6 +3397,12 @@ export function App() {
   // canvas's pointer state machine never has to decide which one
   // wins (FBP014, 2026-09-05: folded Multi-select/Pan into the same
   // pattern already established for the first three).
+  function handleArmStation(next: Sector): void {
+    const same = placementKind === 'station' && sector === next;
+    setSector(next);
+    handleArmNodeKind(same ? null : 'station');
+  }
+
   function handleArmNodeKind(kind: NodeKind | null): void {
     setArmedEdgeStyle(null);
     setSketchArmed(false);
@@ -2308,7 +3420,13 @@ export function App() {
     setMoveArmed(false);
     setRotateArmed(false);
     setMeasureArmed(false);
+    setTwoLaneArmed(false);
     setArmedEdgeStyle(style);
+  }
+
+  function handleArmTwoLane(): void {
+    handleArmEdgeStyle(twoLaneArmed ? null : 'conveyor');
+    setTwoLaneArmed(!twoLaneArmed);
   }
 
   function handleArmSketch(armed: boolean): void {
@@ -2410,20 +3528,119 @@ export function App() {
       | { kind: 'icon'; icon: AnnotationIconKind }
       | { kind: 'text' }
       | { kind: 'calendar' }
+      | { kind: 'callout' }
+      | { kind: 'walkway'; surface?: Surface }
+      | { kind: 'office' }
       | { kind: 'custom'; customIconId: string },
     position: Point,
   ): void {
+    // A reactive character dropped on a node attaches to it.
+    const character = payload.kind === 'custom' && isMultiState(customIconLibrary, payload.customIconId) ? payload.customIconId : undefined;
+    if (character) {
+      const host = graph.getAllNodes().find((n) => {
+        const p = floorLayout.getNodePosition(n.id);
+        return p && Math.hypot(p.x - position.x, p.y - position.y) <= NODE_RADIUS * 1.4;
+      });
+      if (host) {
+        skinConfig.setNodeCharacter(host.id, { character });
+        updateSelection({ type: 'node', id: host.id });
+        return;
+      }
+    }
     const id = `annotation-${nextIdRef.current++}`;
-    if (payload.kind === 'calendar') {
+    if (payload.kind === 'callout') {
+      // Dropped on a node, the ring is centred on it and sized to go round.
+      const host = graph.getAllNodes().find((n) => {
+        const p = floorLayout.getNodePosition(n.id);
+        return p && Math.hypot(p.x - position.x, p.y - position.y) <= NODE_RADIUS * 1.4;
+      });
+      annotationLayer.add({
+        id,
+        position: host ? { ...floorLayout.getNodePosition(host.id)! } : position,
+        kind: 'callout',
+        callout: { ...DEFAULT_CALLOUT, ...(host ? { radiusX: NODE_RADIUS * 2, radiusY: NODE_RADIUS * 1.8 } : {}) },
+        ...newOverlayTiming(overlayClock.getElapsedSec(), DEFAULT_CALLOUT_SEC),
+      });
+    } else if (payload.kind === 'calendar') {
       annotationLayer.add({ id, position, kind: 'calendar' });
+    } else if (payload.kind === 'walkway') {
+      annotationLayer.add({ id, position, kind: 'walkway', walkway: newWalkway(payload.surface) });
+    } else if (payload.kind === 'office') {
+      annotationLayer.add({ id, position, kind: 'office', office: newOffice() });
     } else if (payload.kind === 'text') {
-      annotationLayer.add({ id, position, kind: 'text' });
+      // New text is a caption on the Timeline, starting at the playhead.
+      annotationLayer.add({ id, position, kind: 'text', ...newTextTiming(overlayClock.getElapsedSec()) });
+    } else if (payload.kind === 'custom' && findMap(payload.customIconId)) {
+      // Maps arrive as backdrops, unlocked so they can be placed first.
+      annotationLayer.add({ id, position, kind: 'custom', customIconId: payload.customIconId, backdrop: { width: findMap(payload.customIconId)!.boardWidth } });
     } else if (payload.kind === 'custom') {
-      annotationLayer.add({ id, position, kind: 'custom', customIconId: payload.customIconId });
+      annotationLayer.add({ id, position, kind: 'custom', customIconId: payload.customIconId, ...(character ? { iconSize: freeCharacterSize(character) } : {}) });
     } else {
       annotationLayer.add({ id, position, kind: 'icon', icon: payload.icon });
     }
     updateSelection({ type: 'annotation', id });
+  }
+
+  /** How long new image / GIF / video overlays stay up. */
+  const [mediaDefaults, setMediaDefaults] = useState<MediaDefaults>(loadMediaDefaults);
+
+  function handleChangeMediaDefaults(next: MediaDefaults): void {
+    setMediaDefaults(next);
+    saveMediaDefaults(next);
+  }
+
+  /** Picks a file and shows it in the middle of the video frame from the
+   * playhead, for the default length. */
+  async function handleInsertMedia(): Promise<void> {
+    try {
+      const picked = await pickMediaFile();
+      if (!picked) return;
+      const { durationSec: _length, ...loaded } = await mediaStore.import(picked);
+      const view = fluxCanvasRef.current?.getCameraSnapshot();
+      const id = `annotation-${nextIdRef.current++}`;
+      annotationLayer.add({
+        id,
+        kind: 'media',
+        anchorMode: 'screen',
+        screenPreset: 'center',
+        position: { x: 0.5, y: 0.5 },
+        boardPosition: { x: view?.x ?? 0, y: view?.y ?? 0 },
+        media: { ...loaded, width: Math.min(260, 220 * loaded.aspect), fadeSec: DEFAULT_MEDIA_FADE_SEC, loop: true },
+        ...newOverlayTiming(overlayClock.getElapsedSec(), mediaDurationFor(loaded.type, mediaDefaults)),
+      });
+      updateSelection({ type: 'annotation', id });
+      setTimelinePanelOpen(true);
+    } catch (err) {
+      console.error('FluxBoard: adding media failed', err);
+      flashMessage('Could not open that file — use PNG, JPG, WebP, GIF, MP4 or WebM');
+    }
+  }
+
+  /** Picks a picture and puts it on the board, in a frame, in the middle of
+   * the view. A see-through PNG starts as a cutout, anything else as a rounded
+   * frame. */
+  async function handleInsertFrame(): Promise<void> {
+    try {
+      const media = await importFramePicture();
+      if (!media) return;
+      const view = fluxCanvasRef.current?.getCameraSnapshot();
+      const shape = /\.(png|webp|gif)$/i.test(media.name) ? 'cutout' : media.aspect < 0.85 ? 'book' : 'oval';
+      // About the same size on screen whatever the zoom.
+      const width = Math.round((media.aspect < 0.85 ? 170 : 230) / (view?.zoom || 1));
+      const id = `annotation-${nextIdRef.current++}`;
+      annotationLayer.add({ id, kind: 'frame', position: { x: view?.x ?? 0, y: view?.y ?? 0 }, media, frame: defaultFrame(shape, width, media.aspect), label: '' });
+      updateSelection({ type: 'annotation', id });
+    } catch (err) {
+      console.error('FluxBoard: adding a media frame failed', err);
+      flashMessage('Could not open that file — use PNG, JPG, WebP or GIF');
+    }
+  }
+
+  function handleUnlockBackdrops(): void {
+    const locked = annotationLayer.getAll().filter((a) => a.backdrop?.locked);
+    for (const a of locked) annotationLayer.update(a.id, { backdrop: { ...a.backdrop!, locked: false } });
+    const top = locked[locked.length - 1];
+    if (top) updateSelection({ type: 'annotation', id: top.id });
   }
 
   /** Falcon, 2026-09-09 ("import svgs or images for user custom" —
@@ -2435,10 +3652,13 @@ export function App() {
    * finished data URL. Saves the WHOLE library file immediately —
    * it's small and only changes on an explicit user action, not a
    * per-tick autosave. */
-  function handleImportCustomIcon(name: string, dataUrl: string): void {
-    const id = `custom-icon-${nextIdRef.current++}`;
+  function handleImportCustomIcon(name: string, dataUrl: string): string {
+    // The library outlives any one project, so a per-project counter alone
+    // could hand out an id another project already used.
+    const id = `custom-icon-${Date.now().toString(36)}-${nextIdRef.current++}`;
     customIconLibrary.add({ id, name, dataUrl });
     void saveCustomIconLibraryFile(customIconLibrary.getAll());
+    return id;
   }
 
   /** Deletion is NOT blocked by "is this still referenced" here —
@@ -2464,6 +3684,25 @@ export function App() {
    * file) — there's nothing sensible to save without a live camera to
    * read. New scenes default to an instant transition — the smooth
    * option (second pass, below) is opt-in per scene. */
+  /** Jumps the camera to a scene. If the scene remembers the canvas size it
+   * was saved at (viewW/viewH), FluxCanvas rescales its zoom to the current
+   * canvas size so the timeline being open or closed doesn't change what the
+   * export frame shows. */
+  function jumpToSceneView(scene: CameraScene, play: { blend?: boolean; clock?: () => number } = {}): void {
+    const blend = play.blend ?? true;
+    if (sceneMode(scene) !== 'static') {
+      fluxCanvasRef.current?.directScene(scene.id, { blend, ...(play.clock ? { clock: play.clock } : {}) });
+      return;
+    }
+    fluxCanvasRef.current?.jumpToCamera(
+      scene.x,
+      scene.y,
+      scene.zoom,
+      blend ? { kind: scene.transitionKind, speed: scene.transitionSpeed } : undefined,
+      scene.viewW !== undefined && scene.viewH !== undefined ? { w: scene.viewW, h: scene.viewH } : undefined,
+    );
+  }
+
   function handleSaveCameraScene(name: string): void {
     const snapshot = fluxCanvasRef.current?.getCameraSnapshot();
     if (!snapshot) return;
@@ -2495,8 +3734,10 @@ export function App() {
     // would otherwise fight the running timeout for the camera.
     stopSceneAnimation();
     setSelection(null);
+    setSelectedCueId(null);
+    setSelectedAudioClipId(null);
     setSelectedCameraSceneId(id);
-    fluxCanvasRef.current?.jumpToCamera(scene.x, scene.y, scene.zoom, { kind: scene.transitionKind, speed: scene.transitionSpeed });
+    jumpToSceneView(scene);
   }
 
   /** Re-jumps to an already-selected scene without touching selection
@@ -2505,7 +3746,7 @@ export function App() {
   function handleJumpToCameraScene(id: string): void {
     const scene = cameraScenes.find((s) => s.id === id);
     if (!scene) return;
-    fluxCanvasRef.current?.jumpToCamera(scene.x, scene.y, scene.zoom, { kind: scene.transitionKind, speed: scene.transitionSpeed });
+    jumpToSceneView(scene);
   }
 
   function handleRenameCameraScene(id: string, name: string): void {
@@ -2535,8 +3776,26 @@ export function App() {
     setCameraScenes((prev) => prev.map((s) => (s.id === id ? { ...s, delayMs } : s)));
   }
 
+  /** Changes a scene's smart-camera settings and previews the result. */
+  function handleUpdateCameraScene(id: string, patch: Partial<CameraScene>): void {
+    const scene = cameraScenes.find((s) => s.id === id);
+    if (!scene) return;
+    setCameraScenes((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+    stopSceneAnimation();
+    jumpToSceneView({ ...scene, ...patch });
+  }
+
+  /** Ends a glide wherever the camera is now. */
+  function handleSetGlideEnd(id: string): void {
+    const scene = cameraScenes.find((s) => s.id === id);
+    const now = fluxCanvasRef.current?.getCameraSnapshot();
+    if (!scene || !now) return;
+    handleUpdateCameraScene(id, { glide: glideTowards(scene, { w: now.viewW, h: now.viewH, ratio: videoFormatRatio(videoFormat) }, now) });
+  }
+
   function handleDeleteCameraScene(id: string): void {
     setCameraScenes((prev) => prev.filter((s) => s.id !== id));
+    setLayoutEditSceneId((prev) => (prev === id ? null : prev));
     // A deleted scene can't stay "selected" -- PropertiesPanel would
     // otherwise keep showing a Delete/Update UI for a scene that no
     // longer exists in `cameraScenes`.
@@ -2661,6 +3920,11 @@ export function App() {
     const sourceNode = graph.getNode(sourceNodeId);
     const targetNode = graph.getNode(targetNodeId);
     if (!sourceNode || !targetNode) return;
+    const marketError = marketWiringError(sourceNode.kind, targetNode.kind) ?? progressWiringError(sourceNode, targetNode, graph.inputEdges(targetNodeId));
+    if (marketError) {
+      flashMessage(`Can't convert — ${marketError}`);
+      return;
+    }
 
     // Copper-path wiring rule (design doc \u00a75.5) \u2014 same check as
     // handleCreateEdge, applied here too so a sketch can't route
@@ -2692,13 +3956,14 @@ export function App() {
     // Operation's own connectivity rule (build prompt "Operation
     // Node," 2026-09-17) — same check as handleCreateEdge above, so a
     // sketch can't route around it.
-    const touchesOperation = sourceNode.kind === 'operation' || targetNode.kind === 'operation';
+    const isObserver = targetNode.kind === 'progress';
+    const touchesOperation = !isObserver && (sourceNode.kind === 'operation' || targetNode.kind === 'operation');
     if (touchesOperation && (!isOperationCompatible(sourceNode.kind) || !isOperationCompatible(targetNode.kind))) {
       flashMessage("Can't convert — an Operation node only connects via a copper wire, to a Counter, a Buffer, a Source, a Time node, another Operation node, or a Sensor.");
       return;
     }
 
-    const willBeWireEdge = touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation;
+    const willBeWireEdge = touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation || isObserver;
 
     // Same manual-"Wire"-arm guard as handleCreateEdge above (2026-09-11
     // follow-up) \u2014 a sketch converted while 'copper' is armed still
@@ -2711,11 +3976,11 @@ export function App() {
 
     const targetCap = getPortCapacity(targetNode.kind);
     const outCap = applicableOutputCap(sourceNode.kind, willBeWireEdge);
-    if (outCap !== undefined && relevantOutputEdges(sourceNode.kind, graph.outputEdges(sourceNodeId), willBeWireEdge).length >= outCap) {
+    if (!isSideLink(sourceNode.kind, targetNode.kind) && outCap !== undefined && relevantOutputEdges(sourceNode.kind, ownOutputs(sourceNodeId), willBeWireEdge).length >= outCap) {
       flashMessage(`Can't convert \u2014 a ${sourceNode.kind} can only have ${outCap}${willBeWireEdge ? ' wire' : ''} output${outCap === 1 ? '' : 's'}.`);
       return;
     }
-    if (targetCap.maxInputs !== undefined && graph.inputEdges(targetNodeId).length >= targetCap.maxInputs) {
+    if (targetCap.maxInputs !== undefined && !isMoodWire(sourceNode.kind, targetNode.kind) && inputSlotsTaken(graph, targetNodeId) >= targetCap.maxInputs) {
       flashMessage(`Can't convert \u2014 a ${targetNode.kind} can only accept ${targetCap.maxInputs} input${targetCap.maxInputs === 1 ? '' : 's'}.`);
       return;
     }
@@ -2756,8 +4021,8 @@ export function App() {
         sketch.points.slice(1, -1),
         sketch.segments.map((seg) => seg.bow),
       );
-    }
-    if (touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation) {
+    } else floorLayout.setEdgeRouteKind(id, 'pcb');
+    if (willBeWireEdge) {
       // Copper-path wiring rule (design doc §5.5), extended 2026-09-10
       // to Sensor->Source too, and to any Command-touching edge —
       // overrides whatever style the sketch was converting with, same
@@ -2803,6 +4068,10 @@ export function App() {
         skippedNotPinned++;
         continue;
       }
+      if (marketWiringError(sourceNode.kind, targetNode.kind) || progressWiringError(sourceNode, targetNode, graph.inputEdges(targetNodeId))) {
+        skippedIncompatible++;
+        continue;
+      }
       // Copper-path wiring rule (design doc §5.5) — same check as the
       // single-sketch conversion above.
       const touchesSensor = sourceNode.kind === 'sensor' || targetNode.kind === 'sensor';
@@ -2831,12 +4100,13 @@ export function App() {
       // Operation's own connectivity rule (build prompt "Operation
       // Node," 2026-09-17) — same check as the single-sketch
       // conversion above.
-      const touchesOperation = sourceNode.kind === 'operation' || targetNode.kind === 'operation';
+      const isObserver = targetNode.kind === 'progress';
+      const touchesOperation = !isObserver && (sourceNode.kind === 'operation' || targetNode.kind === 'operation');
       if (touchesOperation && (!isOperationCompatible(sourceNode.kind) || !isOperationCompatible(targetNode.kind))) {
         skippedIncompatible++;
         continue;
       }
-      const willBeWireEdge = touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation;
+      const willBeWireEdge = touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation || isObserver;
       // Same manual-"Wire"-arm guard as handleCreateEdge/
       // handleConvertSketchToPath above (2026-09-11 follow-up) — a
       // batch-converted sketch armed with 'copper' still needs an
@@ -2847,11 +4117,11 @@ export function App() {
       }
       const targetCap = getPortCapacity(targetNode.kind);
       const outCap = applicableOutputCap(sourceNode.kind, willBeWireEdge);
-      if (outCap !== undefined && relevantOutputEdges(sourceNode.kind, graph.outputEdges(sourceNodeId), willBeWireEdge).length >= outCap) {
+      if (!isSideLink(sourceNode.kind, targetNode.kind) && outCap !== undefined && relevantOutputEdges(sourceNode.kind, ownOutputs(sourceNodeId), willBeWireEdge).length >= outCap) {
         skippedPortFull++;
         continue;
       }
-      if (targetCap.maxInputs !== undefined && graph.inputEdges(targetNodeId).length >= targetCap.maxInputs) {
+      if (targetCap.maxInputs !== undefined && !isMoodWire(sourceNode.kind, targetNode.kind) && inputSlotsTaken(graph, targetNodeId) >= targetCap.maxInputs) {
         skippedPortFull++;
         continue;
       }
@@ -2879,8 +4149,8 @@ export function App() {
           sketch.points.slice(1, -1),
           sketch.segments.map((seg) => seg.bow),
         );
-      }
-      if (touchesSensor || isCommandOnlyTarget(targetNode.kind) || touchesCommand || touchesOperation) {
+      } else floorLayout.setEdgeRouteKind(id, 'pcb');
+      if (willBeWireEdge) {
         graph.setEdgeKind(id, 'signal');
         skinConfig.setEdgeSkin(id, { style: 'copper' });
       } else {
@@ -2942,6 +4212,19 @@ export function App() {
     });
   }
 
+  /** A trigger or Auto switch pressed in Properties. Runtime only, so Reset
+   * and Record From Start don't replay it (a Command wire does). */
+  function handleMarketCommand(nodeId: NodeId, verb: MarketVerb | PaceVerb): void {
+    fluxCanvasRef.current?.commandNode(nodeId, verb);
+    // A speed switch takes hold at once, running or not.
+    if (isPaceVerb(verb)) {
+      flashMessage(PACE_VERBS.find((v) => v.value === verb)?.label ?? "Back to the book's own speed");
+      return;
+    }
+    const label = MARKET_VERBS.find((v) => v.value === verb)!.label;
+    flashMessage(isRunningRef.current ? `${label} sent` : `${label} queued — it fires when you press Play`);
+  }
+
   function requestResetSimulation(): void {
     setConfirmRequest({
       title: 'Reset to Day 1?',
@@ -2949,6 +4232,13 @@ export function App() {
       confirmLabel: 'Reset to Day 1',
       action: () => {
         fluxCanvasRef.current?.setSimState(undefined);
+        // With cues, the Timeline goes back too, so nothing is left switched.
+        cueRunner.forget(overlayClock.getSeek().version);
+        if (cuesRef.current.length > 0 && !recordingRef.current) {
+          stopSceneAnimation();
+          overlayClock.pause();
+          overlayClock.seekSec(0);
+        }
         void flushActiveProjectSave();
         flashMessage('Simulation reset to Day 1');
       },
@@ -2959,10 +4249,16 @@ export function App() {
     fluxCanvasRef.current?.toggleRunning();
   }
 
+  modalOpenRef.current = objectsManagerOpen || confirmRequest !== null || templateDialog !== null;
+  templateDialogOpenRef.current = templateDialog !== null;
+  /** Hidden rather than unmounted, so panels keep their state (and guide
+   * audio keeps playing) across a preview. */
+  const editorChrome: CSSProperties = { display: presenting ? 'none' : 'contents' };
+
   const instructionText = transientMessage
     ? transientMessage
     : placementKind
-    ? `Click the canvas to place a ${placementKind}.`
+    ? `Click the canvas to place: ${nodeKindLabel(placementKind)}.`
     : armedEdgeStyle
       ? `Click a path to restyle it, or drag to draw a new ${armedEdgeStyle} path — falls back to a sketch if it doesn't land on a port.`
       : sketchArmed
@@ -3006,16 +4302,37 @@ export function App() {
         background: theme.bgApp,
       }}
     >
+      <div style={editorChrome}>
       <Ribbon
         projectName={projects.find((p) => p.id === activeProjectId)?.name ?? null}
         onSaveNow={() => void handleSaveNow()}
         videoFormat={videoFormat}
+        onOpenHub={() => openHub()}
+        onNewFromTemplate={() => openHub('templates')}
+        onSaveAsTemplate={() => void handleSaveAsTemplate()}
+        exportSettings={exportSettings}
+        onExportSettingsChange={setExportSettings}
         onVideoFormatChange={setVideoFormat}
         showVideoGuide={showVideoGuide}
         onShowVideoGuideChange={setShowVideoGuide}
+        showGhosts={showGhosts}
+        onShowGhostsChange={setShowGhosts}
         isRecordingVideo={isRecordingVideo}
-        recordingSeconds={recordingSeconds}
         onToggleRecording={() => void handleToggleRecording()}
+        includeAudio={includeAudio}
+        nodeSounds={nodeSounds}
+        onNodeSoundsChange={setNodeSounds}
+        nodeSoundVolume={nodeSoundVolume}
+        onNodeSoundVolumeChange={setNodeSoundVolume}
+        nodeSoundFollowCamera={nodeSoundFollowCamera}
+        onNodeSoundFollowCameraChange={setNodeSoundFollowCamera}
+        nodeSoundUnderVoice={nodeSoundUnderVoice}
+        onNodeSoundUnderVoiceChange={setNodeSoundUnderVoice}
+        onIncludeAudioChange={setIncludeAudio}
+        hasGuideAudio={exportInfo.hasAudio}
+        recordEnd={exportInfo}
+        recordEndText={recordEndText}
+        onRecordEndTextChange={setRecordEndText}
         canUndo={canUndo}
         onUndo={handleUndo}
         canRedo={canRedo}
@@ -3023,19 +4340,8 @@ export function App() {
         activeTab={activeRibbonTab}
         onTabChange={(tab) => {
           setActiveRibbonTab(tab);
-          // Falcon, 2026-09-15 (second pass -- the previous version of
-          // this check didn't actually implement the rule its own
-          // comment claimed): "i want it the projects list only
-          // visible only when i go to home tab". Every tab starts
-          // blank ('none') except HOME ('projects'); leaving INSERT is
-          // the one exception (keeps whatever it was showing -- its
-          // own "More" tile is the only thing that changes it).
-          // Landing on MANAGE is deliberately blank too, not an
-          // automatic 'cameraScenes' -- its own "Scenes" tile
-          // (onShowCameraScenes below) is what shows that list, same
-          // "click to see it" gesture as every other "More" tile.
-          if (tab === 'home') setLeftPanelView('projects');
-          else if (tab !== 'insert') setLeftPanelView('none');
+          // The objects list stays up whichever tab is showing.
+          if (tab !== 'insert') setLeftPanelView((view) => (view === 'objects' ? view : 'none'));
         }}
         armedKind={placementKind}
         onArmKind={handleArmNodeKind}
@@ -3076,10 +4382,14 @@ export function App() {
         tickIntervalMs={tickIntervalMs}
         secondsPerDay={secondsPerDay}
         showGrid={showGrid}
+        skyCity={skyCity}
         onShowGridChange={setShowGrid}
+        onSkyCityChange={setSkyCity}
         onSecondsPerDayChange={setSecondsPerDay}
         showPathDirection={showPathDirection}
         onToggleShowPathDirection={() => setShowPathDirection((v) => !v)}
+        showNodeWarnings={showNodeWarnings}
+        onToggleShowNodeWarnings={() => setShowNodeWarnings((v) => !v)}
         onTickIntervalMsChange={setTickIntervalMs}
         canvasBackground={canvasBackground}
         onCanvasBackgroundChange={setCanvasBackground}
@@ -3087,37 +4397,62 @@ export function App() {
         onImportCustomIcon={handleImportCustomIcon}
         onDeleteCustomIcon={handleDeleteCustomIcon}
         onShowMoreIcons={() => setLeftPanelView('icons')}
+        onUnlockBackdrops={handleUnlockBackdrops}
         onShowMoreNodes={() => setLeftPanelView('nodes')}
         onShowMorePaths={() => setLeftPanelView('paths')}
         onShowMoreModify={() => setLeftPanelView('modify')}
+        onShowMoreChambers={() => setLeftPanelView('chambers')}
+        onShowMorePeoplePaths={() => setLeftPanelView('walks')}
+        armedStation={placementKind === 'station' ? sector : null}
+        onArmStation={handleArmStation}
         onShowCameraScenes={() => setLeftPanelView('cameraScenes')}
+        onShowObjects={toggleObjectsPanel}
+        objectsShown={leftPanelView === 'objects'}
         isAnimatingScenes={animatingSceneId !== null}
         canAnimateScenes={cameraScenes.length > 0}
         onToggleSceneAnimation={handleToggleSceneAnimation}
+        onRecordFromStart={() => void handleRecordFromStart()}
+        onExportVideoFast={() => void handleExportVideoFast()}
+        onPlayFromStart={() => void handlePlayFromStart()}
+        onInsertMedia={() => void handleInsertMedia()}
+        onInsertFrame={() => void handleInsertFrame()}
+        mediaDefaults={mediaDefaults}
+        onMediaDefaultsChange={handleChangeMediaDefaults}
         timelinePanelOpen={timelinePanelOpen}
         onToggleTimelinePanel={() => setTimelinePanelOpen((v) => !v)}
+        onPreview={() => setPresenting(true)}
       />
+      </div>
       <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
+        {leftPanelView !== 'none' && (
+        <div style={editorChrome}>
         <LeftPanel
-          projects={projects}
-          activeProjectId={activeProjectId}
-          onSwitchProject={handleSwitchProject}
-          onCreateProject={handleCreateProject}
-          onRenameProject={handleRenameProject}
-          onDeleteProject={requestDeleteProject}
-          onExportProject={() => void handleExportProject()}
-          onOpenProjectFile={() => void handleOpenProjectFile()}
           view={leftPanelView}
-          onBackToProjects={() => setLeftPanelView('projects')}
+          objects={{
+            sources: { graph, floorLayout, skinConfig, annotationLayer, sketchLayer, customIconLibrary },
+            selection,
+            onSelect: updateSelection,
+            onLocate: (at) => {
+              const view = fluxCanvasRef.current?.getCameraSnapshot();
+              if (view) fluxCanvasRef.current?.jumpToCamera(at.x, at.y, view.zoom, { kind: 'smooth', speed: 'fast' });
+            },
+          }}
+          onClose={() => setLeftPanelView('none')}
+          armedStation={placementKind === 'station' ? sector : null}
+          onArmStation={handleArmStation}
           cameraScenes={cameraScenes}
           activeCameraSceneId={selectedCameraSceneId}
           onSaveCameraScene={handleSaveCameraScene}
           onSelectCameraScene={handleSelectCameraScene}
           onMoveCameraScene={handleMoveCameraScene}
+          onRecordCameraScene={(id) => void handleRecordScene(id)}
+          recordingBusy={isRecordingVideo}
           armedKind={placementKind}
           onArmKind={handleArmNodeKind}
           armedEdgeStyle={armedEdgeStyle}
           onArmEdgeStyle={handleArmEdgeStyle}
+          twoLaneArmed={twoLaneArmed}
+          onArmTwoLane={handleArmTwoLane}
           sketchArmed={sketchArmed}
           onArmSketch={handleArmSketch}
           sketchStyle={sketchStyle}
@@ -3144,21 +4479,37 @@ export function App() {
           canUngroup={selection?.type === 'multi' && !!selection.groupId}
           onUngroupSelection={handleUngroupSelection}
         />
-        <div style={{ flex: 1, position: 'relative', minHeight: 0 }}>
-          {showVideoGuide && videoFormatRatio(videoFormat) !== undefined && (
+        </div>
+        )}
+        {/* minWidth 0: the canvas carries an explicit pixel width, which
+            would otherwise stop this column shrinking when panels return. */}
+        <div style={{ flex: 1, position: 'relative', minHeight: 0, minWidth: 0, overflow: 'hidden' }}>
+          {(showVideoGuide || presenting) && videoFormatRatio(videoFormat) !== undefined && (
             <div style={{ position: 'absolute', inset: 0, zIndex: 5, pointerEvents: 'none' }}>
-              <RecordingGuide format={videoFormat} />
+              <RecordingGuide format={videoFormat} preview={presenting} />
+            </div>
+          )}
+          {layoutEditSceneId && (
+            <div style={{ position: 'absolute', top: 8, left: 8, zIndex: 6, display: 'flex', gap: 8, alignItems: 'center', padding: '5px 10px', borderRadius: 8, background: theme.bgPanel, border: `1px solid ${theme.accentStrong}`, color: theme.text1, fontSize: 12, fontFamily: 'system-ui, sans-serif' }}>
+              <span>Editing layout: {cameraScenes.find((s) => s.id === layoutEditSceneId)?.name}</span>
+              <button type="button" onClick={handleEndLayoutEdit} style={{ fontSize: 12, cursor: 'pointer' }}>Done</button>
             </div>
           )}
           <FluxCanvas
             ref={fluxCanvasRef}
+            showGhosts={showGhosts}
             graph={graph}
             floorLayout={floorLayout}
             skinConfig={skinConfig}
             objectRegistry={objectRegistry}
+            cameraScenes={cameraScenes}
+            layoutEditSceneId={layoutEditSceneId}
+            selectedSceneId={selectedCameraSceneId}
+            onLayoutChange={handleLayoutElement}
             tickIntervalMs={tickIntervalMs}
             secondsPerDay={secondsPerDay}
             showGrid={showGrid}
+            skyCity={skyCity}
             selection={selection}
             onSelect={handleSelect}
             placementKind={placementKind}
@@ -3170,32 +4521,48 @@ export function App() {
             gridSpacing={gridSpacing}
             armedEdgeStyle={armedEdgeStyle}
             onApplyEdgeStyle={handleApplyEdgeStyle}
-            onRunningChange={setIsRunning}
+            onRunningChange={(running) => {
+              setIsRunning(running);
+              if (running) heldBySeekRef.current = false;
+            }}
             sketchLayer={sketchLayer}
             sketchArmed={sketchArmed}
             sketchStyle={sketchStyle}
             onCreateSketch={handleCreateSketch}
             annotationLayer={annotationLayer}
             onDropAnnotation={handleDropAnnotation}
+            onLockedBackdropClick={() => flashMessage('That map is locked. Double-click it, or open Objects (bottom left), to unlock it.')}
             customIconLibrary={customIconLibrary}
             overlayClock={overlayClock}
+            cues={cues}
+            sceneSpans={sceneSpans}
             multiSelectArmed={multiSelectArmed}
             quickSelectFilter={quickSelectFilter}
             moveArmed={moveArmed}
             rotateArmed={rotateArmed}
             measureArmed={measureArmed}
             canvasBackground={canvasBackground}
-            onCursorWorldPositionChange={setCursorWorldPosition}
+            onCursorWorldPositionChange={cursorStore.set}
+            onViewChange={handleViewChange}
+            preview={presenting}
             showPathDirection={showPathDirection}
+            frameRatio={videoFormatRatio(videoFormat)}
+            onFrame={() => frameHandlerRef.current()}
+            onNodeSound={handleNodeSound}
+            showNodeWarnings={showNodeWarnings}
           />
         </div>
+        <div style={editorChrome}>
+        <RevealPreviewContext.Provider value={(key) => fluxCanvasRef.current?.previewReveal(key)}>
         <PropertiesPanel
+          onImportCustomIcon={handleImportCustomIcon}
           selection={selection}
           graph={graph}
           skinConfig={skinConfig}
           floorLayout={floorLayout}
           sketchLayer={sketchLayer}
           annotationLayer={annotationLayer}
+          cameraScenes={cameraScenes}
           customIconLibrary={customIconLibrary}
           overlayClock={overlayClock}
           objectRegistry={objectRegistry}
@@ -3207,6 +4574,39 @@ export function App() {
           onBatchConvertSketches={handleBatchConvertSketches}
           onBatchRestyleEdges={handleBatchRestyleEdges}
           selectedCameraScene={cameraScenes.find((s) => s.id === selectedCameraSceneId) ?? null}
+          sceneLayoutSection={(() => {
+            const scene = cameraScenes.find((s) => s.id === selectedCameraSceneId);
+            return scene ? (
+              <SceneLayoutSection
+                key={scene.id}
+                scene={scene}
+                editing={layoutEditSceneId === scene.id}
+                hasPrevious={cameraScenes.indexOf(scene) > 0}
+                onEdit={() => handleStartLayoutEdit(scene.id)}
+                onDone={handleEndLayoutEdit}
+                onCopyPrevious={() => handleCopyPreviousLayout(scene.id)}
+                onApplyToBoard={() => handleApplyLayoutToBoard(scene.id)}
+                onClear={() => updateSceneLayout(scene.id, () => undefined)}
+              />
+            ) : null;
+          })()}
+          sceneElementFields={(() => {
+            const scene = cameraScenes.find((s) => s.id === layoutEditSceneId);
+            return scene && selection ? (
+              <SceneElementFields
+                key={`${scene.id}:${selection.type}:${'id' in selection ? selection.id : ''}`}
+                selection={selection}
+                layout={scene.layout}
+                graph={graph}
+                floorLayout={floorLayout}
+                annotationLayer={annotationLayer}
+                onElement={handleLayoutElement}
+                onEdgeBow={(edgeId, bow) => updateSceneLayout(scene.id, (layout) => withEdge(layout, edgeId, { bow }))}
+                onResetElement={(elementKey) => updateSceneLayout(scene.id, (layout) => withoutElement(layout, elementKey))}
+                onResetEdge={(edgeId) => updateSceneLayout(scene.id, (layout) => withoutEdge(layout, edgeId))}
+              />
+            ) : null;
+          })()}
           onCloseCameraScene={() => setSelectedCameraSceneId(null)}
           onRenameCameraScene={handleRenameCameraScene}
           onJumpToCameraScene={handleJumpToCameraScene}
@@ -3214,8 +4614,37 @@ export function App() {
           onUpdateCameraSceneTransition={handleUpdateCameraSceneTransition}
           onUpdateCameraSceneDelay={handleUpdateCameraSceneDelay}
           onDeleteCameraScene={handleDeleteCameraScene}
+          onUpdateCameraScene={handleUpdateCameraScene}
+          onSetGlideEnd={handleSetGlideEnd}
+          onRecordCameraScene={(id) => void handleRecordScene(id)}
+          recordingBusy={isRecordingVideo}
+          onMarketCommand={handleMarketCommand}
+          getNodeState={(nodeId) => fluxCanvasRef.current?.getNodeState(nodeId)}
+          cueEditor={(() => {
+            const cue = cues.find((c) => c.id === selectedCueId);
+            if (!cue) return undefined;
+            return {
+              id: cue.id,
+              content: (
+                <CueFields
+                  cue={cue}
+                  targets={listCueTargets()}
+                  onChange={(patch) => changeCue(cue.id, patch)}
+                  onDelete={() => changeCue(cue.id, null)}
+                  onJump={() => {
+                    overlayClock.seekSec(cue.atSec);
+                    handleTimelineSeekEnd();
+                  }}
+                  onClose={() => setSelectedCueId(null)}
+                />
+              ),
+            };
+          })()}
         />
+        </RevealPreviewContext.Provider>
+        </div>
       </div>
+      <div style={editorChrome}>
       {timelinePanelOpen && (
         <TimelinePanel
           overlayClock={overlayClock}
@@ -3224,11 +4653,69 @@ export function App() {
           onSelectCameraScene={handleSelectCameraScene}
           annotationLayer={annotationLayer}
           onSelectAnnotation={(id) => updateSelection({ type: 'annotation', id })}
-          onClose={() => setTimelinePanelOpen(false)}
+          selectedAnnotationId={selection?.type === 'annotation' ? selection.id : null}
+          onClose={() => {
+            setSelectedAudioClipId(null);
+            setTimelinePanelOpen(false);
+          }}
           height={timelinePanelHeight}
           onResizeHeight={setTimelinePanelHeight}
           onTogglePlay={handleToggleTimelinePlayback}
+          onSeek={() => {
+            setLayoutEditSceneId(null);
+            restoreSimAt();
+          }}
+          onSeekEnd={handleTimelineSeekEnd}
+          guideAudio={guideAudio}
+          getPlannedEnd={plannedRecordingEnd}
+          onSetEnd={(sec) => setRecordEndText(sec === null ? '' : String(sec))}
+          endLocked={isRecordingVideo}
+          onImportGuideAudio={handleImportGuideAudio}
+          onRelinkGuideClip={handleRelinkGuideClip}
+          selectedAudioClipId={selectedAudioClipId}
+          onSelectAudioClip={selectAudioClip}
+          onSplitAudioClip={splitAudioClip}
+          onDeleteAudioClip={deleteAudioClip}
+          onSetAudioFades={(id, fades) => editAudio(() => guideAudio.setFades(id, fades))}
+          cues={cues}
+          cueTargets={listCueTargets}
+          selectedCueId={selectedCueId}
+          onSelectCue={selectCue}
+          onMoveCue={(id, atSec) => changeCue(id, { atSec })}
+          onAddCue={addCueAtPlayhead}
         />
+      )}
+      </div>
+      {fastExport && (
+        <div style={{ position: 'fixed', inset: 0, zIndex: 10002, display: 'flex', alignItems: 'flex-end', justifyContent: 'center', paddingBottom: 28, pointerEvents: 'auto', background: 'rgba(0,0,0,0.25)' }}>
+          <div
+            role="status"
+            aria-live="polite"
+            style={{ width: 460, padding: '14px 18px', borderRadius: 10, background: '#1f2328', color: '#fff', fontFamily: 'system-ui, sans-serif', boxShadow: '0 8px 32px rgba(0,0,0,0.5)' }}
+          >
+            <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
+              {fastExport.phase === 'Rendering'
+                ? `Rendering frame ${fastExport.frame.toLocaleString()} / ${fastExport.total.toLocaleString()} — ${Math.floor((fastExport.frame / Math.max(1, fastExport.total)) * 100)}% complete`
+                : 'Preparing the export…'}
+            </div>
+            <div style={{ height: 8, borderRadius: 4, background: '#3a4048', overflow: 'hidden' }}>
+              <div style={{ width: `${(fastExport.frame / Math.max(1, fastExport.total)) * 100}%`, height: '100%', background: '#3b82f6' }} />
+            </div>
+            {fastExport.etaSec !== undefined && <div style={{ fontSize: 13, color: '#e5e7eb', marginTop: 8 }}>About {formatDuration(fastExport.etaSec)} left</div>}
+            {fastExport.stats && <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 8, lineHeight: 1.4 }}>{fastExport.stats}</div>}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 10 }}>
+              <button
+                type="button"
+                onClick={() => {
+                  fastCancelRef.current = true;
+                }}
+                style={{ padding: '5px 14px', borderRadius: 6, border: '1px solid #6b7280', background: 'transparent', color: '#fff', cursor: 'pointer', fontSize: 12 }}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
       )}
       {saveToast && (
         <div
@@ -3266,16 +4753,56 @@ export function App() {
           }}
         />
       )}
+      {templateDialog?.kind === 'hub' && (
+        <ProjectsHub
+          initialTab={templateDialog.tab}
+          projects={projects}
+          activeProjectId={activeProjectId}
+          blocked={confirmRequest !== null}
+          onClose={() => setTemplateDialog(null)}
+          onOpenProject={(id) => leaveHub(() => void handleSwitchProject(id))}
+          onCreateProject={(name) => leaveHub(() => void handleCreateProject(name))}
+          onRenameProject={handleRenameProject}
+          onDuplicateProject={handleDuplicateProject}
+          onDeleteProject={requestDeleteProject}
+          onOpenFile={() => leaveHub(() => void handleOpenProjectFile())}
+          onSaveAsFile={() => leaveHub(() => void handleExportProject())}
+          onSaveAsTemplate={() => leaveHub(() => void handleSaveAsTemplate())}
+          onUseTemplate={(t) => void handleUseTemplate(t)}
+        />
+      )}
+      {templateDialog?.kind === 'save' && (
+        <SaveTemplateDialog
+          defaultName={templateDialog.defaultName}
+          thumbnail={templateDialog.thumbnail}
+          aspect={aspectLabel(templateDialog.format)}
+          onSave={(name, description) => void confirmSaveTemplate(templateDialog, name, description)}
+          onCancel={() => setTemplateDialog(null)}
+        />
+      )}
+      {templateDialog?.kind === 'name' && (
+        <NameProjectDialog
+          defaultName={templateDialog.defaultName}
+          onSave={(name) => confirmProjectName(templateDialog.projectId, name)}
+          onCancel={() => setTemplateDialog(null)}
+        />
+      )}
+      <div style={editorChrome}>
       <StatusBar
         isRunning={isRunning}
+        onToggleObjects={toggleObjectsPanel}
+        objectsShown={leftPanelView === 'objects'}
         onPlayPauseClick={handlePlayPauseClick}
         onResetClick={requestResetSimulation}
         instructionText={instructionText}
         isWarning={transientMessage !== null}
-        cursorWorldPosition={cursorWorldPosition}
+        cursorStore={cursorStore}
+        viewStore={viewStore}
         snapToGrid={snapToGrid}
         gridSpacing={gridSpacing}
       />
+      </div>
+      {presenting && <PreviewHint />}
       {objectsManagerOpen && (
         <ObjectRegistryManager
           objectRegistry={objectRegistry}
@@ -3283,6 +4810,37 @@ export function App() {
           onClose={() => setObjectsManagerOpen(false)}
         />
       )}
+    </div>
+  );
+}
+
+/** Brief reminder of the way out; it fades so the preview stays clean. */
+function PreviewHint() {
+  const [visible, setVisible] = useState(true);
+  useEffect(() => {
+    const t = window.setTimeout(() => setVisible(false), 2200);
+    return () => window.clearTimeout(t);
+  }, []);
+  return (
+    <div
+      style={{
+        position: 'fixed',
+        bottom: 16,
+        left: '50%',
+        transform: 'translateX(-50%)',
+        zIndex: 20,
+        padding: '6px 12px',
+        borderRadius: 6,
+        fontSize: 12,
+        fontFamily: 'system-ui, sans-serif',
+        color: '#fff',
+        background: 'rgba(20, 22, 28, 0.8)',
+        pointerEvents: 'none',
+        opacity: visible ? 1 : 0,
+        transition: 'opacity 400ms',
+      }}
+    >
+      Preview: press Tab, H or Esc to return
     </div>
   );
 }

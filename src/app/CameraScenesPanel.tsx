@@ -1,4 +1,4 @@
-import type { CameraScene } from './cameraScenes';
+import { CAMERA_SCENE_MODES, sceneMode, type CameraScene } from './cameraScenes';
 import { theme } from './theme';
 import { InfoTooltip } from './InfoTooltip';
 import { sectionLabelStyle, newButtonStyle, rowStyle, rowNameButtonStyle, iconButtonStyle, PlusIcon } from './listRowStyles';
@@ -23,6 +23,9 @@ interface CameraScenesPanelProps {
    * rename and delete both moved to PropertiesPanel's own scene view,
    * so this row only ever shows the name button plus these two. */
   onMove: (id: string, direction: 'up' | 'down') => void;
+  /** Records just this scene to a video file. */
+  onRecord: (id: string) => void;
+  recordingBusy: boolean;
 }
 
 /**
@@ -33,15 +36,9 @@ interface CameraScenesPanelProps {
  * (App.tsx sets `leftPanelView('cameraScenes')`), same mechanism as
  * every other "More" overflow view.
  *
- * Deliberately modeled on FileTab.tsx's Projects list rather than
- * Ribbon.tsx's OverflowRowButton rows: a scene needs its own second
- * control per row (an OverflowRowButton is a single plain `<button>`,
- * no room for one), and FileTab already solved that exact shape for
- * Projects. No "back" button (unlike the Nodes/Paths/Modify/Icons
- * overflow panels) -- those are temporary detours FROM the Projects
- * view; this is MANAGE tab's own first-class content, and Projects no
- * longer shows outside HOME tab at all (Falcon: "i want it the
- * projects list only visible only when i go to home tab").
+ * Rows are the shared named-list rows (listRowStyles.tsx): a scene needs
+ * its own second control per row, which a single-button overflow row has
+ * no room for. LeftPanel adds the button that closes the rail.
  *
  * Third pass (Falcon: "i want to add rearranging features for scenes
  * like reordering... i only want up and down since the properties
@@ -51,7 +48,7 @@ interface CameraScenesPanelProps {
  * Order is just array order (App.tsx's `cameraScenes` state) -- no
  * separate position field.
  */
-export function CameraScenesPanel({ scenes, activeSceneId, onSave, onSelect, onMove }: CameraScenesPanelProps) {
+export function CameraScenesPanel({ scenes, activeSceneId, onSave, onSelect, onMove, onRecord, recordingBusy }: CameraScenesPanelProps) {
   return (
     <div
       style={{
@@ -100,8 +97,19 @@ export function CameraScenesPanel({ scenes, activeSceneId, onSave, onSelect, onM
               title={`Jump to "${scene.name}" and edit it`}
             >
               {scene.name}
+              {sceneMode(scene) !== 'static' && <span style={{ marginLeft: 5, fontSize: 9, color: theme.text3 }}>{CAMERA_SCENE_MODES.find((m) => m.id === sceneMode(scene))?.short}</span>}
             </button>
             <div style={{ display: 'flex', gap: 2, flexShrink: 0 }}>
+              <button
+                type="button"
+                disabled={recordingBusy}
+                onClick={() => onRecord(scene.id)}
+                style={{ ...iconButtonStyle, color: theme.danger, fontSize: 10, opacity: recordingBusy ? 0.3 : 1 }}
+                title={`Record only "${scene.name}"`}
+                aria-label={`Record only ${scene.name}`}
+              >
+                ●
+              </button>
               <button
                 type="button"
                 disabled={isFirst}

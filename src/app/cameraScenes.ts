@@ -47,6 +47,8 @@
  * position" button that overwrites it from the CURRENT live camera —
  * not free-typed coordinates — plus the transition controls below).
  */
+import { normalizeLayout, type LayoutSpan, type SceneLayout } from '../core/sceneLayout';
+
 export interface CameraScene {
   id: string;
   name: string;
@@ -81,7 +83,115 @@ export interface CameraScene {
    * seconds for typing. Always present, same backfill reasoning as
    * transitionKind/transitionSpeed above. */
   delayMs: number;
+  /** Falcon, 2026-10-28 ("pag nagclick ako ng edit timeline nawawala na
+   * ang exact na view"): the canvas pixel size (width/height) the scene
+   * was saved at. Opening the bottom timeline shrinks the canvas, and
+   * the same x/y/zoom then frames different world content; when these
+   * are present, jumping to the scene rescales its zoom to the CURRENT
+   * canvas size (see zoomForViewport) so the framing inside the export
+   * frame looks the same, just smaller or larger. Optional, so scenes
+   * saved before this existed apply exactly as before. */
+  viewW?: number;
+  viewH?: number;
+  /** How the camera behaves while this scene is on. Absent = 'static'. */
+  mode?: CameraSceneMode;
+  glide?: Partial<GlideSettings>;
+  focus?: Partial<FocusSettings>;
+  follow?: Partial<FollowSettings>;
+  /** What this scene moves, resizes or bends, over the resting board. */
+  layout?: SceneLayout;
 }
+
+/** static: ease to the saved view and hold. glide: drift or push in from it.
+ * focus: frame chosen nodes. follow: ride along with a moving item. */
+export type CameraSceneMode = 'static' | 'glide' | 'focus' | 'follow';
+
+export const CAMERA_SCENE_MODES: { id: CameraSceneMode; label: string; short: string }[] = [
+  { id: 'static', label: 'Static shot', short: 'Static' },
+  { id: 'glide', label: 'Glide / slow push-in', short: 'Glide' },
+  { id: 'focus', label: 'Focus / spotlight nodes', short: 'Focus' },
+  { id: 'follow', label: 'Follow moving item', short: 'Follow' },
+];
+
+export interface GlideSettings {
+  /** Zoom change over the scene, percent; 10 = ends 10% closer. */
+  zoomPct: number;
+  /** Camera drift over the scene, percent of the export frame. */
+  panXPct: number;
+  panYPct: number;
+}
+
+export interface FocusSettings {
+  nodeIds: string[];
+  /** Empty margin around the nodes, as a share of their size. */
+  padding: number;
+  maxZoom: number;
+  /** Dims everything but the chosen nodes. */
+  spotlight: boolean;
+  /** 0..1 strength of that dimming. */
+  dim: number;
+}
+
+export type FollowSmoothing = 'tight' | 'smooth' | 'loose';
+
+export interface FollowSettings {
+  /** The path to watch, or the node whose outgoing paths to watch. */
+  source: { kind: 'edge' | 'node'; id: string } | null;
+  smoothing: FollowSmoothing;
+  /** Keep riding after the first path: through nodes and onto what they send on. */
+  rideOn: boolean;
+}
+
+export const GLIDE_LIMITS = { minZoomPct: -60, maxZoomPct: 150, maxPanPct: 200 } as const;
+export const FOCUS_LIMITS = { minZoom: 0.4, maxZoom: 6 } as const;
+
+const within = (v: unknown, min: number, max: number, fallback: number): number =>
+  typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
+
+export const sceneMode = (scene: CameraScene): CameraSceneMode => scene.mode ?? 'static';
+
+/** What a glide starts on when someone picks it for a scene: a barely-there
+ * single-axis push-in (about 1%), so the frame never visibly wiggles. Saved
+ * scenes with no glide numbers keep the older 10% fallback below, so a board
+ * made before this default existed renders exactly as it did. */
+export const GLIDE_DEFAULTS: GlideSettings = { zoomPct: 1, panXPct: 0, panYPct: 0 };
+
+/** One-click subtle moves for the Glide mode. */
+export const GLIDE_PRESETS: readonly { id: string; label: string; glide: GlideSettings }[] = [
+  { id: 'push-in', label: 'Subtle Push-In +1%', glide: { zoomPct: 1, panXPct: 0, panYPct: 0 } },
+  { id: 'pull-back', label: 'Subtle Pull-Back -1%', glide: { zoomPct: -1, panXPct: 0, panYPct: 0 } },
+];
+
+export function glideSettings(scene: CameraScene): GlideSettings {
+  const g = scene.glide ?? {};
+  return {
+    zoomPct: within(g.zoomPct, GLIDE_LIMITS.minZoomPct, GLIDE_LIMITS.maxZoomPct, 10),
+    panXPct: within(g.panXPct, -GLIDE_LIMITS.maxPanPct, GLIDE_LIMITS.maxPanPct, 0),
+    panYPct: within(g.panYPct, -GLIDE_LIMITS.maxPanPct, GLIDE_LIMITS.maxPanPct, 0),
+  };
+}
+
+export function focusSettings(scene: CameraScene): FocusSettings {
+  const f = scene.focus ?? {};
+  return {
+    nodeIds: f.nodeIds ?? [],
+    padding: within(f.padding, 0, 2, 0.2),
+    maxZoom: within(f.maxZoom, FOCUS_LIMITS.minZoom, FOCUS_LIMITS.maxZoom, 2),
+    spotlight: f.spotlight === true,
+    dim: within(f.dim, 0.1, 0.9, 0.55),
+  };
+}
+
+export function followSettings(scene: CameraScene): FollowSettings {
+  const f = scene.follow ?? {};
+  return { source: f.source ?? null, smoothing: f.smoothing ?? 'smooth', rideOn: f.rideOn !== false };
+}
+
+export const sceneTransitionMs = (scene: CameraScene): number =>
+  scene.transitionKind === 'smooth' ? CAMERA_SCENE_TRANSITION_DURATIONS_MS[scene.transitionSpeed] : 0;
+
+/** Transition plus hold: how long the scene is on the timeline. */
+export const sceneDurationSec = (scene: CameraScene): number => (sceneTransitionMs(scene) + scene.delayMs) / 1000;
 
 export type CameraSceneTransitionKind = 'instant' | 'smooth';
 export type CameraSceneTransitionSpeed = 'slow' | 'normal' | 'fast';
@@ -96,6 +206,31 @@ export const CAMERA_SCENE_TRANSITION_DURATIONS_MS: Record<CameraSceneTransitionS
   normal: 500,
   fast: 250,
 };
+
+/** The one canvas dimension that decides how big the export frame is on
+ * screen: a fixed-ratio format (Short 9:16, video 16:9) is a centered
+ * crop of the canvas, so its on-screen width is min(width, height *
+ * ratio); with no fixed ratio ("Match window") the whole canvas is the
+ * frame and its height is used. Same crop math as
+ * videoExport.centeredCrop. */
+export function frameRefScale(width: number, height: number, ratio?: number): number {
+  return ratio !== undefined ? Math.min(width, height * ratio) : height;
+}
+
+/** Zoom that frames the same world content inside the export frame
+ * after the canvas changes size from `from` to `to`. Returns the input
+ * zoom unchanged if either size is unusable. */
+export function zoomForViewport(
+  zoom: number,
+  from: { w: number; h: number },
+  to: { w: number; h: number },
+  ratio?: number,
+): number {
+  const a = frameRefScale(from.w, from.h, ratio);
+  const b = frameRefScale(to.w, to.h, ratio);
+  if (!(a > 0) || !(b > 0)) return zoom;
+  return (zoom * b) / a;
+}
 
 export const DEFAULT_CAMERA_SCENE_TRANSITION_KIND: CameraSceneTransitionKind = 'instant';
 export const DEFAULT_CAMERA_SCENE_TRANSITION_SPEED: CameraSceneTransitionSpeed = 'normal';
@@ -112,10 +247,36 @@ export const DEFAULT_CAMERA_SCENE_DELAY_MS = 1000;
  * convention expects a reader to backfill at. */
 export function normalizeCameraScenes(scenes: CameraScene[] | undefined): CameraScene[] {
   if (!scenes) return [];
-  return scenes.map((s) => ({
+  return scenes.map(({ layout, ...s }) => ({
     ...s,
+    ...(normalizeLayout(layout) ? { layout: normalizeLayout(layout) } : {}),
     transitionKind: s.transitionKind ?? DEFAULT_CAMERA_SCENE_TRANSITION_KIND,
     transitionSpeed: s.transitionSpeed ?? DEFAULT_CAMERA_SCENE_TRANSITION_SPEED,
     delayMs: s.delayMs ?? DEFAULT_CAMERA_SCENE_DELAY_MS,
+  }));
+}
+
+
+/** Cumulative [startSec, endSec) of every scene in list order -- exactly the
+ * pacing App.tsx's Animate Scenes chain plays (transition + hold per scene).
+ * Shared by the Timeline panel's layout and by playback so the playhead,
+ * the scene blocks and the running scenes can never disagree. */
+export function cameraSceneTimings(scenes: CameraScene[]): { scene: CameraScene; startSec: number; endSec: number }[] {
+  let cursor = 0;
+  return scenes.map((scene) => {
+    const startSec = cursor;
+    const endSec = startSec + sceneDurationSec(scene);
+    cursor = endSec;
+    return { scene, startSec, endSec };
+  });
+}
+
+/** The scenes as the layout resolver reads them. */
+export function layoutSpans(scenes: CameraScene[]): LayoutSpan[] {
+  return cameraSceneTimings(scenes).map(({ scene, startSec, endSec }) => ({
+    startSec,
+    endSec,
+    transitionSec: sceneTransitionMs(scene) / 1000,
+    ...(scene.layout ? { layout: scene.layout } : {}),
   }));
 }

@@ -1,6 +1,9 @@
 import type { NodeId, EdgeId } from '../core/types';
 import { type EdgeSkin, defaultEdgeSkin } from './pathSkin';
 import type { AnnotationIconKind } from './annotationIcons';
+import type { NodeCharacter } from './reactiveCharacter';
+import type { SfxId } from './sfx';
+import type { MotionSettings } from '../core/motion';
 
 /** Falcon, 2026-09-09 ("add icon on the node properties with the
  * same configuration [as the annotation icon]"): an opt-in
@@ -8,9 +11,19 @@ import type { AnnotationIconKind } from './annotationIcons';
  * (nodeSkin.ts's drawNode), same Size/Badge/Badge-color shape the
  * annotation Icon panel already uses. Skin-owned like everything
  * else in this file -- purely cosmetic, no Logic meaning. */
+/** Falcon, 2026-10-28 ("make 50 by default"): the diameter, in world
+ * units, a node's icon override draws at when it has no `iconSize` of
+ * its own. One shared value so the renderer (nodeSkin.ts) and the
+ * Properties panel's Size field can't drift apart. */
+export const NODE_ICON_DEFAULT_SIZE = 50;
+
 export interface NodeIconSkin {
   icon: AnnotationIconKind;
   iconSize?: number;
+  /** Animated icons only (animatedIcons.ts): 'triggered' plays by the
+   * node's own activity (idle/working/blocked), 'continuous' loops
+   * always, regardless of logic. Unset = triggered. */
+  animMode?: 'triggered' | 'continuous';
   badge?: boolean;
   badgeColor?: string;
   /** Falcon, 2026-09-09 ("add the label feature properties as how
@@ -42,6 +55,10 @@ export class SkinConfig {
   private nodeLocked = new Map<NodeId, boolean>();
   private edgeSkins = new Map<EdgeId, EdgeSkin>();
   private nodeIcons = new Map<NodeId, NodeIconSkin>();
+  private nodeCharacters = new Map<NodeId, NodeCharacter>();
+  private nodeSounds = new Map<NodeId, SfxId>();
+  private nodeMotions = new Map<NodeId, MotionSettings>();
+  private nodeSoundVolumes = new Map<NodeId, number>();
 
   setNodeZIndex(nodeId: NodeId, zIndex: number): void {
     this.nodeZIndex.set(nodeId, zIndex);
@@ -62,6 +79,13 @@ export class SkinConfig {
 
   getNodeLocked(nodeId: NodeId): boolean {
     return this.nodeLocked.get(nodeId) ?? false;
+  }
+
+  /** One guide strength for every Glow stream path on the board. */
+  setAllGlowGuides(glowGuide: number): void {
+    for (const [id, skin] of this.edgeSkins) {
+      if (skin.style === 'glow') this.edgeSkins.set(id, { ...skin, glowGuide });
+    }
   }
 
   /** Partial update, same merge convention as setEdgeSkin -- only
@@ -85,6 +109,54 @@ export class SkinConfig {
     this.nodeIcons.delete(nodeId);
   }
 
+  /** A reactive character drawn on the node in place of its glyph or
+   * icon (reactiveCharacter.ts). Partial update; needs a `character`. */
+  setNodeCharacter(nodeId: NodeId, patch: Partial<NodeCharacter>): void {
+    const current = this.nodeCharacters.get(nodeId);
+    const character = patch.character ?? current?.character;
+    if (!character) return;
+    this.nodeCharacters.set(nodeId, { ...current, ...patch, character });
+  }
+
+  getNodeCharacter(nodeId: NodeId): NodeCharacter | undefined {
+    return this.nodeCharacters.get(nodeId);
+  }
+
+  removeNodeCharacter(nodeId: NodeId): void {
+    this.nodeCharacters.delete(nodeId);
+  }
+
+  /** Opt-in living motion (core/motion.ts); undefined = holds still. */
+  setNodeMotion(nodeId: NodeId, motion: MotionSettings | undefined): void {
+    if (motion && motion.mode !== 'none') this.nodeMotions.set(nodeId, { ...motion });
+    else this.nodeMotions.delete(nodeId);
+  }
+
+  getNodeMotion(nodeId: NodeId): MotionSettings | undefined {
+    return this.nodeMotions.get(nodeId);
+  }
+
+  /** The node's own pick of sound and volume (sfx.ts's nodeSfx gives the
+   * defaults). A source plays as it sends an item, others as they receive. */
+  setNodeSound(nodeId: NodeId, sound: SfxId | undefined): void {
+    if (sound) this.nodeSounds.set(nodeId, sound);
+    else this.nodeSounds.delete(nodeId);
+  }
+
+  getNodeSound(nodeId: NodeId): SfxId | undefined {
+    return this.nodeSounds.get(nodeId);
+  }
+
+  /** 0..1; undefined goes back to the default for the node's kind. */
+  setNodeSoundVolume(nodeId: NodeId, volume: number | undefined): void {
+    if (volume === undefined) this.nodeSoundVolumes.delete(nodeId);
+    else this.nodeSoundVolumes.set(nodeId, Math.max(0, Math.min(1, volume)));
+  }
+
+  getNodeSoundVolume(nodeId: NodeId): number | undefined {
+    return this.nodeSoundVolumes.get(nodeId);
+  }
+
   /** Partial update — only the given fields change, everything else
    * (or the shared default) is preserved. */
   setEdgeSkin(edgeId: EdgeId, skin: Partial<EdgeSkin>): void {
@@ -104,6 +176,10 @@ export class SkinConfig {
     this.nodeZIndex.delete(nodeId);
     this.nodeLocked.delete(nodeId);
     this.nodeIcons.delete(nodeId);
+    this.nodeCharacters.delete(nodeId);
+    this.nodeSounds.delete(nodeId);
+    this.nodeSoundVolumes.delete(nodeId);
+    this.nodeMotions.delete(nodeId);
   }
 
   removeEdge(edgeId: EdgeId): void {
