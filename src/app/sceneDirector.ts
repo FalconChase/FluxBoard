@@ -43,6 +43,8 @@ export interface DirectorWorld {
   edgeEnds(edgeId: string): { source: string; target: string } | undefined;
   edgeStart(edgeId: string): Point | undefined;
   items(): TrackedItem[];
+  /** Where a graph's "now" playhead is on the board, if it has one. */
+  playhead?(nodeId: string): Point | undefined;
   /** Items a node made out of this one as it took it in. */
   producedFrom(itemId: string): string[];
 }
@@ -270,18 +272,24 @@ export class SceneDirector {
   private followPose(scene: CameraScene, world: DirectorWorld, saved: Pose, nowMs: number, dtSec: number): Pose {
     const f = followSettings(scene);
     if (!f.source) return saved;
-    const startEdge = f.source.kind === 'edge' ? f.source.id : world.outEdges(f.source.id)[0];
-    let at = this.tracker.step(world, f.source, f.rideOn, nowMs);
+    if (f.source.kind === 'playhead') return this.springTo(world.playhead?.(f.source.id), saved, SPRING_TIMES[f.smoothing], dtSec);
+    const source = { kind: f.source.kind, id: f.source.id };
+    const startEdge = source.kind === 'edge' ? source.id : world.outEdges(source.id)[0];
+    let at = this.tracker.step(world, source, f.rideOn, nowMs);
     // Wait where the ride will begin.
     if (!at) {
       const box = f.source.kind === 'node' ? world.nodeBox(f.source.id) : undefined;
       at = box ? { x: box.x + box.w / 2, y: box.y + box.h / 2 } : startEdge ? world.edgeStart(startEdge) : undefined;
     }
+    return this.springTo(at, saved, SPRING_TIMES[f.smoothing], dtSec);
+  }
+
+  /** The camera eased toward `at` (the saved view when there is nothing to follow). */
+  private springTo(at: Point | undefined, saved: Pose, time: number, dtSec: number): Pose {
     const aim = at ? { x: at.x, y: at.y, zoom: saved.zoom } : saved;
     if (!this.springs) {
       this.springs = { x: { value: aim.x, velocity: 0 }, y: { value: aim.y, velocity: 0 }, zoom: { value: aim.zoom, velocity: 0 } };
     } else {
-      const time = SPRING_TIMES[f.smoothing];
       this.springs = { x: springStep(this.springs.x, aim.x, dtSec, time), y: springStep(this.springs.y, aim.y, dtSec, time), zoom: springStep(this.springs.zoom, aim.zoom, dtSec, time) };
     }
     return { x: this.springs.x.value, y: this.springs.y.value, zoom: this.springs.zoom.value };

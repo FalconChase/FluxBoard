@@ -11,7 +11,7 @@ import { findMap } from '../skin/maps';
 import { nodeKindLabel } from '../skin/nodeSkin';
 import { MAX_ORDER_BOOKS, nextCompany, MARKET_VERBS, PACE_VERBS, isPaceVerb, type MarketVerb, type PaceVerb } from '../core/market';
 import { NameProjectDialog, SaveTemplateDialog } from './TemplateDialogs';
-import { aspectLabel, cloneFromTemplate, saveTemplate, templateData, type Template, type TemplateCamera } from './templates';
+import { aspectLabel, cloneFromTemplate, detectStyle, saveTemplate, templateData, type Template, type TemplateCamera, type TemplateStyle } from './templates';
 import { CursorStore, ViewStore } from './cursorStore';
 import { createExportAudio, recordingEnd, type ExportAudio, type RecordingEnd } from './exportAudio';
 import { SCENE_SOUND_VOLUME, SFX_SILENT, SfxLimiter, SfxTrack, isSceneSound, nodeSfx, sfxDurationSec, sfxSamples, transitionDurationSec, transitionSamples, type SceneSound } from '../skin/sfx';
@@ -37,7 +37,12 @@ import type { EdgeId, NodeId, NodeKind } from '../core/types';
 import { shapeCenter, flipPoints, type Point } from '../floor/bezier';
 import { SkinConfig } from '../skin/SkinConfig';
 import { getPortCapacity, isDockCompatible, applicableOutputCap, relevantOutputEdges } from '../core/nodes/portCapacity';
-import { progressWiringError } from '../core/nodes/progress';
+import { isTrackableKind, progressWiringError } from '../core/nodes/progress';
+import { collectorWiringError } from '../core/nodes/collector';
+import { collectorDots } from '../skin/collectorDraw';
+import { bindEdgeToPort, graphPortsOf, portsModeOf, type ProjectAxis } from '../core/nodes/progressSections';
+import { FIRST_PORT_DOT } from './portDotsSync';
+import { portDotsOf } from '../skin/sectionsCard';
 import { isSideEdge, isSideLink } from '../core/nodes/margin';
 import { isMoodOnlyTarget } from '../core/nodes/command';
 import { freeCharacterSize, isMultiState } from '../skin/reactiveCharacter';
@@ -326,13 +331,15 @@ function defaultConfigFor(kind: NodeKind): Record<string, unknown> {
       return { symbol: 'ACME', startPrice: 100, candleTicks: 4, simulator: false, chartStyle: 'candles', showDepth: true, cardView: 'both', ladderStyle: 'blocks', ladderLayout: 'vertical', cardSide: 'above', currencyLabel: 'dollar' };
     case 'station':
       return { sector: 'commercial' };
+    case 'collector':
+      return { alwaysGlow: false };
     case 'tank':
       return { tankMode: 'liquid', capacity: 100, initialLevel: 0, fillColor: '#10b981', showRuler: true, unitLabel: 'mL' };
     case 'fx':
       return { mode: 'set', base: 'dollar', quote: 'yen', rate: 150, stepPct: 1, reserves: 1000, breakJumpPct: 20, cardSide: 'above', cardWidth: 380, cardHeight: 260 };
     // 'auto' takes the symbol from whatever is tracked.
     case 'progress':
-      return { title: 'Account Record', chartStyle: 'passbook', windowDays: 60, currencyLabel: 'auto', goalEnabled: false, goalAmount: 50000, cardSide: 'above', cardWidth: 400, cardHeight: 320 };
+      return { title: 'Account Record', chartStyle: 'passbook', windowDays: 60, currencyLabel: 'dollar', goalEnabled: false, goalAmount: 50000, cardSide: 'above', cardWidth: 400, cardHeight: 320 };
     default:
       return {};
   }
@@ -342,7 +349,11 @@ function defaultConfigFor(kind: NodeKind): Record<string, unknown> {
 const isMoodWire = (source: NodeKind, target: NodeKind): boolean => source === 'command' && isMoodOnlyTarget(target);
 
 const inputSlotsTaken = (graph: GraphModel, id: NodeId): number =>
-  graph.inputEdges(id).filter((e) => !isMoodWire(graph.getNode(e.source)?.kind ?? 'sink', graph.getNode(id)!.kind)).length;
+  // A Progress Graph with numbered ports is limited by its port count
+  // (progressWiringError), not by the three slots of the original graph.
+  portsModeOf(graph.getNode(id)?.config ?? {}) && graph.getNode(id)?.kind === 'progress'
+    ? 0
+    : graph.inputEdges(id).filter((e) => !isMoodWire(graph.getNode(e.source)?.kind ?? 'sink', graph.getNode(id)!.kind)).length;
 
 /** Market wiring: Agents only talk to an Order Book, which only listens. A
  * message when the pair can't be connected. */
@@ -596,6 +607,13 @@ export function App() {
   const graph = useMemo(() => buildDemoGraph(), []);
   const floorLayout = useMemo(() => buildDemoFloorLayout(), []);
   floorLayout.isChamber = (id) => graph.getNode(id)?.kind === 'station';
+  // A graph with numbered ports has a wiring dot per port, past the eight.
+  floorLayout.extraAnchors = (id, center) => {
+    const node = graph.getNode(id);
+    if (node?.kind === 'collector') return { points: collectorDots(center), open: true, only: true, nearest: true };
+    const dots = node && portDotsOf(node, center);
+    return dots && { points: dots.points, open: dots.open };
+  };
   // 2026-09-10 ("the ports are named according to compass"): the demo
   // graph's edges above are hand-authored with the same pre-migration
   // sourcePort/targetPort (0/1 picked by hand, not by anchor) every
@@ -1114,6 +1132,13 @@ export function App() {
   const [skyCity, setSkyCity] = useState(false);
   const skyCityRef = useRef(skyCity);
   skyCityRef.current = skyCity;
+  // Days per column for sections graphs that follow the project.
+  const [graphPeriod, setGraphPeriod] = useState(1);
+  const graphPeriodRef = useRef(graphPeriod);
+  graphPeriodRef.current = graphPeriod;
+  const [graphAxis, setGraphAxis] = useState<ProjectAxis>({});
+  const graphAxisRef = useRef(graphAxis);
+  graphAxisRef.current = graphAxis;
   floorLayout.isSky = () => skyCityRef.current;
   floorLayout.laneProvider = (id) => {
     const primary = graph.getEdge(id)?.laneOf;
@@ -1385,6 +1410,8 @@ export function App() {
           secondsPerDay: secondsPerDayRef.current,
           showGrid: showGridRef.current,
           skyCity: skyCityRef.current,
+          graphPeriod: graphPeriodRef.current,
+          graphAxis: graphAxisRef.current,
           nodeSounds: nodeSoundsRef.current,
           nodeSoundVolume: nodeSoundVolumeRef.current,
           nodeSoundFollowCamera: nodeSoundFollowCameraRef.current,
@@ -1414,6 +1441,8 @@ export function App() {
       setSecondsPerDay(settings.secondsPerDay ?? 1);
       setShowGrid(settings.showGrid ?? true);
       setSkyCity(settings.skyCity ?? false);
+      setGraphPeriod(settings.graphPeriod ?? 1);
+      setGraphAxis(settings.graphAxis ?? {});
       setNodeSounds(settings.nodeSounds ?? true);
       setNodeSoundVolume(settings.nodeSoundVolume ?? 1);
       setNodeSoundFollowCamera(settings.nodeSoundFollowCamera ?? true);
@@ -1481,7 +1510,7 @@ export function App() {
   // goes into the project file is watched here.
   useEffect(() => {
     if (activeProjectIdRef.current) autosave.markDirty();
-  }, [autosave, cameraScenes, cues, gridSpacing, tickIntervalMs, canvasBackground, secondsPerDay, showGrid, skyCity, nodeSounds, nodeSoundVolume, nodeSoundFollowCamera, nodeSoundUnderVoice, sceneSound, sceneSoundVolume, isRunning]);
+  }, [autosave, cameraScenes, cues, gridSpacing, tickIntervalMs, canvasBackground, secondsPerDay, showGrid, skyCity, graphPeriod, graphAxis, nodeSounds, nodeSoundVolume, nodeSoundFollowCamera, nodeSoundUnderVoice, sceneSound, sceneSoundVolume, isRunning]);
 
   useEffect(() => {
     let guideVersion = guideAudio.getVersion();
@@ -1527,6 +1556,8 @@ export function App() {
           secondsPerDay: secondsPerDayRef.current,
           showGrid: showGridRef.current,
           skyCity: skyCityRef.current,
+          graphPeriod: graphPeriodRef.current,
+          graphAxis: graphAxisRef.current,
           nodeSounds: nodeSoundsRef.current,
           nodeSoundVolume: nodeSoundVolumeRef.current,
           nodeSoundFollowCamera: nodeSoundFollowCameraRef.current,
@@ -1726,6 +1757,8 @@ export function App() {
           secondsPerDay: secondsPerDayRef.current,
           showGrid: showGridRef.current,
           skyCity: skyCityRef.current,
+          graphPeriod: graphPeriodRef.current,
+          graphAxis: graphAxisRef.current,
           nodeSounds: nodeSoundsRef.current,
           nodeSoundVolume: nodeSoundVolumeRef.current,
           nodeSoundFollowCamera: nodeSoundFollowCameraRef.current,
@@ -2325,6 +2358,8 @@ export function App() {
       setSecondsPerDay(settings.secondsPerDay ?? 1);
       setShowGrid(settings.showGrid ?? true);
       setSkyCity(settings.skyCity ?? false);
+      setGraphPeriod(settings.graphPeriod ?? 1);
+      setGraphAxis(settings.graphAxis ?? {});
       setNodeSounds(settings.nodeSounds ?? true);
       setNodeSoundVolume(settings.nodeSoundVolume ?? 1);
       setNodeSoundFollowCamera(settings.nodeSoundFollowCamera ?? true);
@@ -2413,6 +2448,8 @@ export function App() {
       setSecondsPerDay(settings.secondsPerDay ?? 1);
       setShowGrid(settings.showGrid ?? false);
       setSkyCity(settings.skyCity ?? false);
+      setGraphPeriod(settings.graphPeriod ?? 1);
+      setGraphAxis(settings.graphAxis ?? {});
       setNodeSounds(settings.nodeSounds ?? true);
       setNodeSoundVolume(settings.nodeSoundVolume ?? 1);
       setNodeSoundFollowCamera(settings.nodeSoundFollowCamera ?? true);
@@ -2440,7 +2477,7 @@ export function App() {
 
   type TemplateDialog =
     | { kind: 'hub'; tab: HubTab }
-    | { kind: 'save'; defaultName: string; thumbnail: string; format: VideoFormat; camera: TemplateCamera | undefined }
+    | { kind: 'save'; defaultName: string; style: TemplateStyle; thumbnail: string; format: VideoFormat; camera: TemplateCamera | undefined }
     | { kind: 'name'; projectId: string; defaultName: string };
   const [templateDialog, setTemplateDialog] = useState<TemplateDialog | null>(null);
 
@@ -2479,13 +2516,13 @@ export function App() {
     const camera = fluxCanvasRef.current?.getCameraSnapshot() ?? undefined;
     updateSelection(null);
     const thumbnail = await captureThumbnail();
-    setTemplateDialog({ kind: 'save', defaultName, thumbnail, format: videoFormat, camera });
+    setTemplateDialog({ kind: 'save', defaultName, style: detectStyle(projectSnapshot()), thumbnail, format: videoFormat, camera });
   }
 
-  async function confirmSaveTemplate(from: Extract<TemplateDialog, { kind: 'save' }>, name: string, description: string): Promise<void> {
+  async function confirmSaveTemplate(from: Extract<TemplateDialog, { kind: 'save' }>, name: string, description: string, style: TemplateStyle): Promise<void> {
     setTemplateDialog(null);
     const ready = new Set(guideAudio.getClips().flatMap((c) => (c.status === 'ready' && c.path !== undefined ? [c.path] : [])));
-    const info = { description, format: from.format, thumbnail: from.thumbnail, createdAt: Date.now(), ...(from.camera ? { camera: from.camera } : {}) };
+    const info = { description, style, format: from.format, thumbnail: from.thumbnail, createdAt: Date.now(), ...(from.camera ? { camera: from.camera } : {}) };
     const ok = await saveTemplate(name, info, templateData(projectSnapshot(), ready));
     showSaveToast(ok ? { ok: true, text: `Saved template "${name}"` } : { ok: false, text: 'The template could not be saved' });
   }
@@ -2984,7 +3021,10 @@ export function App() {
     const sourceNode = graph.getNode(sourceNodeId);
     const targetNode = graph.getNode(targetNodeId);
     if (!sourceNode || !targetNode) return undefined;
-    const marketError = marketWiringError(sourceNode.kind, targetNode.kind) ?? progressWiringError(sourceNode, targetNode, graph.inputEdges(targetNodeId));
+    const marketError =
+      marketWiringError(sourceNode.kind, targetNode.kind) ??
+      progressWiringError(sourceNode, targetNode, graph.inputEdges(targetNodeId)) ??
+      collectorWiringError(sourceNode, targetNode, { node: (id) => graph.getNode(id), inputs: (id) => graph.inputEdges(id) }, isTrackableKind);
     if (marketError) {
       flashMessage(marketError);
       return undefined;
@@ -3029,7 +3069,8 @@ export function App() {
     // Operation's own connectivity rule (build prompt "Operation
     // Node," 2026-09-17) — checked alongside the Sensor/Command
     // copper rules above, same "closed, easy-to-extend list" shape.
-    const isObserver = targetNode.kind === 'progress';
+    // A graph, or a collector gathering readings for one: both only listen.
+    const isObserver = targetNode.kind === 'progress' || targetNode.kind === 'collector';
     const touchesOperation = !isObserver && (sourceNode.kind === 'operation' || targetNode.kind === 'operation');
     if (touchesOperation && (!isOperationCompatible(sourceNode.kind) || !isOperationCompatible(targetNode.kind))) {
       flashMessage('An Operation node only connects via a copper wire, to a Counter, a Buffer, a Source, a Time node, another Operation node, or a Sensor.');
@@ -3100,6 +3141,12 @@ export function App() {
       // styled copper, overriding whatever style tool happened to be
       // armed.
       graph.setEdgeKind(id, 'signal');
+      // A wire into a graph with numbered ports plugs into its first free port.
+      if (isObserver && portsModeOf(targetNode.config)) {
+        const live = new Set(graph.inputEdges(targetNodeId).map((e) => e.id));
+        const aimed = pickedAnchors && pickedAnchors.targetAnchor >= FIRST_PORT_DOT ? pickedAnchors.targetAnchor - FIRST_PORT_DOT : undefined;
+        graph.updateNodeConfig(targetNodeId, { ports: bindEdgeToPort(graphPortsOf(targetNode.config), id, live, aimed) });
+      }
       skinConfig.setEdgeSkin(id, { style: 'copper' });
       if (style) setArmedEdgeStyle(null);
     } else if (style) {
@@ -3968,7 +4015,10 @@ export function App() {
     const sourceNode = graph.getNode(sourceNodeId);
     const targetNode = graph.getNode(targetNodeId);
     if (!sourceNode || !targetNode) return;
-    const marketError = marketWiringError(sourceNode.kind, targetNode.kind) ?? progressWiringError(sourceNode, targetNode, graph.inputEdges(targetNodeId));
+    const marketError =
+      marketWiringError(sourceNode.kind, targetNode.kind) ??
+      progressWiringError(sourceNode, targetNode, graph.inputEdges(targetNodeId)) ??
+      collectorWiringError(sourceNode, targetNode, { node: (id) => graph.getNode(id), inputs: (id) => graph.inputEdges(id) }, isTrackableKind);
     if (marketError) {
       flashMessage(`Can't convert — ${marketError}`);
       return;
@@ -4004,7 +4054,8 @@ export function App() {
     // Operation's own connectivity rule (build prompt "Operation
     // Node," 2026-09-17) — same check as handleCreateEdge above, so a
     // sketch can't route around it.
-    const isObserver = targetNode.kind === 'progress';
+    // A graph, or a collector gathering readings for one: both only listen.
+    const isObserver = targetNode.kind === 'progress' || targetNode.kind === 'collector';
     const touchesOperation = !isObserver && (sourceNode.kind === 'operation' || targetNode.kind === 'operation');
     if (touchesOperation && (!isOperationCompatible(sourceNode.kind) || !isOperationCompatible(targetNode.kind))) {
       flashMessage("Can't convert — an Operation node only connects via a copper wire, to a Counter, a Buffer, a Source, a Time node, another Operation node, or a Sensor.");
@@ -4148,7 +4199,12 @@ export function App() {
       // Operation's own connectivity rule (build prompt "Operation
       // Node," 2026-09-17) — same check as the single-sketch
       // conversion above.
-      const isObserver = targetNode.kind === 'progress';
+      // A graph, or a collector gathering readings for one: both only listen.
+      const isObserver = targetNode.kind === 'progress' || targetNode.kind === 'collector';
+      if (collectorWiringError(sourceNode, targetNode, { node: (id) => graph.getNode(id), inputs: (id) => graph.inputEdges(id) }, isTrackableKind)) {
+        skippedIncompatible++;
+        continue;
+      }
       const touchesOperation = !isObserver && (sourceNode.kind === 'operation' || targetNode.kind === 'operation');
       if (touchesOperation && (!isOperationCompatible(sourceNode.kind) || !isOperationCompatible(targetNode.kind))) {
         skippedIncompatible++;
@@ -4435,6 +4491,10 @@ export function App() {
         secondsPerDay={secondsPerDay}
         showGrid={showGrid}
         skyCity={skyCity}
+        graphPeriod={graphPeriod}
+        onGraphPeriodChange={setGraphPeriod}
+        graphAxis={graphAxis}
+        onGraphAxisChange={setGraphAxis}
         onShowGridChange={setShowGrid}
         onSkyCityChange={setSkyCity}
         onSecondsPerDayChange={setSecondsPerDay}
@@ -4562,6 +4622,8 @@ export function App() {
             secondsPerDay={secondsPerDay}
             showGrid={showGrid}
             skyCity={skyCity}
+            graphPeriod={graphPeriod}
+            graphAxis={graphAxis}
             selection={selection}
             onSelect={handleSelect}
             placementKind={placementKind}
@@ -4672,6 +4734,8 @@ export function App() {
           recordingBusy={isRecordingVideo}
           onMarketCommand={handleMarketCommand}
           getNodeState={(nodeId) => fluxCanvasRef.current?.getNodeState(nodeId)}
+          graphPeriod={graphPeriod}
+          graphAxis={graphAxis}
           cueEditor={(() => {
             const cue = cues.find((c) => c.id === selectedCueId);
             if (!cue) return undefined;
@@ -4826,9 +4890,10 @@ export function App() {
       {templateDialog?.kind === 'save' && (
         <SaveTemplateDialog
           defaultName={templateDialog.defaultName}
+          defaultStyle={templateDialog.style}
           thumbnail={templateDialog.thumbnail}
           aspect={aspectLabel(templateDialog.format)}
-          onSave={(name, description) => void confirmSaveTemplate(templateDialog, name, description)}
+          onSave={(name, description, style) => void confirmSaveTemplate(templateDialog, name, description, style)}
           onCancel={() => setTemplateDialog(null)}
         />
       )}

@@ -11,7 +11,8 @@ import { annotationDisplay, hiddenWhileEditing } from '../textTiming';
 import { cameraSceneTimings } from '../cameraScenes';
 import { makeBlankProjectData, parseFbdText, populateState, type SavedFile } from '../persistence';
 import { SketchLayer } from '../sketchLayer';
-import { aspectLabel, cloneFromTemplate, parseTemplateText, templateData, templateFileText, type TemplateInfo } from '../templates';
+import { aspectLabel, cloneFromTemplate, detectStyle, parseTemplateText, styleOf, templateData, templateFileText, type TemplateInfo } from '../templates';
+import { progressHistory } from '../../core/nodes/progress';
 
 const board = (extra: Partial<SavedFile> = {}): SavedFile => ({ ...makeBlankProjectData({ gridSpacing: 8, tickIntervalMs: 400 }), ...extra });
 const info: TemplateInfo = { description: 'd', format: 'short', thumbnail: 'data:image/jpeg;base64,AA', createdAt: 5 };
@@ -71,7 +72,7 @@ describe('template files', () => {
 describe('built-in templates', () => {
   it('load into the stores, with a preview each', () => {
     const all = builtinTemplates();
-    expect(all.map((t) => aspectLabel(t.info.format))).toEqual(['9:16', '16:9', '9:16', '16:9', '16:9']);
+    expect(all.map((t) => aspectLabel(t.info.format))).toEqual(['9:16', '16:9', '9:16', '16:9', '16:9', '16:9', '16:9']);
     for (const t of all) {
       const { graph, layout, annotations } = load(cloneFromTemplate(t.saved));
       expect(graph.getAllNodes().length).toBe(t.saved.nodes.length);
@@ -116,5 +117,42 @@ describe('built-in templates', () => {
     expect(at.selling).toBeGreaterThan(scenes[3]!.startSec);
     expect(at.closed).toBeLessThan(scenes[3]!.endSec - 3);
     expect(engine.getNodeState('levered')!.liquidation).toMatchObject({ shortfall: 0 });
+  });
+});
+
+describe('template styles', () => {
+  it('put every built-in on the shelf its contents show, with each shelf stocked', () => {
+    const all = builtinTemplates();
+    for (const t of all) expect(t.info.style).toBe(detectStyle(t.saved));
+    expect(all.map(styleOf)).toEqual(['classic', 'classic', 'classic', 'classic', 'game', 'charts', 'combo']);
+  });
+  it('sort old and saved templates by what is on the board', () => {
+    const text = templateFileText('Old', info, builtinTemplates()[5]!.saved);
+    expect(parseTemplateText(text, 't')?.info.style).toBe('charts');
+    const picked = templateFileText('Mine', { ...info, style: 'game' }, board());
+    expect(parseTemplateText(picked, 't')?.info.style).toBe('game');
+    expect(parseTemplateText(templateFileText('Bad', { ...info, style: 'x' as TemplateInfo['style'] }, board()), 't')?.info.style).toBe('classic');
+  });
+});
+
+describe('chart templates', () => {
+  it('Business Books records cash, costs and sales through its Collector', () => {
+    const t = builtinTemplates().find((x) => x.id === 'builtin-books')!;
+    const { graph } = load(cloneFromTemplate(t.saved));
+    const engine = new SimEngine(graph);
+    for (let i = 0; i < 40; i++) engine.tick(1);
+    const history = progressHistory(engine.getNodeState('graph')!);
+    expect(history.days.length).toBeGreaterThan(1);
+    for (const port of ['p1', 'p2', 'p3']) expect(history.series[port]?.some((v) => (v ?? 0) > 0)).toBe(true);
+    expect(engine.getNodeState('cash')!.balance).toBeGreaterThan(engine.getNodeState('costs')!.balance as number);
+  });
+  it('SkyCity + Live Books keeps paying the city while the treasury grows', () => {
+    const t = builtinTemplates().find((x) => x.id === 'builtin-citybooks')!;
+    const { graph } = load(cloneFromTemplate(t.saved));
+    const engine = new SimEngine(graph);
+    for (let i = 0; i < 60; i++) engine.tick(1);
+    expect(engine.getNodeState('treasury')!.balance).toBeGreaterThan(0);
+    const history = progressHistory(engine.getNodeState('graph')!);
+    expect(history.series.p1?.some((v) => (v ?? 0) > 0)).toBe(true);
   });
 });

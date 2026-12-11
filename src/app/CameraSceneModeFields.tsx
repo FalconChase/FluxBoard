@@ -1,6 +1,7 @@
 import { useState, type CSSProperties } from 'react';
 import { CAMERA_SCENE_MODES, FOCUS_LIMITS, GLIDE_DEFAULTS, GLIDE_LIMITS, GLIDE_PRESETS, focusSettings, followSettings, glideSettings, sceneMode, type CameraScene, type CameraSceneMode, type FollowSmoothing } from './cameraScenes';
 import { Check, Num, hintStyle, inputStyle } from './MarketFields';
+import { sectionsModeOf } from '../core/nodes/progressSections';
 import { filterObjects, listObjects, type ObjectSources } from './objectList';
 import { theme } from './theme';
 
@@ -112,7 +113,7 @@ export function CameraSceneModeFields({
             style={{ ...inputStyle, marginBottom: 8 }}
             onChange={(e) => {
               const [kind, ...rest] = e.target.value.split(':');
-              patchFollow({ source: kind === 'node' || kind === 'edge' ? { kind, id: rest.join(':') } : null });
+              patchFollow({ source: kind === 'node' || kind === 'edge' || kind === 'playhead' ? { kind, id: rest.join(':') } : null });
             }}
           >
             <option value="">Choose a path or node…</option>
@@ -121,6 +122,18 @@ export function CameraSceneModeFields({
                 .filter((o) => o.group === 'paths')
                 .map((o) => (
                   <option key={o.key} value={`edge:${o.selection.id}`}>
+                    {o.name} ({o.selection.id})
+                  </option>
+                ))}
+            </optgroup>
+            <optgroup label="A graph's &quot;now&quot; playhead (rides along as it grows)">
+              {nodes
+                .filter((o) => {
+                  const n = sources.graph.getNode(o.selection.id);
+                  return n?.kind === 'progress' && sectionsModeOf(n.config);
+                })
+                .map((o) => (
+                  <option key={o.key} value={`playhead:${o.selection.id}`}>
                     {o.name} ({o.selection.id})
                   </option>
                 ))}

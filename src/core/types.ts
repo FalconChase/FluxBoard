@@ -187,6 +187,8 @@ export type NodeKind =
   | 'station'
   /** Tank: a liquid or stacked level (nodes/tank.ts). */
   | 'tank'
+  /** Collector: gathers reading wires into a trunk for a graph's ports (nodes/collector.ts). */
+  | 'collector'
   /** Progress / Balance Graph: charts what other nodes hold over time,
    * through observer links that never take from them. See progress.ts. */
   | 'progress';

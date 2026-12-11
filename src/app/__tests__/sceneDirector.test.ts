@@ -205,3 +205,27 @@ describe('glide defaults', () => {
     expect(glideSettings(scene({ mode: 'glide' })).zoomPct).toBe(10);
   });
 });
+
+describe('following a graph playhead', () => {
+  const at = (x: number): DirectorWorld => ({ ...world([]), playhead: (id) => (id === 'g' ? { x, y: 40 } : undefined) });
+  const follow = scene({ mode: 'follow', follow: { source: { kind: 'playhead', id: 'g' }, smoothing: 'tight' } });
+
+  it('keeps the settings and rides along as the playhead moves right', () => {
+    expect(followSettings(follow).source).toEqual({ kind: 'playhead', id: 'g' });
+    const director = new SceneDirector();
+    director.start('s', { from: { x: 0, y: 0, zoom: 2 }, blend: false });
+    let frame = director.step(follow, at(100), wide, 0)!;
+    expect(frame.pose.x).toBeCloseTo(100);
+    for (let t = 16; t <= 2000; t += 16) frame = director.step(follow, at(100 + t), wide, t)!;
+    expect(frame.pose.x).toBeGreaterThan(1500);
+    expect(frame.pose.y).toBeCloseTo(40, 0);
+    expect(frame.pose.zoom).toBeCloseTo(2);
+  });
+
+  it('holds the saved view when the graph has no playhead', () => {
+    const director = new SceneDirector();
+    director.start('s', { from: { x: 0, y: 0, zoom: 2 }, blend: false });
+    const frame = director.step(follow, world([]), wide, 0)!;
+    expect(frame.pose).toEqual(savedPose(follow, wide));
+  });
+});

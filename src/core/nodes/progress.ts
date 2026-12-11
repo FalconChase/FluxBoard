@@ -3,6 +3,8 @@ import type { EdgeDef, NodeDef, NodeId, NodeKind } from '../types';
 import { debtOwed } from './debt';
 import { fxRate } from './fx';
 import type { NodeBehavior, PerTickHook } from './contract';
+import { MAX_PORTS, graphPortsOf, frozenOf, graphSectionsOf, portsModeOf, stopCheck } from './progressSections';
+import { COLLECTOR_KIND, portReader } from './collector';
 
 /**
  * Progress / Balance Graph: a recorder for up to MAX_TRACKED other
@@ -20,6 +22,8 @@ import type { NodeBehavior, PerTickHook } from './contract';
 
 export const MAX_TRACKED = 3;
 export const MAX_DAYS = 720;
+/** A graph with numbered ports keeps ten years of daily figures. */
+export const MAX_DAYS_SECTIONS = 3650;
 export const MAX_ENTRIES = 120;
 
 export const TRACKABLE_KINDS: readonly NodeKind[] = ['account', 'yield', 'debt', 'buffer', 'allocator', 'counter', 'sink', 'operation', 'fx'];
@@ -105,7 +109,12 @@ export function trackingEdges(inputEdges: EdgeDef[]): EdgeDef[] {
 export function progressWiringError(source: NodeDef, target: NodeDef, targetInputs: EdgeDef[]): string | undefined {
   if (source.kind === 'progress') return 'A Progress Graph only listens — draw the link from the node you want to track INTO the graph.';
   if (target.kind !== 'progress') return undefined;
+  // A collector's strands are the readings; the graph needs numbered ports to take them.
+  if (source.kind === COLLECTOR_KIND) return portsModeOf(target.config) ? (targetInputs.length >= MAX_PORTS ? `A Progress Graph has up to ${MAX_PORTS} ports.` : undefined) : 'A Collector feeds a graph with numbered ports: turn them on first.';
   if (!isTrackableKind(source.kind)) return 'A Progress Graph tracks Accounts, Yields, Debts, Silos, Allocators, Counters, Sinks, Operations or Currency Exchanges.';
+  // A graph with numbered ports may read one node on several ports (say, what
+  // came in and what went out), so only its port count limits it.
+  if (portsModeOf(target.config)) return targetInputs.length >= MAX_PORTS ? `A Progress Graph has up to ${MAX_PORTS} ports.` : undefined;
   if (targetInputs.some((e) => e.source === source.id)) return 'That node is already on this graph.';
   if (targetInputs.length >= MAX_TRACKED) return `A Progress Graph tracks up to ${MAX_TRACKED} nodes.`;
   return undefined;
@@ -129,10 +138,10 @@ function movement(before: TrackedValue, now: TrackedValue): { into: number; out:
 }
 
 /** The history with the latest reading of each tracked node on it. */
-export function recordReading(history: ProgressHistory, day: number, values: Map<NodeId, TrackedValue>): ProgressHistory {
+export function recordReading(history: ProgressHistory, day: number, values: Map<NodeId, TrackedValue>, maxDays = MAX_DAYS): ProgressHistory {
   const newDay = history.days[history.days.length - 1] !== day;
   const days = newDay ? [...history.days, day] : history.days;
-  const drop = Math.max(0, days.length - MAX_DAYS);
+  const drop = Math.max(0, days.length - maxDays);
   /** A node's row for the new `days`, its last cell set by `last`. */
   const row = <T,>(old: T[] | undefined, empty: T, last: (current: T | undefined) => T): T[] => {
     const cells = old ? [...old] : Array<T>(history.days.length).fill(empty);
@@ -155,6 +164,21 @@ export function recordReading(history: ProgressHistory, day: number, values: Map
   // Entries of unlinked nodes leave with them.
   next.entries = next.entries.filter((e) => values.has(e.id)).slice(-MAX_ENTRIES);
   return next;
+}
+
+/** The history with one tracked id's record taken out, so it starts afresh
+ * (its past cells read as "not linked yet"). */
+export function withoutRecord(history: ProgressHistory, id: NodeId): ProgressHistory {
+  const drop = <T,>(rec: Record<NodeId, T>): Record<NodeId, T> => Object.fromEntries(Object.entries(rec).filter(([k]) => k !== id));
+  return {
+    ...history,
+    series: drop(history.series),
+    inflow: drop(history.inflow),
+    outflow: drop(history.outflow),
+    last: drop(history.last),
+    money: drop(history.money),
+    entries: history.entries.filter((e) => e.id !== id),
+  };
 }
 
 /** Index of the first day inside the last `windowDays` (0 = everything). */
@@ -195,15 +219,49 @@ export function flowBuckets(history: ProgressHistory, ids: NodeId[], windowDays:
 /** Runs after every other node has had its tick, so a day's payments are
  * read on the day they happen whatever order the nodes were placed in. */
 const observe: PerTickHook = (node, state, _outputEdges, _dt, _makeItemId, ctx) => {
-  const history = progressHistory(state);
+  let history = progressHistory(state);
+  const readers: Record<string, NodeId> = { ...((state.readers as Record<string, NodeId> | undefined) ?? {}) };
   const values = new Map<NodeId, TrackedValue>();
-  for (const edge of trackingEdges(ctx?.getInputEdges?.(node.id) ?? [])) {
-    const source = ctx?.getNode(edge.source);
-    if (source) values.set(source.id, trackedValue(source, ctx?.getNodeState(source.id) ?? {}, history.money[source.id]));
+  const inputEdges = ctx?.getInputEdges?.(node.id) ?? [];
+  if (portsModeOf(node.config)) {
+    // Numbered ports: the record is kept per port, so one node can fill several.
+    const ports = graphPortsOf(node.config);
+    const board = { node: (id: NodeId) => ctx?.getNode(id), inputs: (id: NodeId) => ctx?.getInputEdges?.(id) ?? [] };
+    for (const port of ports) {
+      const sourceId = portReader(port, ports, inputEdges, board);
+      const source = sourceId ? ctx?.getNode(sourceId) : undefined;
+      if (source && isTrackableKind(source.kind)) {
+        // A port that now reads a different node starts a fresh record.
+        if (readers[port.id] !== undefined && readers[port.id] !== source.id) history = withoutRecord(history, port.id);
+        readers[port.id] = source.id;
+        values.set(port.id, trackedValue(source, ctx?.getNodeState(source.id) ?? {}, history.money[port.id]));
+      }
+    }
+  } else {
+    for (const edge of trackingEdges(inputEdges)) {
+      const source = ctx?.getNode(edge.source);
+      if (source) values.set(source.id, trackedValue(source, ctx?.getNodeState(source.id) ?? {}, history.money[source.id]));
+    }
   }
   // Nothing linked and nothing recorded: there is no history to keep.
   if (values.size === 0 && history.days.length === 0) return { newState: state, actions: [] };
-  return { newState: { ...state, history: recordReading(history, ctx?.getDay?.() ?? 1, values) }, actions: [] };
+  const day = ctx?.getDay?.() ?? 1;
+  const recorded = recordReading(history, day, values, portsModeOf(node.config) ? MAX_DAYS_SECTIONS : MAX_DAYS);
+  let stop: Record<string, unknown> = {};
+  if (portsModeOf(node.config)) {
+    // Sections with a limit: note the day one first falls to it; the card flatlines it from then on.
+    const sections = graphSectionsOf(node.config);
+    if (sections.some((s) => s.stopAt !== undefined)) {
+      const prior = (state.stops as { day: number; label: string; section: string }[] | undefined) ?? [];
+      const checked = stopCheck(sections, graphPortsOf(node.config), recorded, (state.stopArmed as Record<string, boolean> | undefined) ?? {}, frozenOf(prior));
+      stop = { stopArmed: checked.armed };
+      if (checked.hit.length > 0) {
+        const hits = checked.hit.map((id) => ({ day, section: id, label: sections.find((s) => s.id === id)?.label ?? id }));
+        stop = { ...stop, stops: [...prior, ...hits] };
+      }
+    } else if (state.stopArmed) stop = { stopArmed: {} };
+  }
+  return { newState: { ...state, history: recorded, ...(portsModeOf(node.config) ? { readers } : {}), ...stop }, actions: [] };
 };
 
 export const progressBehavior: NodeBehavior = { observe };

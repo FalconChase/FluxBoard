@@ -31,7 +31,7 @@ import { curveBetween, BezierPath, shapeCenter, translatePoints, rotatePoints, t
 import type { SkinConfig } from '../skin/SkinConfig';
 import type { ObjectRegistry } from '../skin/ObjectRegistry';
 import { darkenHex } from '../skin/canvasUtil';
-import { drawNode, drawNodeLockBadge, drawNodeSelectionRing, readoutOf } from '../skin/nodeSkin';
+import { drawNode, drawNodeLockBadge, drawNodeSelectionRing, nodeSkinDefaults, readoutOf } from '../skin/nodeSkin';
 import {
   ORDER_COLORS,
   cardHandlePoint,
@@ -46,8 +46,15 @@ import {
 import { CORNERS, backdropBox, backdropPicture, cornerAt, cornerPoint, inBox, pictureAspect, resizeFromCorner, type Box, type Corner } from '../skin/backdrop';
 import { LadderAnimator } from '../skin/orderBlocks';
 import { drawProgressCard, progressSeries, progressSymbol } from '../skin/progressSkin';
+import { cardThemeOf, columnWidthOf, graphPortsOf, graphSectionsOf, portsModeOf, portsOpenOf, sectionsModeOf, withColumnWidth, withSectionHeight, type ProjectAxis } from '../core/nodes/progressSections';
+import { sectionGripAt, type SectionGrip } from '../skin/sectionsLayout';
+import { playheadOf, portDotsOf, sectionsCardConfig, sectionsCardData } from '../skin/sectionsCard';
+import { syncPortDots, type PortDotSignatures } from './portDotsSync';
+import { drawPortDots, drawSectionGrips, drawSectionsCard } from '../skin/sectionsSkin';
 import { drawFxCard } from '../skin/fxSkin';
 import { progressHistory } from '../core/nodes/progress';
+import { collectorSettings } from '../core/nodes/collector';
+import { COLLECTOR_LIGHT, TRUNK_COLOR, collectorDots, drawCollector, drawFibre, drawPulses, isPointInCollector } from '../skin/collectorDraw';
 import { marginView, type Liquidation } from '../core/nodes/margin';
 import { marketRoute } from '../core/nodes/desk';
 import type { Market } from '../core/market';
@@ -372,6 +379,10 @@ interface FluxCanvasProps {
   /** Draw the background grid (View tab); default true. */
   showGrid?: boolean;
   skyCity?: boolean;
+  /** Days per column for sections graphs that follow the project. */
+  graphPeriod?: number;
+  /** How graphs that follow the project label their columns. */
+  graphAxis?: ProjectAxis;
   /** While paused, also draw timed items that are off their window, dimmed.
    * Off by default: they are hidden unless selected. */
   showGhosts?: boolean;
@@ -699,6 +710,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     canvasBackground = 'white',
     showGrid = true,
     skyCity = false,
+    graphPeriod = 1,
+    graphAxis,
     showGhosts = false,
     onCursorWorldPositionChange,
     showPathDirection = true,
@@ -799,6 +812,10 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
   showGridRef.current = showGrid;
   const skyCityRef = useRef(skyCity);
   skyCityRef.current = skyCity;
+  const graphPeriodRef = useRef(graphPeriod);
+  graphPeriodRef.current = graphPeriod;
+  const graphAxisRef = useRef(graphAxis);
+  graphAxisRef.current = graphAxis;
   const showGhostsRef = useRef(showGhosts);
   showGhostsRef.current = showGhosts;
   const onCursorWorldPositionChangeRef = useRef(onCursorWorldPositionChange);
@@ -1463,6 +1480,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         if (n.kind === 'station') {
           const wall = wallsOf(commuteBoard().stations).find((w) => w.id === n.id)!;
           if (worldPoint.x >= wall.x && worldPoint.x <= wall.x + wall.w && worldPoint.y >= wall.y && worldPoint.y <= wall.y + wall.h) return n.id;
+        } else if (n.kind === 'collector') {
+          if (isPointInCollector(worldPoint, pos)) return n.id;
         } else if (n.kind === 'tank') {
           if (Math.abs(worldPoint.x - pos.x) <= TANK_W / 2 && Math.abs(worldPoint.y - pos.y) <= TANK_H / 2) return n.id;
         } else if (isPointInOctagon(worldPoint, octagonVertices(pos, NODE_RADIUS))) return n.id;
@@ -1470,9 +1489,37 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // A chart card is part of its node.
       for (const { n, pos } of candidates) {
         if (!hasChartCard(n.kind)) continue;
-        const card = marketCardRect(pos, n.config);
+        const card = marketCardRect(pos, sectionsCardConfig(n, engine.getNodeState(n.id) ?? {}, graphPeriodRef.current));
         const worldPoint = nodeLocal(n.id, point);
         if (worldPoint.x >= card.x && worldPoint.x <= card.x + card.w && worldPoint.y >= card.y && worldPoint.y <= card.y + card.h) return n.id;
+      }
+      return undefined;
+    }
+
+    /** The grip of the selected graph's card under `worldPoint`: a section's lower edge, or the period-label row. */
+    function hitTestSectionGrip(worldPoint: Point): { nodeId: NodeId; grip: SectionGrip; startValue: number } | undefined {
+      const sel = selectionRef.current;
+      if (sel?.type !== 'node') return undefined;
+      const node = graph.getNode(sel.id);
+      const pos = floorLayout.getShownPosition(sel.id);
+      if (!node || !pos || !sectionsModeOf(node.config) || isGone(node.id)) return undefined;
+      const card = marketCardRect(pos, sectionsCardConfig(node, engine.getNodeState(node.id) ?? {}, graphPeriodRef.current));
+      const sections = graphSectionsOf(node.config);
+      const local = nodeLocal(node.id, worldPoint);
+      const grip = sectionGripAt({ x: local.x - card.x, y: local.y - card.y }, sections, card.w, card.h, columnWidthOf(node.config), 5 / camera.zoom);
+      if (!grip) return undefined;
+      const startValue = grip.kind === 'height' ? sections.find((s) => s.id === grip.sectionId)!.height : columnWidthOf(node.config);
+      return { nodeId: node.id, grip, startValue };
+    }
+
+    /** The graph whose port + / − button `worldPoint` is on. */
+    function hitTestPortToggle(worldPoint: Point): NodeId | undefined {
+      for (const node of graph.getAllNodes()) {
+        if (node.kind !== 'progress' || !portsModeOf(node.config) || isGone(node.id)) continue;
+        const pos = floorLayout.getShownPosition(node.id);
+        const dots = pos && portDotsOf(node, pos);
+        const local = nodeLocal(node.id, worldPoint);
+        if (dots && Math.hypot(local.x - dots.toggle.x, local.y - dots.toggle.y) <= 9 / camera.zoom) return node.id;
       }
       return undefined;
     }
@@ -1484,6 +1531,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       const node = graph.getNode(sel.id);
       const pos = floorLayout.getShownPosition(sel.id);
       if (!node || !hasChartCard(node.kind) || !pos) return undefined;
+      // A graph of sections sizes its own card; its drag handles come later.
+      if (sectionsModeOf(node.config)) return undefined;
       const handle = cardHandlePoint(pos, node.config);
       const local = nodeLocal(node.id, worldPoint);
       return Math.hypot(local.x - handle.x, local.y - handle.y) <= 11 / camera.zoom ? node.id : undefined;
@@ -2051,7 +2100,17 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         if (!node || !pos) return undefined;
         const reach = NODE_RADIUS * 1.8 * (scenePoses.get(id)?.scale ?? 1);
         const body = { x: pos.x - reach, y: pos.y - reach, w: reach * 2, h: reach * 2 };
-        return unionBox(hasChartCard(node.kind) ? [body, marketCardRect(pos, node.config)] : [body]);
+        return unionBox(hasChartCard(node.kind) ? [body, marketCardRect(pos, sectionsCardConfig(node, engine.getNodeState(node.id) ?? {}, graphPeriodRef.current))] : [body]);
+      },
+      playhead(id) {
+        const node = graph.getNode(id);
+        const pos = scenePoses.get(id) ?? floorLayout.getNodePosition(id);
+        if (!node || !pos) return undefined;
+        const state = engine.getNodeState(id) ?? {};
+        const now = playheadOf(node, state, graphPeriodRef.current);
+        if (!now) return undefined;
+        const card = marketCardRect(pos, sectionsCardConfig(node, state, graphPeriodRef.current));
+        return { x: card.x + now.x, y: card.y + card.h / 2 };
       },
       outEdges: (id) => graph.outputEdges(id).filter((e) => e.edgeKind !== 'dock' && e.edgeKind !== 'signal').map((e) => e.id),
       edgeEnds: (id) => graph.getEdge(id),
@@ -2101,6 +2160,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     }
 
     let lastZoomFrameMs = nowMs();
+    const portDotSignatures: PortDotSignatures = new Map();
     function frame(nowMs: number): void {
       if (nowMs - picturesWarmedAt > 500) {
         picturesWarmedAt = nowMs;
@@ -2192,6 +2252,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         ctx!.drawImage(art.img, at.x, at.y, box.w * camera.zoom, box.h * camera.zoom);
         ctx!.restore();
       }
+
+      // Wires of numbered-port graphs follow their port dots.
+      syncPortDots(graph, floorLayout, portDotSignatures);
 
       // Culling: only draw entities whose position intersects the
       // visible world rect (design doc §3 — virtualization).
@@ -2393,10 +2456,27 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           }
           continue;
         }
+        // A wire at a collector is an optic fibre: a faint strand with pulses of
+        // light running along it while the simulation runs (or always, if its
+        // collector is set to). The pulses are drawn only; nothing moves.
+        const fibreEnds = [graph.getNode(edge.source), graph.getNode(edge.target)];
+        if (edge.edgeKind === 'signal' && fibreEnds.some((n) => n?.kind === 'collector')) {
+          const [from, to] = fibreEnds;
+          let color = TRUNK_COLOR;
+          if (to?.kind === 'progress') color = progressSeries(to, graph, skinConfig, (id) => engine.getNodeState(id)).find((s) => s.edgeId === edge.id)?.color ?? COLLECTOR_LIGHT;
+          else if (from?.kind !== 'collector' && from) color = nodeSkinDefaults[from.kind].fill;
+          const running = driver.isRunning();
+          const lit = running || fibreEnds.some((n) => n?.kind === 'collector' && collectorSettings(n.config).alwaysGlow);
+          paintRoute(edge.id, curve, (path) => {
+            drawFibre(ctx!, path, camera, viewport, color, lit);
+            if (lit) drawPulses(ctx!, path, camera, viewport, edge.id, color, running ? elapsedMs : nowMs);
+          });
+          continue;
+        }
         // A Progress Graph's observer link: dashes in its series' color.
         const graphNode = graph.getNode(edge.target);
         if (graphNode?.kind === 'progress') {
-          const series = progressSeries(graphNode, graph, skinConfig, (id) => engine.getNodeState(id)).find((s) => s.id === edge.source);
+          const series = progressSeries(graphNode, graph, skinConfig, (id) => engine.getNodeState(id)).find((s) => (s.edgeId ? s.edgeId === edge.id : s.id === edge.source));
           if (series?.hideLink) continue;
           paintRoute(edge.id, curve, (path) => {
             const points = samplePoints(path).map((p) => camera.worldToScreen(p, viewport));
@@ -2439,10 +2519,10 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       for (const node of chartNodes) {
         const pos = floorLayout.getShownPosition(node.id);
         if (!pos) continue;
-        const card = marketCardRect(pos, node.config);
+        const state = engine.getNodeState(node.id) ?? {};
+        const card = marketCardRect(pos, sectionsCardConfig(node, state, graphPeriodRef.current));
         if (card.x > bounds.maxX || card.x + card.w < bounds.minX || card.y > bounds.maxY || card.y + card.h < bounds.minY) continue;
         const topLeft = camera.worldToScreen({ x: card.x, y: card.y }, viewport);
-        const state = engine.getNodeState(node.id) ?? {};
         const look = fadeLook(lookOf(node.id), nodeOpacity(node.id));
         if (look === null) continue;
         if (look) beginLayer(look, camera.worldToScreen(pos, viewport));
@@ -2453,12 +2533,25 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           drawMarketCard(ctx!, node, state, topLeft, camera.zoom, card.w, card.h, { animator: ladders, nowMs: elapsedMs, running: driver.isRunning(), numbers: numberAnimator });
         } else if (node.kind === 'fx') {
           drawFxCard(ctx!, node, state, topLeft, camera.zoom, card.w, card.h, { animator: numberAnimator, elapsedMs });
+        } else if (sectionsModeOf(node.config)) {
+          const series = progressSeries(node, graph, skinConfig, (id) => engine.getNodeState(id));
+          const tracked = series.map((s) => graph.getNode(s.nodeId ?? s.id)!);
+          const symbol = series.some((s) => s.money) ? progressSymbol(node.config, tracked) : '';
+          drawSectionsCard(ctx!, sectionsCardData(node, state, symbol, elapsedMs, graphPeriodRef.current, graphAxisRef.current), topLeft, camera.zoom, card.w, card.h, { minX: bounds.minX - card.x, maxX: bounds.maxX - card.x, freezeX: camera.screenToWorld({ x: exportFrame(viewport.width, viewport.height, frameRatioRef.current).x, y: 0 }, viewport).x - card.x });
         } else {
           const series = progressSeries(node, graph, skinConfig, (id) => engine.getNodeState(id));
-          const tracked = series.map((s) => graph.getNode(s.id)!);
+          const tracked = series.map((s) => graph.getNode(s.nodeId ?? s.id)!);
           drawProgressCard(ctx!, node.config, series, progressSymbol(node.config, tracked), progressHistory(state), topLeft, camera.zoom, card.w, card.h, { draw: { animator: numberAnimator, elapsedMs }, nodeId: node.id, state });
         }
-        if (sel?.type === 'node' && sel.id === node.id) {
+        const dots = clean ? undefined : portDotsOf(node, pos);
+        if (dots) {
+          const live = new Set(graph.inputEdges(node.id).map((e) => e.id));
+          drawPortDots(ctx!, dots, graphPortsOf(node.config), live, (p) => camera.worldToScreen(p, viewport), camera.zoom);
+        }
+        if (sel?.type === 'node' && sel.id === node.id && sectionsModeOf(node.config)) {
+          drawSectionGrips(ctx!, graphSectionsOf(node.config), topLeft, camera.zoom, cardThemeOf(node.config));
+        }
+        if (sel?.type === 'node' && sel.id === node.id && !sectionsModeOf(node.config)) {
           drawCardHandle(ctx!, camera.worldToScreen(cardHandlePoint(pos, node.config), viewport), camera.zoom);
         }
         ctx!.restore();
@@ -2763,7 +2856,16 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
               ? iconAnimator.continuous(elapsedMs)
               : iconAnimator.triggered(node.id, state, elapsedMs)
             : undefined;
-        if (node.kind === 'tank') {
+        if (node.kind === 'collector') {
+          const dots = collectorDots(pos);
+          const running = driver.isRunning();
+          drawCollector(ctx!, screen, camera.zoom, {
+            glow: running || collectorSettings(node.config).alwaysGlow,
+            clockMs: running ? elapsedMs : nowMs,
+            wired: dots.map((_, i) => floorLayout.isAnchorOccupied(node.id, 8 + i)),
+            dots: dots.map((p) => camera.worldToScreen(p, viewport)),
+          });
+        } else if (node.kind === 'tank') {
           drawTank(ctx!, node, state, screen, camera.zoom, {
             light: boardTone(canvasTheme.background).ink !== '#ece7da',
             background: canvasTheme.background,
@@ -3554,11 +3656,15 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       | 'reshape'
       | 'measure-draw'
       | 'card-resize'
+      | 'port-toggle'
+      | 'section-resize'
       | 'walkway-point';
     let pointerMode: PointerMode = 'idle';
     let layoutDrag: { grabbed: NodeId; origin: Point; items: Map<string, Point> } | undefined;
     let walkwayDrag: { id: string; index: number; insert: boolean } | undefined;
     let resizeCardId: NodeId | undefined;
+    /** A section height or the column width being dragged on a graph's card. */
+    let sectionDrag: { nodeId: NodeId; grip: SectionGrip; startWorld: Point; startValue: number } | undefined;
     let dragOriginScreen: { x: number; y: number } | null = null;
     let dragLastScreen: { x: number; y: number } | null = null;
     let pendingNodeHitId: NodeId | undefined;
@@ -3948,6 +4054,21 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         return;
       }
 
+      // The + / − button on a graph's port dots folds them away or brings them back.
+      const toggleId = multiSelectArmedRef.current ? undefined : hitTestPortToggle(worldPoint);
+      if (toggleId) {
+        pointerMode = 'port-toggle';
+        graph.updateNodeConfig(toggleId, { portsOpen: !portsOpenOf(graph.getNode(toggleId)!.config) });
+        return;
+      }
+
+      const gripHit = multiSelectArmedRef.current ? undefined : hitTestSectionGrip(worldPoint);
+      if (gripHit) {
+        pointerMode = 'section-resize';
+        sectionDrag = { nodeId: gripHit.nodeId, grip: gripHit.grip, startWorld: worldPoint, startValue: gripHit.startValue };
+        return;
+      }
+
       const resizeId = multiSelectArmedRef.current ? undefined : hitTestCardHandle(worldPoint);
       if (resizeId) {
         pointerMode = 'card-resize';
@@ -4025,6 +4146,22 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const dy = e.clientY - dragLastScreen.y;
         dragLastScreen = { x: e.clientX, y: e.clientY };
         camera.pan(dx, dy);
+        return;
+      }
+
+      if (pointerMode === 'section-resize' && sectionDrag) {
+        const node = graph.getNode(sectionDrag.nodeId);
+        if (node) {
+          const here = toWorld(e.clientX, e.clientY);
+          const g = sectionDrag.grip;
+          // A section follows the pointer down; the column edge nearest the grab follows it sideways.
+          graph.updateNodeConfig(
+            node.id,
+            g.kind === 'height'
+              ? withSectionHeight(node.config, g.sectionId, sectionDrag.startValue + (here.y - sectionDrag.startWorld.y))
+              : withColumnWidth(sectionDrag.startValue + (here.x - sectionDrag.startWorld.x) / g.column),
+          );
+        }
         return;
       }
 

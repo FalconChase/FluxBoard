@@ -18,6 +18,7 @@ const GLYPHS: Record<NodeKind, { icon?: AnnotationIconKind; size: number }> = {
   debt: { icon: 'creditCard', size: LARGE },
   fx: { icon: 'moneyAlt', size: LARGE },
   tank: { icon: 'machineTank', size: LARGE },
+  collector: { size: LARGE },
   station: { icon: 'money', size: LARGE },
   orderbook: { icon: 'bizBarChart', size: LARGE },
   price: { icon: 'trendUp', size: LARGE },

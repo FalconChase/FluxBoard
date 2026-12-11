@@ -1,7 +1,9 @@
 import { SECTORS, sectorInfo, stationSettings, storageSettings, type Flow } from '../core/nodes/station';
+import type { ProjectAxis } from '../core/nodes/progressSections';
 import { MAX_BURST, burstMax, burstSize, variation } from '../core/nodes/burst';
 import { ItemIconSelect } from './ItemIconSelect';
 import { TankFields } from './TankFields';
+import { CollectorFields } from './CollectorFields';
 import { defaultNodeGlyph } from '../skin/nodeGlyphs';
 import { CURRENCIES } from '../core/money';
 import { FxFields } from './FxFields';
@@ -74,6 +76,9 @@ interface PropertiesPanelProps {
   selection: Selection | null;
   graph: GraphModel;
   skinConfig: SkinConfig;
+  /** Days per column for sections graphs that follow the project (View tab). */
+  graphPeriod?: number;
+  graphAxis?: ProjectAxis;
   floorLayout: FloorLayout;
   sketchLayer: SketchLayer;
   /** Canvas annotations (INSERT tab, 2026-09-09) — free-floating
@@ -247,6 +252,8 @@ export function PropertiesPanel({
   recordingBusy,
   onMarketCommand,
   getNodeState,
+  graphPeriod,
+  graphAxis,
   onImportCustomIcon,
   cueEditor,
   sceneLayoutSection,
@@ -332,6 +339,8 @@ export function PropertiesPanel({
             onDuplicate={onDuplicate}
             onMarketCommand={onMarketCommand}
             getNodeState={getNodeState}
+            graphPeriod={graphPeriod}
+            graphAxis={graphAxis}
             customIconLibrary={customIconLibrary}
             onImportCustomIcon={onImportCustomIcon}
           />
@@ -641,6 +650,8 @@ function NodeProperties({
   onDuplicate,
   onMarketCommand,
   getNodeState,
+  graphPeriod,
+  graphAxis,
   customIconLibrary,
   onImportCustomIcon,
 }: {
@@ -655,6 +666,8 @@ function NodeProperties({
   onDuplicate: () => void;
   onMarketCommand: (nodeId: string, verb: MarketVerb | PaceVerb) => void;
   getNodeState: (nodeId: string) => Record<string, unknown> | undefined;
+  graphPeriod?: number;
+  graphAxis?: ProjectAxis;
 }) {
   // The graph is mutated in place, so a config edit has to ask for a redraw
   // or the controls below keep showing the old value.
@@ -732,11 +745,12 @@ function NodeProperties({
       {node.kind === 'account' && <AccountFields node={node} onChange={patch} graph={graph} objectRegistry={objectRegistry} />}
       {node.kind === 'desk' && <DeskFields node={node} graph={graph} />}
       {node.kind === 'fx' && <FxFields node={node} graph={graph} onChange={patch} />}
+      {node.kind === 'collector' && <CollectorFields node={node} graph={graph} onChange={patch} />}
       {node.kind === 'tank' && <TankFields key={`tank-${node.id}`} node={node} onChange={patch} />}
       {node.kind === 'agent' && <AgentFields node={node} onChange={patch} graph={graph} getNodeState={getNodeState} onCommand={(verb) => onMarketCommand(nodeId, verb)} />}
       {node.kind === 'orderbook' && <OrderBookFields node={node} onChange={patch} graph={graph} onCommand={(verb) => onMarketCommand(nodeId, verb)} />}
 
-      {node.kind === 'progress' && <ProgressFields node={node} graph={graph} skinConfig={skinConfig} getNodeState={getNodeState} onChange={patch} />}
+      {node.kind === 'progress' && <ProgressFields node={node} graph={graph} skinConfig={skinConfig} getNodeState={getNodeState} projectPeriod={graphPeriod} projectAxis={graphAxis} onChange={patch} />}
 
       <SingleOutputSidePicker nodeId={nodeId} kind={node.kind} graph={graph} floorLayout={floorLayout} />
 

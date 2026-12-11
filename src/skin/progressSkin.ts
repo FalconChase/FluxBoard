@@ -6,6 +6,8 @@
 import type { GraphModel } from '../core/GraphModel';
 import { MARKET_UNITS, marketSymbol } from '../core/market';
 import { flowBuckets, progressHistory, trackedValue, trackingEdges, windowStart, type ProgressHistory } from '../core/nodes/progress';
+import { graphPortsOf, portsModeOf } from '../core/nodes/progressSections';
+import { portReader } from '../core/nodes/collector';
 import type { RuntimeState } from '../core/NodeRuntimeState';
 import type { NodeDef, NodeId } from '../core/types';
 import type { Point } from '../floor/bezier';
@@ -26,7 +28,12 @@ export const WINDOW_CHOICES = [30, 60, 90, 180, 360, 0] as const;
 export const FLOW_PERIODS = [0, 1, 7, 30] as const;
 
 export interface ProgressSeries {
+  /** The tracked node's id; on a graph with numbered ports, the port's id. */
   id: NodeId;
+  /** The node being read, when `id` is a port's (absent on a plain graph). */
+  nodeId?: NodeId;
+  /** The observer link feeding it, on a graph with numbered ports. */
+  edgeId?: string;
   label: string;
   /** The label with no override typed in. */
   defaultLabel: string;
@@ -129,6 +136,7 @@ export function progressSeries(
   const used = new Set<string>();
   const kindSeen = new Map<string, number>();
   const out: ProgressSeries[] = [];
+  if (portsModeOf(node.config)) return portSeries(node, graph, skinConfig, getState, history);
   for (const edge of trackingEdges(graph.inputEdges(node.id))) {
     const source = graph.getNode(edge.source);
     if (!source) continue;
@@ -151,6 +159,52 @@ export function progressSeries(
       current: live.value,
       values: history.series[source.id] ?? history.days.map(() => null),
       ...(style?.hideLink === true ? { hideLink: true } : {}),
+    });
+  }
+  return out;
+}
+
+/** A graph with numbered ports: one series per port that has a live wire,
+ * showing what its reading type asks for (the balance, or each day's money in,
+ * out or net). The record is kept under the port's id. */
+function portSeries(
+  node: NodeDef,
+  graph: GraphModel,
+  skinConfig: SkinConfig,
+  getState: (id: NodeId) => RuntimeState | undefined,
+  history: ProgressHistory,
+): ProgressSeries[] {
+  const inputs = graph.inputEdges(node.id);
+  const kindSeen = new Map<string, number>();
+  const out: ProgressSeries[] = [];
+  const ports = graphPortsOf(node.config);
+  const board = { node: (id: NodeId) => graph.getNode(id), inputs: (id: NodeId) => graph.inputEdges(id) };
+  for (const port of ports) {
+    const edge = inputs.find((e) => e.id === port.edgeId && e.active && e.edgeKind === 'signal');
+    const readerId = portReader(port, ports, inputs, board);
+    const source = readerId ? graph.getNode(readerId) : undefined;
+    if (!edge || !source) continue;
+    const icon = skinConfig.getNodeIcon(source.id);
+    const kind = source.kind === 'buffer' ? 'Silo' : capitalize(nodeKindLabel(source.kind));
+    const nth = (kindSeen.get(kind) ?? 0) + 1;
+    kindSeen.set(kind, nth);
+    const defaultLabel = icon?.label?.trim() || (nth === 1 ? kind : `${kind} ${nth}`);
+    const live = trackedValue(source, getState(source.id) ?? {}, history.money[port.id]);
+    const into = history.inflow[port.id];
+    const outOf = history.outflow[port.id];
+    const values: (number | null)[] =
+      port.metric === 'inflow' ? (into ?? []) : port.metric === 'outflow' ? (outOf ?? []) : port.metric === 'net' ? history.days.map((_, i) => Math.round(((into?.[i] ?? 0) - (outOf?.[i] ?? 0)) * 100) / 100) : (history.series[port.id] ?? history.days.map(() => null));
+    const last = values[values.length - 1];
+    out.push({
+      id: port.id,
+      nodeId: source.id,
+      edgeId: edge.id,
+      label: port.label?.trim() || defaultLabel,
+      defaultLabel,
+      color: port.color,
+      money: live.money,
+      current: port.metric === 'value' ? live.value : (last ?? 0),
+      values,
     });
   }
   return out;
@@ -192,7 +246,7 @@ export function goalProgress(series: ProgressSeries, goal: number): { percent: n
   return { percent, reached };
 }
 
-function text(ctx: CanvasRenderingContext2D, value: string, x: number, y: number, size: number, color: string, align: CanvasTextAlign = 'left', weight = 500): void {
+export function text(ctx: CanvasRenderingContext2D, value: string, x: number, y: number, size: number, color: string, align: CanvasTextAlign = 'left', weight = 500): void {
   ctx.font = `${weight} ${size}px ${FONT}`;
   ctx.fillStyle = color;
   ctx.textAlign = align;
@@ -201,7 +255,7 @@ function text(ctx: CanvasRenderingContext2D, value: string, x: number, y: number
 }
 
 /** `value` cut with an ellipsis to fit `max` at the current font size. */
-function fit(ctx: CanvasRenderingContext2D, value: string, max: number, size: number, weight: number): string {
+export function fit(ctx: CanvasRenderingContext2D, value: string, max: number, size: number, weight: number): string {
   ctx.font = `${weight} ${size}px ${FONT}`;
   if (ctx.measureText(value).width <= max) return value;
   let cut = value;
