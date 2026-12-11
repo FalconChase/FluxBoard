@@ -41,8 +41,8 @@ import { cameraSceneTimings, sceneMode, type CameraScene } from './cameraScenes'
 import { CameraSceneModeFields } from './CameraSceneModeFields';
 import type { ObjectSources } from './objectList';
 import { CALLOUT_COLORS, type CalloutSettings, type MediaSettings } from './overlayEffects';
-import { DEFAULT_CLIP_SEC, MIN_CLIP_SEC, annotationWindows, followsScenes, newTextTiming } from './textTiming';
-import { TEXT_ANIM_KINDS, TEXT_ANIM_EXITS, TEXT_ANIM_DEFAULT_KIND, TEXT_ANIM_DEFAULT_DURATION_MS, type TextAnimExit, type TextAnimKind } from './textAnimation';
+import { DEFAULT_CLIP_SEC, MIN_CLIP_SEC, annotationWindows, canFollowScenes, followsScenes, newTextTiming } from './textTiming';
+import { FRAME_ANIM_KINDS, SLIDE_FROMS, TEXT_ANIM_KINDS, TEXT_ANIM_EXITS, TEXT_ANIM_DEFAULT_KIND, TEXT_ANIM_DEFAULT_DURATION_MS, type SlideFrom, type TextAnimExit, type TextAnimKind } from './textAnimation';
 import type { OverlayClock } from './overlayClock';
 import {
   ANNOTATION_ICON_LABEL,
@@ -505,6 +505,13 @@ function CameraSceneProperties({
           </select>
         </div>
       )}
+
+      <div style={rowStyle}>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: theme.text1 }}>
+          <input type="checkbox" checked={scene.muteTransition === true} onChange={(e) => onUpdate(scene.id, { muteTransition: e.target.checked || undefined })} />
+          No transition sound
+        </label>
+      </div>
 
       <div style={rowStyle}>
         <label style={labelStyle}>Delay before next scene</label>
@@ -5141,9 +5148,12 @@ function TimingSection({
   const now = (): number => Math.max(0, Math.round(overlayClock.getElapsedSec() * 10) / 10);
 
   const isText = a.kind === 'text';
+  /** Text and media frames can animate and follow camera scenes. */
+  const animates = canFollowScenes(a);
   const mode = timingMode(a);
   const spans = cameraSceneTimings(cameraScenes).map((t) => ({ id: t.scene.id, startSec: t.startSec, endSec: t.endSec }));
   const linked = followsScenes(a, spans);
+  const animKind = a.animIn ?? (linked ? TEXT_ANIM_DEFAULT_KIND : 'none');
   const start = a.startTimeSec ?? 0;
   const end = a.endTimeSec;
   const noun = isText ? 'text' : 'annotation';
@@ -5176,7 +5186,11 @@ function TimingSection({
     const next = on ? [...ids, sceneId] : ids.filter((id) => id !== sceneId);
     if (next.length === 0) unlink();
     // Scenes take over the timing, so an own start/end would only clip it.
-    else change({ sceneIds: next, ...(linked ? {} : { startTimeSec: undefined, endTimeSec: undefined }) });
+    else {
+      // A frame newly tied to scenes should also leave with them.
+      const leaves = a!.kind === 'frame' && a!.animExit === undefined ? { animExit: 'animate' as const } : {};
+      change({ sceneIds: next, ...(linked ? {} : { startTimeSec: undefined, endTimeSec: undefined, ...leaves }) });
+    }
   }
 
   const windows = linked ? (annotationWindows(a, spans) ?? []) : [];
@@ -5259,18 +5273,26 @@ function TimingSection({
           </p>
         )}
 
-        {mode === 'timeline' && isText && (
+        {mode === 'timeline' && animates && (
           <>
             <label style={labelStyle}>Animation</label>
             <select
-              value={a.animIn ?? (linked ? TEXT_ANIM_DEFAULT_KIND : 'none')}
+              aria-label="Animation"
+              value={animKind}
               style={{ ...inputStyle, marginBottom: 8 }}
               onChange={(e) => change({ animIn: e.target.value as TextAnimKind })}
             >
-              {TEXT_ANIM_KINDS.map((k) => (
+              {(isText ? TEXT_ANIM_KINDS : FRAME_ANIM_KINDS).map((k) => (
                 <option key={k.id} value={k.id}>{k.label}</option>
               ))}
             </select>
+            {animKind === 'slide' && (
+              <select aria-label="Slide direction" value={a.animDir ?? 'bottom'} style={{ ...inputStyle, marginBottom: 8 }} onChange={(e) => change({ animDir: e.target.value as SlideFrom })}>
+                {SLIDE_FROMS.map((k) => (
+                  <option key={k.id} value={k.id}>{k.label}</option>
+                ))}
+              </select>
+            )}
             <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
               <NumberField
                 label="Animation (ms)"
@@ -5292,7 +5314,7 @@ function TimingSection({
           </>
         )}
 
-        {mode === 'timeline' && isText && cameraScenes.length > 0 && (
+        {mode === 'timeline' && animates && cameraScenes.length > 0 && (
           <>
             <label style={labelStyle}>Follow camera scenes (optional)</label>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginBottom: 10 }}>

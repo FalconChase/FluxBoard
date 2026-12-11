@@ -4,7 +4,7 @@ import { FloorLayout } from '../floor/floorLayout';
 import type { SimSnapshot } from '../core/SimEngine';
 import { SkinConfig, type NodeIconSkin } from '../skin/SkinConfig';
 import type { NodeCharacter } from '../skin/reactiveCharacter';
-import { isSfxId, nodeSfx, type SfxId } from '../skin/sfx';
+import { isSfxId, nodeSfx, type SceneSound, type SfxId } from '../skin/sfx';
 import type { EdgeSkin } from '../skin/pathSkin';
 import { ObjectRegistry, type ObjectTypeDef } from '../skin/ObjectRegistry';
 import { GroupRegistry, type GroupDef } from '../skin/GroupRegistry';
@@ -90,6 +90,10 @@ export interface CanvasSettings {
   /** Share of their volume node sounds keep while the voiceover speaks,
    * 0..1; undefined = NODE_SOUND_UNDER_VOICE. */
   nodeSoundUnderVoice?: number;
+  /** Sound on a camera scene change; undefined = off. */
+  sceneSound?: SceneSound;
+  /** Its loudness, 0..1; undefined = SCENE_SOUND_VOLUME. */
+  sceneSoundVolume?: number;
 }
 
 interface EdgeGeometry {

@@ -32,7 +32,7 @@ export interface TextBlock {
 export function computeTextBlocks(annotations: readonly Annotation[], scenes: readonly SceneSpan[]): TextBlock[] {
   const blocks: Omit<TextBlock, 'lane'>[] = [];
   for (const a of annotations) {
-    if (a.kind !== 'text' || !a.sceneIds || a.sceneIds.length === 0 || timingMode(a) === 'always') continue;
+    if ((a.kind !== 'text' && a.kind !== 'frame') || !a.sceneIds || a.sceneIds.length === 0 || timingMode(a) === 'always') continue;
     const ids = a.sceneIds;
     scenes.forEach((s, i) => {
       if (!ids.includes(s.id)) return;
@@ -40,7 +40,7 @@ export function computeTextBlocks(annotations: readonly Annotation[], scenes: re
       if (prev && ids.includes(prev.id)) return; // continuation of a streak
       blocks.push({
         annotationId: a.id,
-        label: a.label || 'Text',
+        label: a.label || (a.kind === 'frame' ? 'Frame' : 'Text'),
         kind: a.animIn ?? TEXT_ANIM_DEFAULT_KIND,
         sceneId: s.id,
         sceneStartSec: s.startSec,

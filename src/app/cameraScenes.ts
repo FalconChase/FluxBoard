@@ -100,6 +100,8 @@ export interface CameraScene {
   follow?: Partial<FollowSettings>;
   /** What this scene moves, resizes or bends, over the resting board. */
   layout?: SceneLayout;
+  /** true = no transition sound as this scene comes on. */
+  muteTransition?: boolean;
 }
 
 /** static: ease to the saved view and hold. glide: drift or push in from it.
@@ -269,6 +271,16 @@ export function cameraSceneTimings(scenes: CameraScene[]): { scene: CameraScene;
     cursor = endSec;
     return { scene, startSec, endSec };
   });
+}
+
+/** When each scene change that is heard happens: every scene after the first,
+ * unless it is muted. Scenes starting together sound once. */
+export function transitionTimes(scenes: CameraScene[]): number[] {
+  const times = cameraSceneTimings(scenes)
+    .slice(1)
+    .filter(({ scene }) => !scene.muteTransition)
+    .map(({ startSec }) => startSec);
+  return [...new Set(times)];
 }
 
 /** The scenes as the layout resolver reads them. */

@@ -7,7 +7,7 @@
  */
 import { AudioBufferSource, BufferTarget, CanvasSource, getFirstEncodableAudioCodec, getFirstEncodableVideoCodec, Mp4OutputFormat, Output, StreamTarget } from 'mediabunny';
 import { renderAudioMix, type ExportAudioSource } from './exportAudio';
-import type { SfxTrack } from '../skin/sfx';
+import { mixInto, type OneShot, type SfxTrack } from '../skin/sfx';
 import { AUDIO_BITS_PER_SECOND, centeredCrop, EXPORT_QUALITIES, VIDEO_FORMATS, type ExportSettings, type VideoFormat } from './videoExport';
 
 const AUDIO_RATE = 48_000;
@@ -173,6 +173,8 @@ export interface OfflineExportOptions {
   audio: readonly ExportAudioSource[];
   /** Node sound effects, added to the mix while the frames are drawn. */
   sfx?: SfxTrack;
+  /** Sounds at known times (scene changes), added to the mix before encoding. */
+  oneShots?: readonly OneShot[];
   save: SaveTarget;
   /** Moves the board to `timeSec` and draws it into `canvas`. */
   renderFrame: (index: number, timeSec: number) => Promise<void> | void;
@@ -227,13 +229,15 @@ export async function runOfflineExport(o: OfflineExportOptions): Promise<Offline
   let audioKind: OfflineExportResult['audio'] = 'none';
   let mix: AudioBuffer | undefined;
   let audioSource: AudioBufferSource | undefined;
-  if (o.audio.length > 0 || o.sfx) {
+  if (o.audio.length > 0 || o.sfx || o.oneShots?.length) {
     const codec = await getFirstEncodableAudioCodec(['aac', 'opus'], { numberOfChannels: 2, sampleRate: AUDIO_RATE, bitrate: AUDIO_BITS_PER_SECOND });
     if (codec) {
       const mixStart = performance.now();
       mix = await renderAudioMix(o.audio, total / fps, AUDIO_RATE);
       const mixed = mix;
-      o.sfx?.attach(Array.from({ length: mixed.numberOfChannels }, (_, c) => mixed.getChannelData(c)), AUDIO_RATE);
+      const channels = Array.from({ length: mixed.numberOfChannels }, (_, c) => mixed.getChannelData(c));
+      for (const shot of o.oneShots ?? []) mixInto(channels, shot.samples, Math.round(shot.atSec * AUDIO_RATE), shot.level);
+      o.sfx?.attach(channels, AUDIO_RATE);
       timings.audioMs += performance.now() - mixStart;
       audioSource = new AudioBufferSource({ codec, bitrate: AUDIO_BITS_PER_SECOND });
       output.addAudioTrack(audioSource);

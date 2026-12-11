@@ -1,5 +1,6 @@
 /**
- * Pure maths for text enter/exit animations (textTiming.ts says when).
+ * Pure maths for enter/exit animations of text and media frames
+ * (textTiming.ts says when).
  * No canvas, no DOM -- FluxCanvas applies the result.
  */
 
@@ -11,7 +12,9 @@ export interface SceneTextRun {
   exitMs?: number;
 }
 
-export type TextAnimKind = 'none' | 'fade' | 'typewriter' | 'slide' | 'pop';
+export type TextAnimKind = 'none' | 'fade' | 'typewriter' | 'slide' | 'pop' | 'zoom';
+/** The side a slide comes in from (and leaves by). */
+export type SlideFrom = 'left' | 'right' | 'top' | 'bottom';
 export type TextAnimExit = 'stay' | 'animate' | 'cut';
 
 export const TEXT_ANIM_KINDS: { id: TextAnimKind; label: string }[] = [
@@ -20,7 +23,25 @@ export const TEXT_ANIM_KINDS: { id: TextAnimKind; label: string }[] = [
   { id: 'typewriter', label: 'Typewriter' },
   { id: 'slide', label: 'Slide + fade' },
   { id: 'pop', label: 'Pop / scale' },
+  { id: 'zoom', label: 'Zoom' },
 ];
+/** A media frame has no letters to type. */
+export const FRAME_ANIM_KINDS = TEXT_ANIM_KINDS.filter((k) => k.id !== 'typewriter');
+export const SLIDE_FROMS: { id: SlideFrom; label: string }[] = [
+  { id: 'bottom', label: 'From the bottom' },
+  { id: 'top', label: 'From the top' },
+  { id: 'left', label: 'From the left' },
+  { id: 'right', label: 'From the right' },
+];
+const SLIDE_VECTORS: Record<SlideFrom, { x: number; y: number }> = {
+  left: { x: -1, y: 0 },
+  right: { x: 1, y: 0 },
+  top: { x: 0, y: -1 },
+  bottom: { x: 0, y: 1 },
+};
+/** How far out a slide starts, in font sizes. A frame reads the same offset
+ * as a share of this and travels half its own size. */
+export const SLIDE_EM = 1.2;
 export const TEXT_ANIM_EXITS: { id: TextAnimExit; label: string }[] = [
   { id: 'stay', label: 'Stay visible' },
   { id: 'animate', label: 'Animate out' },
@@ -36,12 +57,15 @@ export interface TextAnimFields {
   animDurationMs?: number;
   animDelayMs?: number;
   animExit?: TextAnimExit;
+  /** Slide only; absent = from the bottom. */
+  animDir?: SlideFrom;
 }
 
 export interface TextAnimState {
   /** 0..1 multiplier on the text's alpha. */
   alpha: number;
-  /** Vertical offset in multiples of the font size (positive = down). */
+  /** Offset in multiples of the font size (positive = right, down). */
+  dxEm: number;
   dyEm: number;
   /** Scale about the text's anchor point. */
   scale: number;
@@ -49,7 +73,7 @@ export interface TextAnimState {
   chars: number;
 }
 
-export const TEXT_ANIM_VISIBLE: TextAnimState = { alpha: 1, dyEm: 0, scale: 1, chars: 1 };
+export const TEXT_ANIM_VISIBLE: TextAnimState = { alpha: 1, dxEm: 0, dyEm: 0, scale: 1, chars: 1 };
 
 const clamp01 = (x: number): number => (x < 0 ? 0 : x > 1 ? 1 : x);
 const easeOut = (t: number): number => 1 - (1 - t) * (1 - t) * (1 - t);
@@ -64,20 +88,27 @@ export function hasSceneTextAnimation(a: TextAnimFields): boolean {
 }
 
 /** Shape of an animation at progress p (0 = hidden, 1 = fully shown). */
-export function textAnimStateAt(kind: TextAnimKind, p: number): TextAnimState {
+export function textAnimStateAt(kind: TextAnimKind, p: number, from: SlideFrom = 'bottom'): TextAnimState {
   const q = clamp01(p);
+  const still = { dxEm: 0, dyEm: 0, scale: 1, chars: 1 };
   switch (kind) {
     case 'none':
-      return { alpha: q > 0 ? 1 : 0, dyEm: 0, scale: 1, chars: 1 };
+      return { ...still, alpha: q > 0 ? 1 : 0 };
     case 'typewriter':
-      return { alpha: q > 0 ? 1 : 0, dyEm: 0, scale: 1, chars: q };
-    case 'slide':
-      return { alpha: easeOut(q), dyEm: (1 - easeOut(q)) * 1.2, scale: 1, chars: 1 };
+      return { ...still, alpha: q > 0 ? 1 : 0, chars: q };
+    case 'slide': {
+      const left = (1 - easeOut(q)) * SLIDE_EM;
+      const v = SLIDE_VECTORS[from];
+      // "|| 0" keeps the still axis from reading -0.
+      return { ...still, alpha: easeOut(q), dxEm: v.x * left || 0, dyEm: v.y * left || 0 };
+    }
     case 'pop':
-      return { alpha: clamp01(q * 3), dyEm: 0, scale: q <= 0 ? 0 : 0.5 + 0.5 * easeOutBack(q), chars: 1 };
+      return { ...still, alpha: clamp01(q * 3), scale: q <= 0 ? 0 : 0.5 + 0.5 * easeOutBack(q) };
+    case 'zoom':
+      return { ...still, alpha: easeOut(q), scale: 0.2 + 0.8 * easeOut(q) };
     case 'fade':
     default:
-      return { alpha: easeOut(q), dyEm: 0, scale: 1, chars: 1 };
+      return { ...still, alpha: easeOut(q) };
   }
 }
 
@@ -99,5 +130,5 @@ export function textAnimProgress(a: TextAnimFields, run: SceneTextRun, nowMs: nu
 /** null run (idle / not scene-driven) => plainly visible. */
 export function sceneTextAnimState(a: TextAnimFields, run: SceneTextRun | null, nowMs: number): TextAnimState {
   if (!hasSceneTextAnimation(a) || run === null) return TEXT_ANIM_VISIBLE;
-  return textAnimStateAt(a.animIn ?? TEXT_ANIM_DEFAULT_KIND, textAnimProgress(a, run, nowMs));
+  return textAnimStateAt(a.animIn ?? TEXT_ANIM_DEFAULT_KIND, textAnimProgress(a, run, nowMs), a.animDir);
 }

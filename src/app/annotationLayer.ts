@@ -27,7 +27,7 @@ import type { OfficeSettings, WalkwaySettings } from '../skin/crowd';
  * in this file's own Annotation interface. */
 export type { AnnotationIconKind };
 
-import type { TextAnimKind, TextAnimExit } from './textAnimation';
+import type { SlideFrom, TextAnimKind, TextAnimExit } from './textAnimation';
 import type { CalloutSettings, MediaSettings } from './overlayEffects';
 
 export type AnchorMode = 'board' | 'screen' | 'world';
@@ -195,12 +195,14 @@ export interface Annotation {
   /** Scene-triggered text animation (2026-11): ids of the Camera Scenes
    * this text box follows. Its time window then comes from those scenes
    * and it animates in as each run of them starts (textTiming.ts).
-   * Absent/empty = timed by its own start/end. Text kind only. */
+   * Absent/empty = timed by its own start/end. Text and media frames. */
   sceneIds?: string[];
   animIn?: TextAnimKind;
   animDurationMs?: number;
   animDelayMs?: number;
   animExit?: TextAnimExit;
+  /** Slide animation: the side it comes from; absent = the bottom. */
+  animDir?: SlideFrom;
   /** Text only: show a live number from this node (its badge value, e.g. a
    * Counter's count or an Account's balance). `{value}` in `label` marks
    * where it goes; without it the number is the whole caption. */

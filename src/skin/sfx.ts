@@ -111,6 +111,79 @@ export function sfxSamples(id: SfxId, rate = SFX_RATE): Float32Array {
   return out;
 }
 
+/** The sounds a camera scene change can make. */
+export type TransitionSfxId = 'whoosh' | 'chime' | 'click';
+export type SceneSound = TransitionSfxId | 'off';
+
+export const SCENE_SOUND_OPTIONS: readonly { id: SceneSound; label: string }[] = [
+  { id: 'off', label: 'Off' },
+  { id: 'whoosh', label: 'Whoosh' },
+  { id: 'chime', label: 'Chime' },
+  { id: 'click', label: 'Click' },
+];
+export const SCENE_SOUND_VOLUME = 0.7;
+export const isSceneSound = (value: unknown): value is SceneSound => SCENE_SOUND_OPTIONS.some((o) => o.id === value);
+
+const WHOOSH_SEC = 0.55;
+const CLICK_SEC = 0.04;
+/** Loudest sample of a whoosh or click: a touch above a node effect, as only
+ * one is ever heard at a time. */
+const TRANSITION_PEAK = 0.22;
+
+/** Noise through a low-pass that opens and closes again: air going past. */
+function whoosh(rate: number): Float32Array {
+  const out = new Float32Array(Math.round(WHOOSH_SEC * rate));
+  let seed = 1;
+  let low = 0;
+  let lower = 0;
+  for (let i = 0; i < out.length; i++) {
+    seed = (seed * 16807) % 2147483647;
+    const noise = (seed / 2147483647) * 2 - 1;
+    const swell = Math.sin(Math.PI * (i / (out.length - 1)));
+    const k = 1 - Math.exp((-TAU * (250 + 2600 * swell * swell)) / rate);
+    low += k * (noise - low);
+    lower += k * (low - lower);
+    out[i] = lower * swell * swell;
+  }
+  return out;
+}
+
+/** A single dry tick. */
+function click(rate: number): Float32Array {
+  const out = new Float32Array(Math.round(CLICK_SEC * rate));
+  let seed = 1;
+  for (let i = 0; i < out.length; i++) {
+    seed = (seed * 16807) % 2147483647;
+    const t = i / rate;
+    const edge = Math.min(1, i / (rate * 0.001), (out.length - 1 - i) / (rate * 0.008));
+    out[i] = (0.6 * ((seed / 2147483647) * 2 - 1) * Math.exp(-t * 600) + Math.sin(TAU * 1800 * t) * Math.exp(-t * 180)) * edge;
+  }
+  return out;
+}
+
+export const transitionDurationSec = (id: TransitionSfxId): number => (id === 'whoosh' ? WHOOSH_SEC : id === 'click' ? CLICK_SEC : sfxDurationSec('chime'));
+
+/** The samples of one transition sound, mono, the same every time. */
+export function transitionSamples(id: TransitionSfxId, rate = SFX_RATE): Float32Array {
+  if (id === 'chime') return sfxSamples('chime', rate);
+  const key = `transition-${id}@${rate}`;
+  const known = cache.get(key);
+  if (known) return known;
+  const out = id === 'whoosh' ? whoosh(rate) : click(rate);
+  let top = 0;
+  for (const v of out) top = Math.max(top, Math.abs(v));
+  if (top > 0) for (let i = 0; i < out.length; i++) out[i] = (out[i]! / top) * TRANSITION_PEAK;
+  cache.set(key, out);
+  return out;
+}
+
+/** A sound placed at a known time in the video. */
+export interface OneShot {
+  atSec: number;
+  samples: Float32Array;
+  level: number;
+}
+
 /** Quieter than this is not worth a voice. */
 export const SFX_SILENT = 0.02;
 // Shares of the video frame's short side that a 44 px node fills in a 1080p

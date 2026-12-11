@@ -1,3 +1,5 @@
+import { SCENE_SOUND_OPTIONS, type SceneSound } from '../skin/sfx';
+import { playTransitionAloud } from './sfxPlayer';
 import { SECTORS, sectorInfo, type Sector } from '../core/nodes/station';
 import { SURFACES, type Surface } from '../skin/crowd';
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
@@ -231,6 +233,11 @@ interface RibbonProps {
   onNodeSoundFollowCameraChange: (v: boolean) => void;
   nodeSoundUnderVoice: number;
   onNodeSoundUnderVoiceChange: (v: number) => void;
+  /** Sound on each camera scene change. */
+  sceneSound: SceneSound;
+  onSceneSoundChange: (v: SceneSound) => void;
+  sceneSoundVolume: number;
+  onSceneSoundVolumeChange: (v: number) => void;
   /** Where Record from Start will stop, and why. */
   recordEnd: RecordingEnd;
   recordEndText: string;
@@ -456,6 +463,10 @@ export function Ribbon({
   onNodeSoundFollowCameraChange,
   nodeSoundUnderVoice,
   onNodeSoundUnderVoiceChange,
+  sceneSound,
+  onSceneSoundChange,
+  sceneSoundVolume,
+  onSceneSoundVolumeChange,
   recordEnd,
   recordEndText,
   onRecordEndTextChange,
@@ -1045,6 +1056,40 @@ export function Ribbon({
                 style={{ width: 80 }}
               />
               {Math.round(nodeSoundUnderVoice * 100)}%
+            </div>
+          </RibbonGroup>
+        )}
+
+        {activeTab === 'manage' && (
+          <RibbonGroup title="Transition sounds" info="A short sound as each camera scene after the first comes on, here and in exported video. It is turned down under the voiceover by the same Under voice setting as node sounds. A single scene can be muted in its properties.">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, justifyContent: 'center', marginRight: 18, fontSize: 11, color: theme.text2, whiteSpace: 'nowrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <select aria-label="Transition sound" value={sceneSound} disabled={isRecordingVideo} onChange={(e) => onSceneSoundChange(e.target.value as SceneSound)} style={{ fontSize: 11 }}>
+                  {SCENE_SOUND_OPTIONS.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+                <button type="button" disabled={sceneSound === 'off'} onClick={() => sceneSound !== 'off' && playTransitionAloud(sceneSound, sceneSoundVolume)} style={{ fontSize: 11, cursor: 'pointer' }}>
+                  Test
+                </button>
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                Volume
+                <input
+                  type="range"
+                  aria-label="Transition sound volume"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round(sceneSoundVolume * 100)}
+                  disabled={sceneSound === 'off' || isRecordingVideo}
+                  onChange={(e) => onSceneSoundVolumeChange(Number(e.target.value) / 100)}
+                  style={{ width: 80 }}
+                />
+                {Math.round(sceneSoundVolume * 100)}%
+              </label>
             </div>
           </RibbonGroup>
         )}

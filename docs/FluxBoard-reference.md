@@ -65,6 +65,7 @@ Config: `sector`, `takes`/`gives` (`nothing`\|`money`\|`goods`), `takeQty`, `giv
 - **Route icons:** `crop` = wheat, `box`/`goods` = crate, `product` = gear, money = bill. Override with `edgeSkin.itemIcon` or the chamber's `itemIcon`.
 - **People packs:** `picto-` and `line-` + `stand`, `walk`, `sit`, `think`.
 - **Node sounds:** `nodeSkin.<id>.sound` (`pop`, `chime`, `cash`, `bubble`, `tap`, `morse`), `soundVolume`; settings `nodeSounds`, `nodeSoundVolume`, `nodeSoundFollowCamera`, `nodeSoundUnderVoice`.
+- **Transition sounds:** settings `sceneSound` (`off` default, `whoosh`, `chime`, `click`), `sceneSoundVolume` (0..1, default 0.7); a scene's `muteTransition: true` silences its change. Ducked by `nodeSoundUnderVoice`.
 - **Currency exchange:** `kind: "fx"`, cues `do:rate` and `do:break`.
 - **Glow flows:** `edgeSkin.style: "glow"`.
 - **Number effects:** cues `do:pop`, `do:pop-hold`; `numberStyle.countMode` (`instant`\|`diminish`\|`odometer`).
@@ -137,7 +138,7 @@ Money amounts in config are whole units. Common money fields: `currencyLabel`, `
 
 **Characters** (`nodeSkin.<id>.character.character`): `builtin-sam`, `builtin-saver`, `builtin-investor`, `builtin-founder`, `builtin-trader`, `builtin-piggy`, `builtin-gauge`, plus `builtin-picto-*` and `builtin-line-*`.
 
-**Annotations:** `kind` = `text`, `icon`, `custom`, `calendar`, `callout`, `media`, `walkway`, `office`. Text: `anchorMode` (`board`\|`screen`\|`world`), `screenPreset` (`top`\|`center`\|`bottom-third`), `timing` (`always`\|`timeline`), `startTimeSec`, `endTimeSec`, `animIn` (`none`\|`fade`\|`typewriter`\|`slide`\|`pop`), `animExit` (`stay`\|`animate`\|`cut`), `bindNodeId`, `numberStyle`.
+**Annotations:** `kind` = `text`, `icon`, `custom`, `calendar`, `callout`, `media`, `walkway`, `office`. Text: `anchorMode` (`board`\|`screen`\|`world`), `screenPreset` (`top`\|`center`\|`bottom-third`), `timing` (`always`\|`timeline`), `startTimeSec`, `endTimeSec`, `animIn` (`none`\|`fade`\|`typewriter`\|`slide`\|`pop`\|`zoom`), `animDir` (slide only: `bottom` default, `top`, `left`, `right`), `animExit` (`stay`\|`animate`\|`cut`), `bindNodeId`, `numberStyle`. Media frames (`kind: frame`) take the same `timing`, `animIn` (no `typewriter`), `animDir`, `animExit`, `animDurationMs`, `animDelayMs`; text and frames can follow camera scenes with `sceneIds` instead of start/end times.
 
 ---
 

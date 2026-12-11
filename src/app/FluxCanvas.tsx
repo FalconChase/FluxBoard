@@ -98,7 +98,7 @@ import { layoutSpans } from './cameraScenes';
 import type { NodePose } from '../floor/floorLayout';
 import { SceneDirector, easeInOutCubic, unionBox, type DirectorWorld, type Spotlight } from './sceneDirector';
 import { drawSpotlight } from '../skin/spotlight';
-import { TEXT_ANIM_VISIBLE } from './textAnimation';
+import { TEXT_ANIM_VISIBLE, SLIDE_EM } from './textAnimation';
 import { annotationDisplay, hiddenWhileEditing, type AnnotationDisplay } from './textTiming';
 import { calloutFrame, calloutPath, inDrawOrder, mediaFrame, onCalloutRing } from './overlayEffects';
 import { mediaStore } from './mediaStore';
@@ -3070,7 +3070,12 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // A caption on screen is laid out away from its anchor point.
         const captionBox = (revealLook || pose) && onScreen && annotation.kind === 'text' ? captionLayout(annotation)?.box : undefined;
         const pivot = captionBox ? { x: captionBox.x + captionBox.w / 2, y: captionBox.y + captionBox.h / 2 } : screen;
-        if (revealLook) beginLayer(revealLook, pivot);
+        // A media frame's entrance or exit goes through the same layer as a
+        // reveal, so its picture, border and caption move as one.
+        const entering = annotation.kind === 'frame' && display.anim !== TEXT_ANIM_VISIBLE ? display.anim : undefined;
+        const look = entering ? { alpha: (revealLook?.alpha ?? 1) * entering.alpha, scale: (revealLook?.scale ?? 1) * entering.scale } : revealLook;
+        if (look && entering && (look.alpha <= 0 || look.scale <= 0)) continue;
+        if (look) beginLayer(look, pivot);
         ctx!.save();
         if (display.dimmed) ctx!.globalAlpha = ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA;
         if (pose) turnAbout(pivot, pose);
@@ -3110,7 +3115,10 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           const picture = media ? mediaStore.picture(media, Math.max(0, overlayClock.getElapsedSec()), overlayClock.isRolling()) : null;
           const missing = media && !clean ? (mediaStore.status(media) === 'missing' ? `Not found: ${media.name}` : 'Loading…') : undefined;
           ctx!.save();
-          ctx!.translate(screen.x, screen.y);
+          // A slide starts half the frame's own size to one side.
+          const slideX = entering ? (entering.dxEm / SLIDE_EM) * (f.width / 2) * zoom : 0;
+          const slideY = entering ? (entering.dyEm / SLIDE_EM) * (f.height / 2) * zoom : 0;
+          ctx!.translate(screen.x + slideX, screen.y + slideY);
           ctx!.rotate((f.rotation * Math.PI) / 180);
           ctx!.scale(zoom, zoom);
           drawFrame(ctx!, f, picture, clean ? undefined : media ? missing : 'No picture');
@@ -3251,7 +3259,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           } else if (anim.alpha > 0 && anim.scale > 0 && anim.chars > 0) {
             ctx!.save();
             ctx!.globalAlpha *= anim.alpha;
-            ctx!.translate(centre.x, centre.y + anim.dyEm * fontPx);
+            ctx!.translate(centre.x + anim.dxEm * fontPx, centre.y + anim.dyEm * fontPx);
             ctx!.scale(anim.scale, anim.scale);
             drawCaptionLines(lines, { x: 0, y: 0 }, lineHeight, anim.chars, annotation, bound, elapsedMs);
             ctx!.restore();

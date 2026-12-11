@@ -14,13 +14,13 @@ import { NameProjectDialog, SaveTemplateDialog } from './TemplateDialogs';
 import { aspectLabel, cloneFromTemplate, saveTemplate, templateData, type Template, type TemplateCamera } from './templates';
 import { CursorStore, ViewStore } from './cursorStore';
 import { createExportAudio, recordingEnd, type ExportAudio, type RecordingEnd } from './exportAudio';
-import { SFX_SILENT, SfxLimiter, SfxTrack, nodeSfx, sfxDurationSec, sfxSamples } from '../skin/sfx';
+import { SCENE_SOUND_VOLUME, SFX_SILENT, SfxLimiter, SfxTrack, isSceneSound, nodeSfx, sfxDurationSec, sfxSamples, transitionDurationSec, transitionSamples, type SceneSound } from '../skin/sfx';
 import { newOffice, newWalkway, type Surface } from '../skin/crowd';
 import type { Sector } from '../core/nodes/station';
 import { piecesOf } from '../skin/commute';
 import { snapPiece } from '../skin/building';
 import { NODE_SOUND_UNDER_VOICE, VoiceActivity } from './voiceDuck';
-import { playSfxAloud } from './sfxPlayer';
+import { playSfxAloud, playTransitionAloud } from './sfxPlayer';
 import {
   DEFAULT_EXPORT_SETTINGS,
   startCanvasRecording,
@@ -56,8 +56,7 @@ import {
   DEFAULT_CAMERA_SCENE_TRANSITION_SPEED,
   DEFAULT_CAMERA_SCENE_DELAY_MS,
   CAMERA_SCENE_TRANSITION_DURATIONS_MS,
-  type CameraScene,
-} from './cameraScenes';
+  type CameraScene, transitionTimes } from './cameraScenes';
 import { SketchLayer, getSketchReshapePoints, applySketchReshapePoints, type Sketch, type SketchAttachment, type SketchSegment } from './sketchLayer';
 import { AnnotationLayer, type AnnotationIconKind } from './annotationLayer';
 import { OverlayClock } from './overlayClock';
@@ -905,6 +904,18 @@ export function App() {
     if (moveCamera) jumpToSceneView(scene, { blend: !playbackRef.current?.only, clock: () => overlayClock.getElapsedSec() - startSec });
   }
 
+  /** The sound of the scene change into `index`. The fast export mixes its
+   * own at exact times, so nothing plays here while one runs. */
+  function playSceneSound(index: number): void {
+    const id = sceneSoundRef.current;
+    const scene = cameraScenes[index];
+    if (id === 'off' || index < 1 || !scene || scene.muteTransition || fastExportingRef.current) return;
+    const level = sceneSoundVolumeRef.current * underVoiceLevel(transitionDurationSec(id));
+    if (level < SFX_SILENT) return;
+    playTransitionAloud(id, level);
+    exportAudioRef.current?.playSamples(transitionSamples(id), level);
+  }
+
   /** Once per rendered frame: moves on to whichever scene the timeline
    * clock is now inside, and stops after the last one. */
   function stepScenePlayback(): void {
@@ -914,6 +925,9 @@ export function App() {
     const holdUntilSec = recordEndRef.current ?? 0;
     const step = advancePlayback(cameraSceneTimings(cameraScenes), playback.index, overlayClock.getElapsedSec(), holdUntilSec);
     step.entered.forEach((i, n) => enterScene(i, n === step.entered.length - 1));
+    // After a stall only the scene now on screen is heard.
+    const reached = step.entered[step.entered.length - 1];
+    if (reached !== undefined) playSceneSound(reached);
     if (step.index === null) {
       stopSceneAnimation();
       return;
@@ -1114,6 +1128,8 @@ export function App() {
   const [nodeSoundVolume, setNodeSoundVolume] = useState(1);
   const [nodeSoundFollowCamera, setNodeSoundFollowCamera] = useState(true);
   const [nodeSoundUnderVoice, setNodeSoundUnderVoice] = useState(NODE_SOUND_UNDER_VOICE);
+  const [sceneSound, setSceneSound] = useState<SceneSound>('off');
+  const [sceneSoundVolume, setSceneSoundVolume] = useState(SCENE_SOUND_VOLUME);
   // Falcon, 2026-09-04: "I WANT THE BOARD OR THE WORKSPACE BE SET TO
   // WHITE ALSO MAYBE WE NEED SETTINGS ON VIEW FOR WORKSPACE THEME OR
   // BACKGROUND COLOR" — per-project, persisted alongside gridSpacing/
@@ -1195,6 +1211,10 @@ export function App() {
   nodeSoundFollowCameraRef.current = nodeSoundFollowCamera;
   const nodeSoundUnderVoiceRef = useRef(nodeSoundUnderVoice);
   nodeSoundUnderVoiceRef.current = nodeSoundUnderVoice;
+  const sceneSoundRef = useRef(sceneSound);
+  sceneSoundRef.current = sceneSound;
+  const sceneSoundVolumeRef = useRef(sceneSoundVolume);
+  sceneSoundVolumeRef.current = sceneSoundVolume;
   const canvasBackgroundRef = useRef(canvasBackground);
   canvasBackgroundRef.current = canvasBackground;
   const cameraScenesRef = useRef(cameraScenes);
@@ -1369,6 +1389,8 @@ export function App() {
           nodeSoundVolume: nodeSoundVolumeRef.current,
           nodeSoundFollowCamera: nodeSoundFollowCameraRef.current,
           nodeSoundUnderVoice: nodeSoundUnderVoiceRef.current,
+          sceneSound: sceneSoundRef.current,
+          sceneSoundVolume: sceneSoundVolumeRef.current,
         };
         const data =
           legacy ?? { ...serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings), cameraScenes: [], cues: [] };
@@ -1396,6 +1418,8 @@ export function App() {
       setNodeSoundVolume(settings.nodeSoundVolume ?? 1);
       setNodeSoundFollowCamera(settings.nodeSoundFollowCamera ?? true);
       setNodeSoundUnderVoice(settings.nodeSoundUnderVoice ?? NODE_SOUND_UNDER_VOICE);
+      setSceneSound(isSceneSound(settings.sceneSound) ? settings.sceneSound : 'off');
+      setSceneSoundVolume(settings.sceneSoundVolume ?? SCENE_SOUND_VOLUME);
         fluxCanvasRef.current?.setSimState(activeData.simState);
         cameraScenesRef.current = normalizeCameraScenes(activeData.cameraScenes);
         setCameraScenes(cameraScenesRef.current);
@@ -1457,7 +1481,7 @@ export function App() {
   // goes into the project file is watched here.
   useEffect(() => {
     if (activeProjectIdRef.current) autosave.markDirty();
-  }, [autosave, cameraScenes, cues, gridSpacing, tickIntervalMs, canvasBackground, secondsPerDay, showGrid, skyCity, nodeSounds, nodeSoundVolume, nodeSoundFollowCamera, nodeSoundUnderVoice, isRunning]);
+  }, [autosave, cameraScenes, cues, gridSpacing, tickIntervalMs, canvasBackground, secondsPerDay, showGrid, skyCity, nodeSounds, nodeSoundVolume, nodeSoundFollowCamera, nodeSoundUnderVoice, sceneSound, sceneSoundVolume, isRunning]);
 
   useEffect(() => {
     let guideVersion = guideAudio.getVersion();
@@ -1507,6 +1531,8 @@ export function App() {
           nodeSoundVolume: nodeSoundVolumeRef.current,
           nodeSoundFollowCamera: nodeSoundFollowCameraRef.current,
           nodeSoundUnderVoice: nodeSoundUnderVoiceRef.current,
+          sceneSound: sceneSoundRef.current,
+          sceneSoundVolume: sceneSoundVolumeRef.current,
     };
     const sceneLayouts = Object.fromEntries(cameraScenesRef.current.flatMap((s) => (s.layout ? [[s.id, s.layout]] : [])));
     return {
@@ -1704,6 +1730,8 @@ export function App() {
           nodeSoundVolume: nodeSoundVolumeRef.current,
           nodeSoundFollowCamera: nodeSoundFollowCameraRef.current,
           nodeSoundUnderVoice: nodeSoundUnderVoiceRef.current,
+          sceneSound: sceneSoundRef.current,
+          sceneSoundVolume: sceneSoundVolumeRef.current,
     };
     const saved = serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings);
     return { ...saved, cameraScenes: cameraScenesRef.current, cues: cuesRef.current, ...guideAudio.getSaveInfo(), simState: fluxCanvasRef.current?.getSimState() ?? undefined };
@@ -1830,6 +1858,10 @@ export function App() {
   /** Node sounds are on and at least one node is turned up. */
   const hasNodeSounds = (): boolean => nodeSoundsRef.current && graph.getAllNodes().some((n) => nodeSfx(skinConfig, n).volume > 0);
 
+  /** Some scene change in this take will make a sound. */
+  const hasSceneSounds = (): boolean => sceneSoundRef.current !== 'off' && sceneSoundVolumeRef.current >= SFX_SILENT && transitionTimes(cameraScenesRef.current).length > 0;
+  const fastExportingRef = useRef(false);
+
   /** Set while a fast export runs: effects go into its mix, not the speakers. */
   const sfxTrackRef = useRef<SfxTrack | undefined>(undefined);
   const sfxLimiterRef = useRef(new SfxLimiter());
@@ -1875,8 +1907,8 @@ export function App() {
   async function prepareExportAudio(): Promise<ExportAudio | undefined | null> {
     const { sources } = guideAudio.getExportSources();
     const guide = includeAudio ? sources : [];
-    if (guide.length === 0 && !hasNodeSounds()) return undefined;
-    if (hasNodeSounds()) await voiceRef.current.prepare(guide);
+    if (guide.length === 0 && !hasNodeSounds() && !hasSceneSounds()) return undefined;
+    if (hasNodeSounds() || hasSceneSounds()) await voiceRef.current.prepare(guide);
     try {
       return await createExportAudio(guide);
     } catch (err) {
@@ -1998,7 +2030,17 @@ export function App() {
       const audio = includeAudio ? sources : [];
       const sfx = hasNodeSounds() ? new SfxTrack() : undefined;
       sfxTrackRef.current = sfx;
-      if (sfx) await voiceRef.current.prepare(audio);
+      fastExportingRef.current = true;
+      if (sfx || hasSceneSounds()) await voiceRef.current.prepare(audio);
+      const sound = sceneSoundRef.current;
+      const oneShots =
+        sound !== 'off' && hasSceneSounds()
+          ? transitionTimes(cameraScenesRef.current).map((atSec) => {
+              const speaking = includeAudio && voiceRef.current.speakingAt(audio, atSec, transitionDurationSec(sound));
+              const level = sceneSoundVolumeRef.current * (speaking ? nodeSoundUnderVoiceRef.current : 1);
+              return { atSec, samples: transitionSamples(sound), level };
+            })
+          : [];
       fastCancelRef.current = false;
       guideAudio.setMonitorOff(true);
       setFastExport({ frame: 0, total: frameCount(end, exportSettings.fps), phase: 'Preparing' });
@@ -2036,6 +2078,7 @@ export function App() {
         durationSec: end,
         audio,
         sfx,
+        oneShots,
         save,
         isCancelled: () => fastCancelRef.current,
         onProgress: (frame, total, stats, etaSec) => setFastExport({ frame, total, phase: 'Rendering', stats, etaSec }),
@@ -2066,6 +2109,7 @@ export function App() {
       setVirtualNow(null);
       guideAudio.setMonitorOff(false);
       sfxTrackRef.current = undefined;
+      fastExportingRef.current = false;
       if (offline) canvasApi?.endOffline();
       overlayClock.seekSec(0);
       recordEndRef.current = null;
@@ -2134,7 +2178,7 @@ export function App() {
       overlayClock.seekSec(startSec);
       const project = activeProjectIdRef.current;
       if (preview) {
-        if (hasNodeSounds()) await voiceRef.current.prepare(guideAudio.getExportSources().sources);
+        if (hasNodeSounds() || hasSceneSounds()) await voiceRef.current.prepare(guideAudio.getExportSources().sources);
         guideAudio.pausePlayback();
         setPresenting(true);
         // The board is resized before the first shot is framed.
@@ -2285,6 +2329,8 @@ export function App() {
       setNodeSoundVolume(settings.nodeSoundVolume ?? 1);
       setNodeSoundFollowCamera(settings.nodeSoundFollowCamera ?? true);
       setNodeSoundUnderVoice(settings.nodeSoundUnderVoice ?? NODE_SOUND_UNDER_VOICE);
+      setSceneSound(isSceneSound(settings.sceneSound) ? settings.sceneSound : 'off');
+      setSceneSoundVolume(settings.sceneSoundVolume ?? SCENE_SOUND_VOLUME);
       fluxCanvasRef.current?.setSimState(data.simState);
       cameraScenesRef.current = normalizeCameraScenes(data.cameraScenes);
       setCameraScenes(cameraScenesRef.current);
@@ -2371,6 +2417,8 @@ export function App() {
       setNodeSoundVolume(settings.nodeSoundVolume ?? 1);
       setNodeSoundFollowCamera(settings.nodeSoundFollowCamera ?? true);
       setNodeSoundUnderVoice(settings.nodeSoundUnderVoice ?? NODE_SOUND_UNDER_VOICE);
+      setSceneSound(isSceneSound(settings.sceneSound) ? settings.sceneSound : 'off');
+      setSceneSoundVolume(settings.sceneSoundVolume ?? SCENE_SOUND_VOLUME);
     fluxCanvasRef.current?.setSimState(undefined);
     cameraScenesRef.current = [];
     setCameraScenes([]);
@@ -4328,6 +4376,10 @@ export function App() {
         onNodeSoundFollowCameraChange={setNodeSoundFollowCamera}
         nodeSoundUnderVoice={nodeSoundUnderVoice}
         onNodeSoundUnderVoiceChange={setNodeSoundUnderVoice}
+        sceneSound={sceneSound}
+        onSceneSoundChange={setSceneSound}
+        sceneSoundVolume={sceneSoundVolume}
+        onSceneSoundVolumeChange={setSceneSoundVolume}
         onIncludeAudioChange={setIncludeAudio}
         hasGuideAudio={exportInfo.hasAudio}
         recordEnd={exportInfo}

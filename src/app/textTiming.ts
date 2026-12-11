@@ -48,9 +48,12 @@ export interface TimeWindow {
   sceneEndSec?: number;
 }
 
-/** True when the text takes its timing from scenes that still exist. */
+/** Which annotations can take their timing from camera scenes. */
+export const canFollowScenes = (a: Pick<Annotation, 'kind'>): boolean => a.kind === 'text' || a.kind === 'frame';
+
+/** True when it takes its timing from scenes that still exist. */
 export function followsScenes(a: Annotation, scenes: readonly SceneSpan[]): boolean {
-  return a.kind === 'text' && !!a.sceneIds && scenes.some((s) => a.sceneIds!.includes(s.id));
+  return canFollowScenes(a) && !!a.sceneIds && scenes.some((s) => a.sceneIds!.includes(s.id));
 }
 
 function sceneWindows(a: Annotation, scenes: readonly SceneSpan[]): TimeWindow[] {
@@ -115,11 +118,11 @@ function computeWindows(a: Annotation, scenes: readonly SceneSpan[]): TimeWindow
 }
 
 function animationAt(a: Annotation, w: TimeWindow, sec: number): TextAnimState {
-  if (a.kind !== 'text') return TEXT_ANIM_VISIBLE;
+  if (!canFollowScenes(a)) return TEXT_ANIM_VISIBLE;
   if (w.sceneId !== undefined) {
     const sceneOver = w.endSec !== Infinity && sec > w.sceneEndSec!;
     const run = { enterMs: w.sceneStartSec! * 1000, ...(sceneOver ? { exitMs: w.sceneEndSec! * 1000 } : {}) };
-    return textAnimStateAt(a.animIn ?? TEXT_ANIM_DEFAULT_KIND, textAnimProgress(a, run, sec * 1000));
+    return textAnimStateAt(a.animIn ?? TEXT_ANIM_DEFAULT_KIND, textAnimProgress(a, run, sec * 1000), a.animDir);
   }
   // Own Start/End: animate in from Start and, if asked, out so as to be
   // gone exactly at End. Older captions without an animation just appear.
@@ -131,7 +134,7 @@ function animationAt(a: Annotation, w: TimeWindow, sec: number): TextAnimState {
   const entering = clamp01((sec - w.startSec) / duration);
   const leaving = animateOut ? clamp01((w.endSec - sec) / duration) : 1;
   const p = Math.min(entering, leaving);
-  return p >= 1 ? TEXT_ANIM_VISIBLE : textAnimStateAt(a.animIn, p);
+  return p >= 1 ? TEXT_ANIM_VISIBLE : textAnimStateAt(a.animIn, p, a.animDir);
 }
 
 export interface AnnotationDisplay {
