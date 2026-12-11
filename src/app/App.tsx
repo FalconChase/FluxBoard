@@ -2727,6 +2727,7 @@ export function App() {
       floorLayout.setNodePosition(newId, pos);
       skinConfig.setNodeSound(newId, skinConfig.getNodeSound(oldId));
       skinConfig.setNodeSoundVolume(newId, skinConfig.getNodeSoundVolume(oldId));
+      skinConfig.setNodeMotion(newId, skinConfig.getNodeMotion(oldId));
       idMap.set(oldId, newId);
       newIds.push(newId);
     }

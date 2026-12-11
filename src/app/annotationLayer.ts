@@ -1,3 +1,4 @@
+import type { MotionSettings } from '../core/motion';
 import type { Point } from '../floor/bezier';
 import type { AnnotationIconKind } from '../skin/annotationIcons';
 import type { ReactiveSettings } from '../skin/reactiveCharacter';
@@ -61,6 +62,8 @@ export interface FrameSettings {
   background: string;
   /** Rounded rectangle only: 0 = square corners, 1 = full pill. */
   roundness: number;
+  /** Living motion; absent = holds still. */
+  motion?: MotionSettings;
   captionStyle: CaptionStyle;
   captionSize: number;
   pillColor: string;

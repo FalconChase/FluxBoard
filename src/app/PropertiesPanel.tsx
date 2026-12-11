@@ -24,6 +24,7 @@ import { BACKDROP_LIMITS } from '../skin/backdrop';
 import { findMap } from '../skin/maps';
 import { findPicture, isMultiState, moodPicture } from '../skin/reactiveCharacter';
 import { RevealFields } from './RevealFields';
+import { MotionFields } from './MotionFields';
 import { MediaFrameFields } from './MediaFrameFields';
 import { compassLabel } from '../skin/octagon';
 import { returnHandling } from '../core/returnHandling';
@@ -743,6 +744,13 @@ function NodeProperties({
 
       <div style={sectionTitleStyle}>Icon</div>
       <NodeIconFields key={nodeId} node={node} skinConfig={skinConfig} />
+
+      {node.kind !== 'station' && (
+        <>
+          <div style={sectionTitleStyle}>Living motion</div>
+          <NodeMotionFields key={`motion-${nodeId}`} nodeId={nodeId} skinConfig={skinConfig} />
+        </>
+      )}
 
       <div style={sectionTitleStyle}>Z-order</div>
       <ZOrderButtons nodeId={nodeId} graph={graph} skinConfig={skinConfig} />
@@ -5832,6 +5840,19 @@ function EdgeLogicFields({
         Active (gate open)
       </label>
     </>
+  );
+}
+
+function NodeMotionFields({ nodeId, skinConfig }: { nodeId: string; skinConfig: SkinConfig }) {
+  const [motion, setMotion] = useState(skinConfig.getNodeMotion(nodeId));
+  return (
+    <MotionFields
+      value={motion}
+      onChange={(next) => {
+        setMotion(next);
+        skinConfig.setNodeMotion(nodeId, next);
+      }}
+    />
   );
 }
 

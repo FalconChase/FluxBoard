@@ -1,3 +1,4 @@
+import type { MotionSettings } from '../core/motion';
 import { GraphModel } from '../core/GraphModel';
 import { FloorLayout } from '../floor/floorLayout';
 import type { SimSnapshot } from '../core/SimEngine';
@@ -120,6 +121,8 @@ interface NodeSkinEntry {
   icon?: NodeIconSkin;
   /** Reactive character (Properties panel); optional likewise. */
   character?: NodeCharacter;
+  /** Living motion; absent = holds still. */
+  motion?: MotionSettings;
   /** The node's sound and volume, when set by hand; optional likewise. */
   sound?: SfxId;
   soundVolume?: number;
@@ -216,6 +219,7 @@ export function serializeState(
       locked: skinConfig.getNodeLocked(node.id),
       ...(nodeIcon ? { icon: { ...nodeIcon } } : {}),
       ...(character ? { character: { ...character } } : {}),
+      ...(skinConfig.getNodeMotion(node.id) ? { motion: { ...skinConfig.getNodeMotion(node.id)! } } : {}),
       ...(sound || skinConfig.getNodeSoundVolume(node.id) !== undefined ? nodeSfxEntry(skinConfig, node) : {}),
     };
   }
@@ -467,6 +471,7 @@ export function populateState(
       skinConfig.setNodeLocked(node.id, skin.locked);
       if (skin.icon) skinConfig.setNodeIcon(node.id, skin.icon);
       if (skin.character) skinConfig.setNodeCharacter(node.id, skin.character);
+      if (skin.motion) skinConfig.setNodeMotion(node.id, skin.motion);
       if (isSfxId(skin.sound)) skinConfig.setNodeSound(node.id, skin.sound);
       if (typeof skin.soundVolume === 'number') skinConfig.setNodeSoundVolume(node.id, skin.soundVolume);
       // Saved by the first version, where picking a sound meant full volume.

@@ -117,6 +117,8 @@ export class InterpolatedSimDriver {
     // What was run to get here is not to be heard now.
     this.engine.drainEvents();
     this.accumulatorMs = 0;
+    // Belts and pulses are timed from here, so they match the restarted sim.
+    this.ticksRun = this.engine.getTick();
     this.arrivals.clear();
     this.producedBy.clear();
     this.pendingPulses = [];

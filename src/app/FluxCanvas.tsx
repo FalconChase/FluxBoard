@@ -1,3 +1,4 @@
+import { motionAt, type MotionOffset } from '../core/motion';
 import { getBadgeCount } from '../skin/nodeSkin';
 import { nowMs } from './timeSource';
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
@@ -1195,6 +1196,11 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
 
     // --- Scene layouts (core/sceneLayout.ts): what the scenes move and bend. ---
     const annotationPoses = new Map<string, ElementPose>();
+    /** What a scene layout (not living motion) moves: that board is a view, so
+     * it is not edited in place. */
+    let scenePoses: ReadonlyMap<NodeId, NodePose> = new Map();
+    let sceneAnnotations: ReadonlySet<string> = new Set();
+    let sceneBends = false;
     const posable = (a: Annotation): boolean => !a.backdrop && !a.walkway && !a.office;
 
     /** The picked scene and where the playhead had last jumped to then: moving
@@ -1238,10 +1244,42 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           if (bow !== undefined) bows.set(id, bow);
         }
       }
+      scenePoses = new Map(nodes);
+      sceneAnnotations = new Set(annotationPoses.keys());
+      sceneBends = bows.size > 0;
+      addLivingMotion(nodes);
       floorLayout.setPose(nodes, bows);
     }
 
-    const isPosedView = (): boolean => floorLayout.isPosed() || annotationPoses.size > 0;
+    /** Layers each node's and frame's motion on top of where it already is. */
+    function addLivingMotion(nodes: Map<NodeId, NodePose>): void {
+      const sec = overlayClock.getElapsedSec();
+      // At 0:00 with nothing playing, and while arranging a scene, things hold still.
+      if (isEditingLayout() || (!isLive() && sec <= 0)) return;
+      const add = <T extends { x: number; y: number; scale: number; rotation: number }>(pose: T, m: MotionOffset, perUnit: { x: number; y: number }): T => ({
+        ...pose,
+        x: pose.x + m.dx * perUnit.x,
+        y: pose.y + m.dy * perUnit.y,
+        scale: pose.scale * m.scale,
+        rotation: pose.rotation + m.rotation,
+      });
+      for (const node of graph.getAllNodes()) {
+        // Buildings carry walkways and doors with them, so they stay put.
+        const m = node.kind === 'station' ? undefined : motionAt(skinConfig.getNodeMotion(node.id), sec, node.id);
+        const rest = m && floorLayout.getNodePosition(node.id);
+        if (m && rest) nodes.set(node.id, add(nodes.get(node.id) ?? { x: rest.x, y: rest.y, scale: 1, rotation: 0, opacity: 1 }, m, { x: 1, y: 1 }));
+      }
+      for (const a of annotationLayer.getAll()) {
+        const m = a.frame && motionAt(a.frame.motion, sec, a.id);
+        if (!m) continue;
+        // A frame on screen is placed in fractions of the video frame.
+        const frame = a.anchorMode === 'screen' ? currentFrame() : undefined;
+        const perUnit = frame ? { x: screenScale(frame) / frame.w, y: screenScale(frame) / frame.h } : { x: 1, y: 1 };
+        annotationPoses.set(a.id, add(annotationPoses.get(a.id) ?? { x: a.position.x, y: a.position.y, scale: 1, rotation: 0, opacity: 1 }, m, perUnit));
+      }
+    }
+
+    const isPosedView = (): boolean => scenePoses.size > 0 || sceneBends || sceneAnnotations.size > 0;
     const isEditingLayout = (): boolean => !!layoutEditRef.current && !isLive();
     const POSED_BOARD_MESSAGE = 'This view shows a scene layout. Rewind to 0:00 with no scene selected to edit the resting board.';
 
@@ -2009,9 +2047,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     const directorWorld: DirectorWorld = {
       nodeBox(id) {
         const node = graph.getNode(id);
-        const pos = floorLayout.getShownPosition(id);
+        const pos = scenePoses.get(id) ?? floorLayout.getNodePosition(id);
         if (!node || !pos) return undefined;
-        const reach = NODE_RADIUS * 1.8 * (floorLayout.getNodePose(id)?.scale ?? 1);
+        const reach = NODE_RADIUS * 1.8 * (scenePoses.get(id)?.scale ?? 1);
         const body = { x: pos.x - reach, y: pos.y - reach, w: reach * 2, h: reach * 2 };
         return unionBox(hasChartCard(node.kind) ? [body, marketCardRect(pos, node.config)] : [body]);
       },
@@ -3682,7 +3720,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       pendingAnnotationHitId = id;
       annotationMoveOriginWorld = toWorld(e.clientX, e.clientY);
       annotationMoveOriginScreenLocal = toCanvasLocal(e.clientX, e.clientY);
-      annotationMoveOriginalPosition = shownAnnotation(a).position;
+        // Living motion is not part of where it is.
+        annotationMoveOriginalPosition = isEditingLayout() || sceneAnnotations.has(a.id) ? shownAnnotation(a).position : a.position;
       // A caption is dragged from where it is actually drawn, which differs
       // from its stored anchor under a preset or the safe margins.
       if (a.anchorMode === 'screen' && a.kind === 'text') {
@@ -3715,7 +3754,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const mode = hitFrameHandle(framed, local) ?? (e.altKey && hitFrame(framed, local) ? ('pan' as const) : undefined);
         if (mode) {
           // A turn or size set by a scene layout is changed in layout editing.
-          if (mode !== 'pan' && !isEditingLayout() && annotationPoses.has(framed.id)) {
+          if (mode !== 'pan' && !isEditingLayout() && sceneAnnotations.has(framed.id)) {
             onConnectionRejectedRef.current?.(POSED_BOARD_MESSAGE);
             pointerMode = 'blocked';
             return;
@@ -4023,7 +4062,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           wireFromNodeId = pendingNodeHitId;
         } else if (!moveLocked && pendingNodeHitId && isEditingLayout()) {
           beginLayoutMove(pendingNodeHitId);
-        } else if (!moveLocked && pendingNodeHitId && [pendingNodeHitId, ...movingWith(pendingNodeHitId)].some((id) => floorLayout.getNodePose(id))) {
+        } else if (!moveLocked && pendingNodeHitId && [pendingNodeHitId, ...movingWith(pendingNodeHitId)].some((id) => scenePoses.has(id))) {
           onConnectionRejectedRef.current?.(POSED_BOARD_MESSAGE);
           pointerMode = 'blocked';
         } else if (!moveLocked) {
@@ -4169,7 +4208,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       if (pointerMode === 'annotation-down' && totalMove > CLICK_MOVE_THRESHOLD_PX) {
         const a = pendingAnnotationHitId ? annotationLayer.get(pendingAnnotationHitId) : undefined;
         if (a && posable(a) && isEditingLayout()) pointerMode = 'annotation-move';
-        else if (a && annotationPoses.has(a.id)) {
+        else if (a && sceneAnnotations.has(a.id)) {
           onConnectionRejectedRef.current?.(POSED_BOARD_MESSAGE);
           pointerMode = 'blocked';
         } else pointerMode = 'annotation-move';

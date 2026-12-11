@@ -2,6 +2,7 @@ import { useState, type CSSProperties, type ReactNode } from 'react';
 import { CAPTION_STYLES, FRAME_LIMITS, FRAME_SHAPES, shapeSize } from '../skin/mediaFrameSkin';
 import type { AnnotationLayer, CaptionStyle, FrameSettings, FrameShape } from './annotationLayer';
 import { buttonStyle, hintStyle } from './MarketFields';
+import { MotionFields } from './MotionFields';
 import { importFramePicture } from './mediaStore';
 import { theme } from './theme';
 
@@ -222,6 +223,9 @@ export function MediaFrameFields({ annotationId, annotationLayer }: { annotation
           )}
         </>
       )}
+
+      <div style={headingStyle}>Living motion</div>
+      <MotionFields value={f.motion} onChange={(motion) => set({ motion })} />
     </>
   );
 }

@@ -3,6 +3,7 @@ import { type EdgeSkin, defaultEdgeSkin } from './pathSkin';
 import type { AnnotationIconKind } from './annotationIcons';
 import type { NodeCharacter } from './reactiveCharacter';
 import type { SfxId } from './sfx';
+import type { MotionSettings } from '../core/motion';
 
 /** Falcon, 2026-09-09 ("add icon on the node properties with the
  * same configuration [as the annotation icon]"): an opt-in
@@ -56,6 +57,7 @@ export class SkinConfig {
   private nodeIcons = new Map<NodeId, NodeIconSkin>();
   private nodeCharacters = new Map<NodeId, NodeCharacter>();
   private nodeSounds = new Map<NodeId, SfxId>();
+  private nodeMotions = new Map<NodeId, MotionSettings>();
   private nodeSoundVolumes = new Map<NodeId, number>();
 
   setNodeZIndex(nodeId: NodeId, zIndex: number): void {
@@ -124,6 +126,16 @@ export class SkinConfig {
     this.nodeCharacters.delete(nodeId);
   }
 
+  /** Opt-in living motion (core/motion.ts); undefined = holds still. */
+  setNodeMotion(nodeId: NodeId, motion: MotionSettings | undefined): void {
+    if (motion && motion.mode !== 'none') this.nodeMotions.set(nodeId, { ...motion });
+    else this.nodeMotions.delete(nodeId);
+  }
+
+  getNodeMotion(nodeId: NodeId): MotionSettings | undefined {
+    return this.nodeMotions.get(nodeId);
+  }
+
   /** The node's own pick of sound and volume (sfx.ts's nodeSfx gives the
    * defaults). A source plays as it sends an item, others as they receive. */
   setNodeSound(nodeId: NodeId, sound: SfxId | undefined): void {
@@ -167,6 +179,7 @@ export class SkinConfig {
     this.nodeCharacters.delete(nodeId);
     this.nodeSounds.delete(nodeId);
     this.nodeSoundVolumes.delete(nodeId);
+    this.nodeMotions.delete(nodeId);
   }
 
   removeEdge(edgeId: EdgeId): void {
