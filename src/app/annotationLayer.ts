@@ -33,6 +33,42 @@ export type AnchorMode = 'board' | 'screen' | 'world';
 export type ScreenPreset = 'top' | 'center' | 'bottom-third';
 export type TimingMode = 'always' | 'timeline';
 
+export type FrameShape = 'cutout' | 'oval' | 'book' | 'pill';
+export type CaptionStyle = 'pill' | 'under' | 'off';
+
+/** A media insert frame: a decorative picture of an author, a book or a
+ * company. The picture is in `media`, the caption in `label`. Sizes are in
+ * annotation size units; no ports, no simulation meaning. */
+export interface FrameSettings {
+  shape: FrameShape;
+  width: number;
+  height: number;
+  /** Resting turn in degrees, clockwise. */
+  rotation: number;
+  /** 'cover' fills the shape and crops; 'contain' shows the whole picture. */
+  fit: 'cover' | 'contain';
+  /** Picture size inside the frame; 1 = just fitted. */
+  zoom: number;
+  /** -1..1: where the picture sits in the room it has to move. */
+  offsetX: number;
+  offsetY: number;
+  /** Cutout only: what lifts it off the background. */
+  effect: 'none' | 'shadow' | 'glow';
+  glowColor: string;
+  border: boolean;
+  borderColor: string;
+  /** Behind a see-through picture. Empty = nothing. */
+  background: string;
+  /** Rounded rectangle only: 0 = square corners, 1 = full pill. */
+  roundness: number;
+  captionStyle: CaptionStyle;
+  captionSize: number;
+  pillColor: string;
+  pillTextColor: string;
+  /** Text underneath. Empty = dark or light, to suit the canvas. */
+  underColor: string;
+}
+
 export interface Annotation {
   /** Not drawn until a Reveal cue shows it. */
   initiallyHidden?: boolean;
@@ -49,7 +85,7 @@ export interface Annotation {
    * customIconLibrary.ts) instead of a built-in glyph — looked up by
    * `customIconId` at render time so deleting/renaming a library
    * entry never requires touching every annotation that uses it. */
-  kind?: 'icon' | 'text' | 'custom' | 'calendar' | 'callout' | 'media' | 'walkway' | 'office';
+  kind?: 'icon' | 'text' | 'custom' | 'calendar' | 'callout' | 'media' | 'frame' | 'walkway' | 'office';
   /** 'walkway' only: a line that scenery people walk; `position` anchors it. */
   walkway?: WalkwaySettings;
   /** 'office' only: a room of desks for them; `position` its centre. */
@@ -59,8 +95,11 @@ export interface Annotation {
   aboveSpotlight?: boolean;
   /** 'callout' only: the animated ring around something worth looking at. */
   callout?: CalloutSettings;
-  /** 'media' only: a temporary image, GIF or video clip (mediaStore.ts). */
+  /** 'media': a temporary image, GIF or video clip (mediaStore.ts).
+   * 'frame': the picture inside it. */
   media?: MediaSettings;
+  /** 'frame' only. */
+  frame?: FrameSettings;
   /** Only meaningful when kind is 'icon' (or absent) — ignored for a
    * plain text box or a custom icon. */
   icon?: AnnotationIconKind;

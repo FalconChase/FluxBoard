@@ -47,6 +47,8 @@
  * position" button that overwrites it from the CURRENT live camera —
  * not free-typed coordinates — plus the transition controls below).
  */
+import { normalizeLayout, type LayoutSpan, type SceneLayout } from '../core/sceneLayout';
+
 export interface CameraScene {
   id: string;
   name: string;
@@ -96,6 +98,8 @@ export interface CameraScene {
   glide?: Partial<GlideSettings>;
   focus?: Partial<FocusSettings>;
   follow?: Partial<FollowSettings>;
+  /** What this scene moves, resizes or bends, over the resting board. */
+  layout?: SceneLayout;
 }
 
 /** static: ease to the saved view and hold. glide: drift or push in from it.
@@ -243,8 +247,9 @@ export const DEFAULT_CAMERA_SCENE_DELAY_MS = 1000;
  * convention expects a reader to backfill at. */
 export function normalizeCameraScenes(scenes: CameraScene[] | undefined): CameraScene[] {
   if (!scenes) return [];
-  return scenes.map((s) => ({
+  return scenes.map(({ layout, ...s }) => ({
     ...s,
+    ...(normalizeLayout(layout) ? { layout: normalizeLayout(layout) } : {}),
     transitionKind: s.transitionKind ?? DEFAULT_CAMERA_SCENE_TRANSITION_KIND,
     transitionSpeed: s.transitionSpeed ?? DEFAULT_CAMERA_SCENE_TRANSITION_SPEED,
     delayMs: s.delayMs ?? DEFAULT_CAMERA_SCENE_DELAY_MS,
@@ -264,4 +269,14 @@ export function cameraSceneTimings(scenes: CameraScene[]): { scene: CameraScene;
     cursor = endSec;
     return { scene, startSec, endSec };
   });
+}
+
+/** The scenes as the layout resolver reads them. */
+export function layoutSpans(scenes: CameraScene[]): LayoutSpan[] {
+  return cameraSceneTimings(scenes).map(({ scene, startSec, endSec }) => ({
+    startSec,
+    endSec,
+    transitionSec: sceneTransitionMs(scene) / 1000,
+    ...(scene.layout ? { layout: scene.layout } : {}),
+  }));
 }

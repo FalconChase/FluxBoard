@@ -82,7 +82,7 @@ import { isDockCompatible } from '../core/nodes/portCapacity';
 import { scheduleMonthDays, scheduleAmounts, accountOverdraftLimit } from '../core/nodes/account';
 import { normalizeMultiParts, collapseSelection, type Selection } from './selection';
 import { SketchLayer, getSketchReshapePoints, applySketchReshapePoints, type SketchAttachment, type SketchSegment } from './sketchLayer';
-import { AnnotationLayer, type Annotation, type AnnotationIconKind } from './annotationLayer';
+import { AnnotationLayer, type Annotation, type AnnotationIconKind, type FrameSettings } from './annotationLayer';
 import { drawProfile } from './offlineExport';
 import { cameraLevel } from '../skin/sfx';
 import { OverlayClock } from './overlayClock';
@@ -92,12 +92,16 @@ import { buildReveal, hiddenAtStart, previewState, routeKey, DEFAULT_REVEAL_MS, 
 import type { EdgePath } from '../floor/bezier';
 import { TrimmedPath } from '../floor/trimmedPath';
 import { RevealLayer, drawGlowTip, type RevealLook } from '../skin/revealSkin';
+import { SCALE_LIMITS, blendKeys, edgeBow, elementPose, layoutAt, settled, unpose, type ElementOverride, type ElementPose, type LayoutBlend } from '../core/sceneLayout';
+import { layoutSpans } from './cameraScenes';
+import type { NodePose } from '../floor/floorLayout';
 import { SceneDirector, easeInOutCubic, unionBox, type DirectorWorld, type Spotlight } from './sceneDirector';
 import { drawSpotlight } from '../skin/spotlight';
 import { TEXT_ANIM_VISIBLE } from './textAnimation';
 import { annotationDisplay, hiddenWhileEditing, type AnnotationDisplay } from './textTiming';
 import { calloutFrame, calloutPath, inDrawOrder, mediaFrame, onCalloutRing } from './overlayEffects';
 import { mediaStore } from './mediaStore';
+import { FRAME_LIMITS, captionFont, captionRect, drawFrame, drawFrameCaption, frameHandles, pannedOffsets, toFrameLocal } from '../skin/mediaFrameSkin';
 import type { SceneSpan } from './textTimeline';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_DEFAULT_FONT_FAMILY } from '../skin/annotationIcons';
@@ -205,6 +209,12 @@ interface FluxCanvasProps {
    * covers every other rejection reason itself, since it owns the
    * anchor/capacity checks). */
   onConnectionRejected?: (message: string) => void;
+  /** The scene whose layout is being edited: drags write to it, not to the board. */
+  layoutEditSceneId?: string | null;
+  /** The scene picked in the list; its layout is shown while nothing plays. */
+  selectedSceneId?: string | null;
+  /** A drag while editing a scene layout moved this element (node id or `a:<id>`). */
+  onLayoutChange?: (key: string, patch: ElementOverride) => void;
   /** Docking (design doc §5.6, 2026-09-09 — "attaching the node
    * without needing to add a path in between"): fires when a plain
    * single-node drag is released within snapping distance of a
@@ -659,6 +669,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     onPlaceNode,
     onCreateEdge,
     onConnectionRejected,
+    layoutEditSceneId,
+    selectedSceneId,
+    onLayoutChange,
     onDockNodes,
     snapToGrid,
     gridSpacing,
@@ -796,6 +809,12 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
   const directorRef = useRef(new SceneDirector());
   const cameraScenesPropRef = useRef(cameraScenes);
   cameraScenesPropRef.current = cameraScenes;
+  const layoutEditRef = useRef(layoutEditSceneId);
+  layoutEditRef.current = layoutEditSceneId;
+  const selectedSceneRef = useRef(selectedSceneId);
+  selectedSceneRef.current = selectedSceneId;
+  const onLayoutChangeRef = useRef(onLayoutChange);
+  onLayoutChangeRef.current = onLayoutChange;
   const onFrameRef = useRef(onFrame);
   onFrameRef.current = onFrame;
   const onNodeSoundRef = useRef(onNodeSound);
@@ -1173,6 +1192,89 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       return { alpha, scale: s.ghost > 0 && s.amount <= 0 ? 1 : s.scale };
     }
     const revealLayer = new RevealLayer();
+
+    // --- Scene layouts (core/sceneLayout.ts): what the scenes move and bend. ---
+    const annotationPoses = new Map<string, ElementPose>();
+    const posable = (a: Annotation): boolean => !a.backdrop && !a.walkway && !a.office;
+
+    /** The picked scene and where the playhead had last jumped to then: moving
+     * the playhead afterwards shows that time instead. */
+    let pickedAt: { id: string | null | undefined; seek: number } = { id: undefined, seek: 0 };
+    function currentBlend(): LayoutBlend | undefined {
+      const scenes = cameraScenesPropRef.current;
+      const selected = selectedSceneRef.current;
+      if (selected !== pickedAt.id) pickedAt = { id: selected, seek: overlayClock.getSeek().version };
+      if (!isLive()) {
+        const id = layoutEditRef.current ?? (overlayClock.getSeek().version === pickedAt.seek ? selected : undefined);
+        const picked = id ? scenes.find((s) => s.id === id) : undefined;
+        if (picked) return settled(picked.layout);
+        // At 0:00 with nothing playing, the resting board is what is edited.
+        if (overlayClock.getElapsedMs() <= 0) return undefined;
+      }
+      return layoutAt(layoutSpans(scenes), overlayClock.getElapsedSec());
+    }
+
+    function refreshPose(): void {
+      const nodes = new Map<NodeId, NodePose>();
+      const bows = new Map<EdgeId, number>();
+      annotationPoses.clear();
+      const blend = currentBlend();
+      if (blend) {
+        for (const key of blendKeys(blend, 'elements')) {
+          if (key.startsWith(ANNOTATION_KEY)) {
+            const a = annotationLayer.get(key.slice(ANNOTATION_KEY.length));
+            const pose = a && posable(a) ? elementPose(blend, key, a.position) : undefined;
+            if (a && pose) annotationPoses.set(a.id, pose);
+            continue;
+          }
+          const node = graph.getNode(key);
+          const rest = floorLayout.getNodePosition(key);
+          // Buildings carry walkways and doors with them, so they stay put.
+          const pose = node && node.kind !== 'station' && rest ? elementPose(blend, key, rest) : undefined;
+          if (pose) nodes.set(key, pose);
+        }
+        for (const id of blendKeys(blend, 'edges')) {
+          const bow = graph.getEdge(id) ? edgeBow(blend, id, floorLayout.getEffectiveBow(id)) : undefined;
+          if (bow !== undefined) bows.set(id, bow);
+        }
+      }
+      floorLayout.setPose(nodes, bows);
+    }
+
+    const isPosedView = (): boolean => floorLayout.isPosed() || annotationPoses.size > 0;
+    const isEditingLayout = (): boolean => !!layoutEditRef.current && !isLive();
+    const POSED_BOARD_MESSAGE = 'This view shows a scene layout. Rewind to 0:00 with no scene selected to edit the resting board.';
+
+    const shownAnnotation = (a: Annotation): Annotation => {
+      const pose = annotationPoses.get(a.id);
+      return pose ? { ...a, position: { x: pose.x, y: pose.y } } : a;
+    };
+    /** Faded right out is left faintly visible while editing, so it can be picked. */
+    const shownOpacity = (opacity: number): number => (isLive() ? opacity : Math.max(0.2, opacity));
+    const nodeOpacity = (nodeId: string): number => {
+      const pose = floorLayout.getNodePose(nodeId);
+      return pose ? shownOpacity(pose.opacity) : 1;
+    };
+    const edgeOpacity = (edgeId: string): number => {
+      const edge = graph.getEdge(edgeId);
+      return edge ? Math.min(nodeOpacity(edge.source), nodeOpacity(edge.target)) : 1;
+    };
+    function fadeLook(look: RevealLook | null | undefined, opacity: number): RevealLook | null | undefined {
+      if (look === null || opacity >= 1) return look;
+      if (opacity <= 0) return null;
+      return { alpha: (look?.alpha ?? 1) * opacity, scale: look?.scale ?? 1 };
+    }
+    /** Applies a pose's size and turn to what is drawn next, about `pivot`. */
+    function turnAbout(pivot: Point, pose: ElementPose | NodePose): void {
+      ctx!.translate(pivot.x, pivot.y);
+      ctx!.rotate((pose.rotation * Math.PI) / 180);
+      ctx!.scale(pose.scale, pose.scale);
+      ctx!.translate(-pivot.x, -pivot.y);
+    }
+    const nodeLocal = (nodeId: string, point: Point): Point => {
+      const pose = floorLayout.getNodePose(nodeId);
+      return pose ? unpose(point, pose) : point;
+    };
     function beginLayer(look: RevealLook, pivot: Point): void {
       ctx = revealLayer.begin(ctx!, look, pivot);
     }
@@ -1312,13 +1414,14 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
      * is the same un-scaled radius used to compute the screen radius
      * at render time (r = NODE_RADIUS * camera.zoom), so no
      * conversion is needed here. */
-    function hitTestNode(worldPoint: Point): NodeId | undefined {
+    function hitTestNode(point: Point): NodeId | undefined {
       const candidates = graph
         .getAllNodes()
-        .map((n) => ({ n, pos: floorLayout.getNodePosition(n.id) }))
+        .map((n) => ({ n, pos: floorLayout.getShownPosition(n.id) }))
         .filter((e): e is { n: NodeDef; pos: Point } => e.pos !== undefined && !isGone(e.n.id))
         .sort((a, b) => skinConfig.getNodeZIndex(b.n.id) - skinConfig.getNodeZIndex(a.n.id));
       for (const { n, pos } of candidates) {
+        const worldPoint = nodeLocal(n.id, point);
         if (n.kind === 'station') {
           const wall = wallsOf(commuteBoard().stations).find((w) => w.id === n.id)!;
           if (worldPoint.x >= wall.x && worldPoint.x <= wall.x + wall.w && worldPoint.y >= wall.y && worldPoint.y <= wall.y + wall.h) return n.id;
@@ -1330,6 +1433,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       for (const { n, pos } of candidates) {
         if (!hasChartCard(n.kind)) continue;
         const card = marketCardRect(pos, n.config);
+        const worldPoint = nodeLocal(n.id, point);
         if (worldPoint.x >= card.x && worldPoint.x <= card.x + card.w && worldPoint.y >= card.y && worldPoint.y <= card.y + card.h) return n.id;
       }
       return undefined;
@@ -1340,10 +1444,11 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       const sel = selectionRef.current;
       if (sel?.type !== 'node') return undefined;
       const node = graph.getNode(sel.id);
-      const pos = floorLayout.getNodePosition(sel.id);
+      const pos = floorLayout.getShownPosition(sel.id);
       if (!node || !hasChartCard(node.kind) || !pos) return undefined;
       const handle = cardHandlePoint(pos, node.config);
-      return Math.hypot(worldPoint.x - handle.x, worldPoint.y - handle.y) <= 11 / camera.zoom ? node.id : undefined;
+      const local = nodeLocal(node.id, worldPoint);
+      return Math.hypot(local.x - handle.x, local.y - handle.y) <= 11 / camera.zoom ? node.id : undefined;
     }
 
     function hitTestEdge(worldPoint: Point): string | undefined {
@@ -1355,7 +1460,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // for a joint) — Detach lives on the node's own properties
         // panel instead (PropertiesPanel.tsx's DockSection).
         if (edge.edgeKind === 'dock' || isGone(routeKey(graph, edge.id))) continue;
-        const curve = floorLayout.getEdgeCurve(edge.id);
+        const curve = floorLayout.getShownCurve(edge.id);
         if (!curve || curve.totalLength === 0) continue;
         let minDist = Infinity;
         for (const p of samplePoints(curve)) {
@@ -1410,6 +1515,13 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       if (!live && hiddenWhileEditing(a, sceneSpansRef.current, sec, picked, showGhostsRef.current)) return null;
       return annotationDisplay(a, sceneSpansRef.current, sec, live);
     }
+
+    /** Turns catch on every 15° when close. */
+    const snapTurn = (degrees: number): number => {
+      const turn = ((((degrees + 180) % 360) + 360) % 360) - 180;
+      const near = Math.round(turn / 15) * 15;
+      return Math.abs(turn - near) <= 3 ? near : Math.round(turn);
+    };
 
     const asWalkway = (a: Annotation): Walkway => ({ ...a.walkway!, id: a.id, position: a.position });
     const asOffice = (a: Annotation): Office => ({ ...a.office!, id: a.id, position: a.position });
@@ -1490,6 +1602,49 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       return layout;
     }
 
+    /** Where a media frame sits on the canvas right now, scene layout included. */
+    function frameView(a: Annotation): { centre: Point; angle: number; pxPerUnit: number } {
+      const pose = annotationPoses.get(a.id);
+      const shown = shownAnnotation(a).position;
+      const onScreen = a.anchorMode === 'screen';
+      const centre = onScreen ? screenPoint(currentFrame(), shown) : camera.worldToScreen(shown, currentViewport());
+      return {
+        centre,
+        angle: ((a.frame!.rotation + (pose?.rotation ?? 0)) * Math.PI) / 180,
+        pxPerUnit: (onScreen ? screenScale(currentFrame()) : camera.zoom) * (pose?.scale ?? 1),
+      };
+    }
+
+    /** `point` in canvas pixels, on the picture or its caption. */
+    function hitFrame(a: Annotation, point: Point): boolean {
+      const f = a.frame!;
+      const { centre, angle, pxPerUnit } = frameView(a);
+      const local = toFrameLocal(point, centre, angle, pxPerUnit);
+      if (Math.abs(local.x) <= f.width / 2 && Math.abs(local.y) <= f.height / 2) return true;
+      if (f.captionStyle === 'off' || !a.label) return false;
+      ctx!.save();
+      ctx!.font = captionFont(f.captionSize);
+      const box = captionRect(f, ctx!.measureText(a.label).width);
+      ctx!.restore();
+      return local.x >= box.x && local.x <= box.x + box.w && local.y >= box.y && local.y <= box.y + box.h;
+    }
+
+    function selectedFrame(): Annotation | undefined {
+      const sel = selectionRef.current;
+      const a = sel?.type === 'annotation' ? annotationLayer.get(sel.id) : undefined;
+      return a?.kind === 'frame' && a.frame && displayOf(a) ? a : undefined;
+    }
+
+    /** The selected frame's corner or turn handle under `point`. */
+    function hitFrameHandle(a: Annotation, point: Point): 'resize' | 'rotate' | undefined {
+      const f = a.frame!;
+      const { centre, angle, pxPerUnit } = frameView(a);
+      const handles = frameHandles(centre, (f.width * pxPerUnit) / 2, (f.height * pxPerUnit) / 2, angle);
+      const near = (p: Point): boolean => Math.hypot(p.x - point.x, p.y - point.y) <= CAPTION_HANDLE_HIT_PX + 2;
+      if (near(handles.rotate)) return 'rotate';
+      return handles.corners.some(near) ? 'resize' : undefined;
+    }
+
     /** Resize handles of the selected screen caption: right edge changes
      * the wrap width, bottom-right corner the text size. */
     function hitTestCaptionHandle(local: Point): { id: string; handle: 'width' | 'size'; layout: CaptionLayout } | undefined {
@@ -1497,7 +1652,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       if (sel?.type !== 'annotation') return undefined;
       const a = annotationLayer.get(sel.id);
       if (!a || a.kind !== 'text' || a.anchorMode !== 'screen' || !displayOf(a)) return undefined;
-      const layout = captionLayout(a);
+      const layout = captionLayout(shownAnnotation(a));
       const { width, size } = captionHandles(layout.box);
       const near = (p: Point): boolean => Math.hypot(p.x - local.x, p.y - local.y) <= CAPTION_HANDLE_HIT_PX;
       if (near(size)) return { id: a.id, handle: 'size', layout };
@@ -1507,14 +1662,21 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
 
     /** Screen overlays are drawn over everything, so they are tested
      * before nodes and paths. */
-    function hitTestScreenAnnotation(local: Point): string | undefined {
-      const all = inDrawOrder(annotationLayer.getAll());
+    function hitTestScreenAnnotation(point: Point): string | undefined {
+      const all = inDrawOrder(annotationLayer.getAll()).map(shownAnnotation);
       const frame = currentFrame();
       for (let i = all.length - 1; i >= 0; i--) {
         const a = all[i]!;
         if (a.anchorMode !== 'screen' || a.backdrop || !displayOf(a)) continue;
+        if (a.frame) {
+          if (hitFrame(annotationLayer.get(a.id)!, point)) return a.id;
+          continue;
+        }
         const at = screenPoint(frame, a.position);
         const scale = screenScale(frame);
+        const pose = annotationPoses.get(a.id);
+        const box = pose && a.kind === 'text' ? captionLayout(a).box : undefined;
+        const local = pose ? unpose(point, pose, box ? { x: box.x + box.w / 2, y: box.y + box.h / 2 } : at) : point;
         if (a.kind === 'callout' && a.callout) {
           if (onCalloutRing({ x: (local.x - at.x) / scale, y: (local.y - at.y) / scale }, a.callout, ANNOTATION_HIT_RADIUS_PX / 2 / scale)) return a.id;
         } else if (a.kind === 'media' && a.media) {
@@ -1534,11 +1696,17 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     }
 
     /** Board annotations only; screen ones: hitTestScreenAnnotation. */
-    function hitTestAnnotation(worldPoint: Point): string | undefined {
-      const all = inDrawOrder(annotationLayer.getAll());
+    function hitTestAnnotation(point: Point): string | undefined {
+      const all = inDrawOrder(annotationLayer.getAll()).map(shownAnnotation);
       for (let i = all.length - 1; i >= 0; i--) {
         const a = all[i]!;
         if (a.anchorMode === 'screen' || a.backdrop || !displayOf(a)) continue;
+        if (a.frame) {
+          if (hitFrame(annotationLayer.get(a.id)!, camera.worldToScreen(point, currentViewport()))) return a.id;
+          continue;
+        }
+        const pose = annotationPoses.get(a.id);
+        const worldPoint = pose ? unpose(point, pose, a.position) : point;
         // Falcon, 2026-09-09 ("insert textbox"): a text-kind
         // annotation has no fixed-size icon badge to click on -- a
         // rough width-from-character-count heuristic beats forcing
@@ -1841,18 +2009,18 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     const directorWorld: DirectorWorld = {
       nodeBox(id) {
         const node = graph.getNode(id);
-        const pos = floorLayout.getNodePosition(id);
+        const pos = floorLayout.getShownPosition(id);
         if (!node || !pos) return undefined;
-        const reach = NODE_RADIUS * 1.8;
+        const reach = NODE_RADIUS * 1.8 * (floorLayout.getNodePose(id)?.scale ?? 1);
         const body = { x: pos.x - reach, y: pos.y - reach, w: reach * 2, h: reach * 2 };
         return unionBox(hasChartCard(node.kind) ? [body, marketCardRect(pos, node.config)] : [body]);
       },
       outEdges: (id) => graph.outputEdges(id).filter((e) => e.edgeKind !== 'dock' && e.edgeKind !== 'signal').map((e) => e.id),
       edgeEnds: (id) => graph.getEdge(id),
-      edgeStart: (id) => floorLayout.getEdgeCurve(id)?.getPointAtProgress(0),
+      edgeStart: (id) => floorLayout.getShownCurve(id)?.getPointAtProgress(0),
       items: () =>
         driver.getRenderItems().flatMap((item) => {
-          const curve = floorLayout.getEdgeCurve(item.edgeId);
+          const curve = floorLayout.getShownCurve(item.edgeId);
           return curve && item.progress >= 0 ? [{ id: item.id, edgeId: item.edgeId, progress: item.progress, at: curve.getPointAtProgress(item.progress) }] : [];
         }),
       producedFrom: (id) => driver.getArrival(id)?.producedIds ?? [],
@@ -1888,7 +2056,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       });
       const chosen = new Set(spot.nodeIds);
       const paths = graph.getAllEdges().flatMap((e) => {
-        const curve = chosen.has(e.source) && chosen.has(e.target) && e.edgeKind !== 'dock' && !routeReveal(e.id) ? floorLayout.getEdgeCurve(e.id) : undefined;
+        const curve = chosen.has(e.source) && chosen.has(e.target) && e.edgeKind !== 'dock' && !routeReveal(e.id) ? floorLayout.getShownCurve(e.id) : undefined;
         return curve ? [Array.from({ length: 25 }, (_, i) => camera.worldToScreen(curve.getPointAtProgress(i / 24), viewport))] : [];
       });
       drawSpotlight(ctx!, spotLevel, rects, paths, camera.zoom);
@@ -1938,6 +2106,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         if (t >= 1) cameraTweenRef.current = null;
       }
 
+      refreshPose();
       const lit = stepDirector(nowMs);
       const spotTarget = lit?.strength ?? 0;
       if (lit) spot = lit;
@@ -1945,7 +2114,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       if (spotLevel < 0.005 && spotTarget === 0) spot = undefined;
 
       const cornerCursor = backdropResize?.corner ?? hoveredCorner;
+      const frameCursor = frameDrag && frameDrag.mode !== 'pan' ? frameDrag.mode : hoveredFrameHandle;
       canvas!.style.cursor =
+        frameCursor ? (frameCursor === 'rotate' ? 'grab' : 'nwse-resize') :
         cornerCursor ? (cornerCursor === 'nw' || cornerCursor === 'se' ? 'nwse-resize' : 'nesw-resize') :
         placementKindRef.current ||
         armedEdgeStyleRef.current ||
@@ -2151,9 +2322,11 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
 
       // --- Three-pass path render stack (design doc §5.2) ---
       const edges = graph.getAllEdges();
+      const baseAlpha = ctx!.globalAlpha;
       for (const edge of edges) {
-        const curve = floorLayout.getEdgeCurve(edge.id);
+        const curve = floorLayout.getShownCurve(edge.id);
         if (!curve) continue;
+        ctx!.globalAlpha = baseAlpha * edgeOpacity(edge.id);
         // Docking (design doc §5.6, 2026-09-09): a dock edge is a real
         // item-carrying edge to SimEngine, but it isn't a path the
         // user drew -- it renders as a small connector seam between
@@ -2172,8 +2345,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           // DOCK_SEAM_MAX_GAP still moves/wires together, it just
           // renders with no seam mark, rather than a stub plate
           // floating in visible dead space.
-          const sourcePos = floorLayout.getNodePosition(edge.source);
-          const targetPos = floorLayout.getNodePosition(edge.target);
+          const sourcePos = floorLayout.getShownPosition(edge.source);
+          const targetPos = floorLayout.getShownPosition(edge.target);
           if (sourcePos && targetPos) {
             const gapWorld = bodyGap(sourcePos, targetPos);
             if (gapWorld <= DOCK_SEAM_MAX_GAP) {
@@ -2202,7 +2375,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           continue;
         }
         const skin = skinConfig.getEdgeSkin(edge.id);
-        const beltPhase = beltPhaseDistance(driver.getSimTicks(), edge.flowRate, curve.totalLength);
+        const beltPhase = beltPhaseDistance(driver.getSimTicks(), edge.flowRate, floorLayout.getEdgeCurve(edge.id)?.totalLength ?? curve.totalLength);
         // Copper glow (design doc §5.5, 2026-09-09): reads whichever
         // end of THIS edge is a Sensor (direction-agnostic, per
         // Falcon) and uses that Sensor's own last-evaluated condition
@@ -2218,21 +2391,26 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         paintRoute(edge.id, curve, (path) => drawPathUnder(ctx!, path, camera, viewport, skin, beltPhase, copperTriggered));
       }
 
+      ctx!.globalAlpha = baseAlpha;
+
       // Chart cards: over the paths, under the nodes and tokens.
       const chartNodes = graph
         .getAllNodes()
         .filter((n) => hasChartCard(n.kind))
         .sort((a, b) => skinConfig.getNodeZIndex(a.id) - skinConfig.getNodeZIndex(b.id));
       for (const node of chartNodes) {
-        const pos = floorLayout.getNodePosition(node.id);
+        const pos = floorLayout.getShownPosition(node.id);
         if (!pos) continue;
         const card = marketCardRect(pos, node.config);
         if (card.x > bounds.maxX || card.x + card.w < bounds.minX || card.y > bounds.maxY || card.y + card.h < bounds.minY) continue;
         const topLeft = camera.worldToScreen({ x: card.x, y: card.y }, viewport);
         const state = engine.getNodeState(node.id) ?? {};
-        const look = lookOf(node.id);
+        const look = fadeLook(lookOf(node.id), nodeOpacity(node.id));
         if (look === null) continue;
         if (look) beginLayer(look, camera.worldToScreen(pos, viewport));
+        const pose = floorLayout.getNodePose(node.id);
+        ctx!.save();
+        if (pose) turnAbout(camera.worldToScreen(pos, viewport), pose);
         if (node.kind === 'orderbook') {
           drawMarketCard(ctx!, node, state, topLeft, camera.zoom, card.w, card.h, { animator: ladders, nowMs: elapsedMs, running: driver.isRunning(), numbers: numberAnimator });
         } else if (node.kind === 'fx') {
@@ -2245,6 +2423,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         if (sel?.type === 'node' && sel.id === node.id) {
           drawCardHandle(ctx!, camera.worldToScreen(cardHandlePoint(pos, node.config), viewport), camera.zoom);
         }
+        ctx!.restore();
         endLayer();
       }
 
@@ -2254,8 +2433,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       const load = new Map<string, number>();
       for (const r of renderItems) if (r.progress >= 0) load.set(r.edgeId, (load.get(r.edgeId) ?? 0) + 1);
       for (const renderItem of renderItems) {
-        const curve = floorLayout.getEdgeCurve(renderItem.edgeId);
+        const curve = floorLayout.getShownCurve(renderItem.edgeId);
         if (!curve) continue;
+        ctx!.globalAlpha = baseAlpha * edgeOpacity(renderItem.edgeId);
         // A dock edge's in-flight item (there for at most one tick,
         // given App.tsx's DOCK_FLOW_RATE) never gets its own token —
         // it would just flash as a stray dot in the tiny seam gap.
@@ -2315,7 +2495,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           const own = itemSeed(renderItem.id);
           gait = {
             walk: driver.getWalk(renderItem.id),
-            phase: (renderItem.progress * curve.totalLength) / (objectType.size * STRIDE_PER_SIZE) + own,
+            phase: (renderItem.progress * (floorLayout.getEdgeCurve(renderItem.edgeId)?.totalLength ?? curve.totalLength)) / (objectType.size * STRIDE_PER_SIZE) + own,
             ms: driver.getClockMs() + own * 7000,
           };
           color = personInk(objectType.shape, color, boardTone(canvasTheme.background));
@@ -2379,8 +2559,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // which is which), and it's never independently selectable
         // (hitTestEdge excludes it — see that function's own comment).
         if (edge.edgeKind === 'dock') continue;
-        const curve = floorLayout.getEdgeCurve(edge.id);
+        const curve = floorLayout.getShownCurve(edge.id);
         if (!curve) continue;
+        ctx!.globalAlpha = baseAlpha * edgeOpacity(edge.id);
         const skin = skinConfig.getEdgeSkin(edge.id);
         if (graph.getNode(edge.target)?.kind !== 'progress') paintRoute(edge.id, curve, (path) => drawPathOver(ctx!, path, camera, viewport, skin));
         const drawn = routeReveal(edge.id);
@@ -2399,6 +2580,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           drawCurveSelectionHighlight(ctx!, curve, camera, viewport);
         }
       }
+
+      ctx!.globalAlpha = baseAlpha;
 
       // Style-wire drag line when the origin is FLOATING (Falcon,
       // 2026-09-05: permissive start, mirroring sketch-draw) -- the
@@ -2457,7 +2640,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // z-order (design doc §4.1, §4.5) so higher zIndex paints last. ---
       const visibleNodes: { node: NodeDef; pos: Point }[] = [];
       for (const node of graph.getAllNodes()) {
-        const pos = floorLayout.getNodePosition(node.id);
+        const pos = floorLayout.getShownPosition(node.id);
         if (!pos) continue;
         if (pos.x < bounds.minX || pos.x > bounds.maxX || pos.y < bounds.minY || pos.y > bounds.maxY) continue;
         visibleNodes.push({ node, pos });
@@ -2509,9 +2692,12 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       for (const { node, pos } of visibleNodes) {
         const screen = camera.worldToScreen(pos, viewport);
         const r = NODE_RADIUS * camera.zoom;
-        const look = lookOf(node.id);
+        const look = fadeLook(lookOf(node.id), nodeOpacity(node.id));
         if (look === null) continue;
         if (look) beginLayer(look, screen);
+        const pose = floorLayout.getNodePose(node.id);
+        ctx!.save();
+        if (pose) turnAbout(screen, pose);
         const state = engine.getNodeState(node.id) ?? {};
         // 2026-09-10 follow-up (Falcon: "i want the source node to
         // have a set or limited spawn feature like a switch"): once a
@@ -2713,14 +2899,15 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         if ((sel?.type === 'node' && sel.id === node.id) || isMultiSelected || inMarquee) {
           drawNodeSelectionRing(ctx!, screen, r, camera.zoom);
         }
+        ctx!.restore();
         endLayer();
       }
 
       // Arrival pulses, over the nodes that just took an item in.
       for (const pulse of driver.getArrivalPulses()) {
-        const pos = floorLayout.getNodePosition(pulse.nodeId);
-        if (!pos || revealOf(pulse.nodeId)) continue;
-        drawArrivalPulse(ctx!, camera.worldToScreen(pos, viewport), NODE_RADIUS * camera.zoom, pulse.age, ORDER_COLORS[pulse.type] ?? objectRegistry.resolve(pulse.type).color);
+        const pos = floorLayout.getShownPosition(pulse.nodeId);
+        if (!pos || revealOf(pulse.nodeId) || nodeOpacity(pulse.nodeId) <= 0) continue;
+        drawArrivalPulse(ctx!, camera.worldToScreen(pos, viewport), NODE_RADIUS * camera.zoom * (floorLayout.getNodePose(pulse.nodeId)?.scale ?? 1), pulse.age, ORDER_COLORS[pulse.type] ?? objectRegistry.resolve(pulse.type).color);
       }
 
       // --- Annotations (INSERT tab, Falcon 2026-09-09): free-
@@ -2729,7 +2916,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // Board annotations first, in world space; screen overlays on top,
       // laid out inside the export frame and untouched by the camera.
       const exportRect = exportFrame(viewport.width, viewport.height, frameRatioRef.current);
-      const all = annotationLayer.getAll();
+      const all = annotationLayer.getAll().map(shownAnnotation);
       // Scenery people go under the other annotations, as one layer.
       const scenery = all.filter((a) => a.walkway || a.office);
       const board = commuteBoard();
@@ -2819,7 +3006,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const onScreen = annotation.anchorMode === 'screen';
         // A picture or icon well outside the camera costs nothing: it is not
         // even timed. (Text and media can be large, so they always go on.)
-        if (!onScreen && annotation.kind === 'custom' && offCamera(annotation.position, annotation.iconSize ?? ANNOTATION_ICON_SIZE, bounds)) continue;
+        if (!onScreen && annotation.kind === 'custom' && offCamera(annotation.position, (annotation.iconSize ?? ANNOTATION_ICON_SIZE) * (annotationPoses.get(annotation.id)?.scale ?? 1), bounds)) continue;
         // Plain text boxes too: sized generously from their longest line, so a box that could still reach the view is kept.
         if (!onScreen && annotation.kind === 'text' && !annotation.bindNodeId && annotation.label && offCamera(annotation.position, textReach(annotation.label, annotation.fontSize ?? ANNOTATION_DEFAULT_FONT_SIZE), bounds)) continue;
         const screen = onScreen ? screenPoint(exportRect, annotation.position) : camera.worldToScreen(annotation.position, viewport);
@@ -2839,15 +3026,16 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         ) {
           continue;
         }
-        const revealLook = lookOf(`${ANNOTATION_KEY}${annotation.id}`);
+        const pose = annotationPoses.get(annotation.id);
+        const revealLook = fadeLook(lookOf(`${ANNOTATION_KEY}${annotation.id}`), pose ? shownOpacity(pose.opacity) : 1);
         if (revealLook === null) continue;
-        if (revealLook) {
-          // A caption on screen is laid out away from its anchor point.
-          const box = onScreen && annotation.kind === 'text' ? captionLayout(annotation)?.box : undefined;
-          beginLayer(revealLook, box ? { x: box.x + box.w / 2, y: box.y + box.h / 2 } : screen);
-        }
+        // A caption on screen is laid out away from its anchor point.
+        const captionBox = (revealLook || pose) && onScreen && annotation.kind === 'text' ? captionLayout(annotation)?.box : undefined;
+        const pivot = captionBox ? { x: captionBox.x + captionBox.w / 2, y: captionBox.y + captionBox.h / 2 } : screen;
+        if (revealLook) beginLayer(revealLook, pivot);
         ctx!.save();
         if (display.dimmed) ctx!.globalAlpha = ANNOTATION_OUTSIDE_TIMEFRAME_ALPHA;
+        if (pose) turnAbout(pivot, pose);
 
         if (annotation.kind === 'callout' && annotation.callout) {
           const ring = annotation.callout;
@@ -2874,6 +3062,22 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
             ctx!.lineWidth = 1.5;
             ctx!.strokeRect(screen.x - ring.radiusX * zoom, screen.y - ring.radiusY * zoom, ring.radiusX * 2 * zoom, ring.radiusY * 2 * zoom);
           }
+          ctx!.restore(); // outer per-annotation timeframe-alpha wrapper
+          continue;
+        }
+
+        if (annotation.kind === 'frame' && annotation.frame) {
+          const f = annotation.frame;
+          const media = annotation.media;
+          const picture = media ? mediaStore.picture(media, Math.max(0, overlayClock.getElapsedSec()), overlayClock.isRolling()) : null;
+          const missing = media && !clean ? (mediaStore.status(media) === 'missing' ? `Not found: ${media.name}` : 'Loading…') : undefined;
+          ctx!.save();
+          ctx!.translate(screen.x, screen.y);
+          ctx!.rotate((f.rotation * Math.PI) / 180);
+          ctx!.scale(zoom, zoom);
+          drawFrame(ctx!, f, picture, clean ? undefined : media ? missing : 'No picture');
+          drawFrameCaption(ctx!, f, annotation.label ?? '', boardTone(CANVAS_THEMES[canvasBackgroundRef.current].background).ink);
+          ctx!.restore();
           ctx!.restore(); // outer per-annotation timeframe-alpha wrapper
           continue;
         }
@@ -3181,6 +3385,36 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       const profileAnnotationsEnd = performance.now();
       mediaStore.endFrame();
 
+      // The selected media frame's outline and handles, over everything.
+      const framed = clean || previewRef.current ? undefined : selectedFrame();
+      if (framed) {
+        const { centre, angle, pxPerUnit } = frameView(framed);
+        const { corners, rotate, top } = frameHandles(centre, (framed.frame!.width * pxPerUnit) / 2, (framed.frame!.height * pxPerUnit) / 2, angle);
+        ctx!.save();
+        ctx!.strokeStyle = 'rgba(37, 99, 235, 0.9)';
+        ctx!.lineWidth = 1.5;
+        ctx!.setLineDash([4, 3]);
+        ctx!.beginPath();
+        corners.forEach((p, i) => (i === 0 ? ctx!.moveTo(p.x, p.y) : ctx!.lineTo(p.x, p.y)));
+        ctx!.closePath();
+        ctx!.stroke();
+        ctx!.setLineDash([]);
+        ctx!.beginPath();
+        ctx!.moveTo(top.x, top.y);
+        ctx!.lineTo(rotate.x, rotate.y);
+        ctx!.stroke();
+        ctx!.fillStyle = '#ffffff';
+        for (const p of corners) {
+          ctx!.fillRect(p.x - 4.5, p.y - 4.5, 9, 9);
+          ctx!.strokeRect(p.x - 4.5, p.y - 4.5, 9, 9);
+        }
+        ctx!.beginPath();
+        ctx!.arc(rotate.x, rotate.y, 5.5, 0, Math.PI * 2);
+        ctx!.fill();
+        ctx!.stroke();
+        ctx!.restore();
+      }
+
       // FBP014 (2026-09-05): the marquee rectangle itself, drawn last
       // so it reads on top of everything while the drag is live.
       if (!clean && marqueeOrigin && marqueeCurrent) {
@@ -3260,6 +3494,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       | 'sketch-move'
       | 'caption-resize'
       | 'backdrop-resize'
+      | 'frame-drag'
+      | 'layout-move'
+      | 'blocked'
       | 'annotation-down'
       | 'annotation-move'
       | 'wire'
@@ -3273,6 +3510,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       | 'card-resize'
       | 'walkway-point';
     let pointerMode: PointerMode = 'idle';
+    let layoutDrag: { grabbed: NodeId; origin: Point; items: Map<string, Point> } | undefined;
     let walkwayDrag: { id: string; index: number; insert: boolean } | undefined;
     let resizeCardId: NodeId | undefined;
     let dragOriginScreen: { x: number; y: number } | null = null;
@@ -3403,10 +3641,39 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     let backdropResize: { id: string; corner: Corner; box: Box } | undefined;
     /** The resize corner under a resting pointer, for the cursor. */
     let hoveredCorner: Corner | undefined;
+    /** The media frame handle under a resting pointer, or being dragged. */
+    let hoveredFrameHandle: 'resize' | 'rotate' | undefined;
+    let frameDrag:
+      | { id: string; mode: 'resize' | 'rotate' | 'pan'; centre: Point; startDistance: number; startAngle: number; start: FrameSettings; startScale: number; startTurn: number; last: Point }
+      | undefined;
 
     let captionResize:
       | { id: string; handle: 'width' | 'size'; centre: Point; startDistance: number; startFontSize: number }
       | undefined;
+
+    /** The other nodes a drag of this one takes along. */
+    function movingWith(nodeId: NodeId): NodeId[] {
+      const sel = selectionRef.current;
+      if (sel?.type === 'multi' && sel.nodeIds.includes(nodeId)) return sel.nodeIds;
+      return dockChainNodeIds(nodeId);
+    }
+
+    /** Starts moving nodes within the scene layout being edited. */
+    function beginLayoutMove(nodeId: NodeId): void {
+      const items = new Map<string, Point>();
+      for (const id of [nodeId, ...movingWith(nodeId)]) {
+        const at = floorLayout.getShownPosition(id);
+        if (at && graph.getNode(id)?.kind !== 'station') items.set(id, { ...at });
+      }
+      if (!items.has(nodeId)) {
+        onConnectionRejectedRef.current?.('Chambers cannot be moved by a scene layout.');
+        pointerMode = 'blocked';
+        return;
+      }
+      const origin = toWorld(dragOriginScreen!.x, dragOriginScreen!.y);
+      layoutDrag = { grabbed: nodeId, origin, items };
+      pointerMode = 'layout-move';
+    }
 
     function beginAnnotationPress(id: string, e: PointerEvent): void {
       const a = annotationLayer.get(id);
@@ -3415,11 +3682,11 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       pendingAnnotationHitId = id;
       annotationMoveOriginWorld = toWorld(e.clientX, e.clientY);
       annotationMoveOriginScreenLocal = toCanvasLocal(e.clientX, e.clientY);
-      annotationMoveOriginalPosition = a.position;
+      annotationMoveOriginalPosition = shownAnnotation(a).position;
       // A caption is dragged from where it is actually drawn, which differs
       // from its stored anchor under a preset or the safe margins.
       if (a.anchorMode === 'screen' && a.kind === 'text') {
-        const { box } = captionLayout(a);
+        const { box } = captionLayout(shownAnnotation(a));
         annotationMoveOriginalPosition = frameFraction(currentFrame(), { x: box.x + box.w / 2, y: box.y + box.h / 2 });
       }
     }
@@ -3438,6 +3705,38 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       }
 
       const worldPoint = toWorld(e.clientX, e.clientY);
+      layoutDrag = undefined;
+
+      // So do the selected media frame's, and Alt-drag moves its picture.
+      frameDrag = undefined;
+      const framed = e.button === 0 ? selectedFrame() : undefined;
+      if (framed) {
+        const local = toCanvasLocal(e.clientX, e.clientY);
+        const mode = hitFrameHandle(framed, local) ?? (e.altKey && hitFrame(framed, local) ? ('pan' as const) : undefined);
+        if (mode) {
+          // A turn or size set by a scene layout is changed in layout editing.
+          if (mode !== 'pan' && !isEditingLayout() && annotationPoses.has(framed.id)) {
+            onConnectionRejectedRef.current?.(POSED_BOARD_MESSAGE);
+            pointerMode = 'blocked';
+            return;
+          }
+          const { centre } = frameView(framed);
+          const pose = annotationPoses.get(framed.id);
+          frameDrag = {
+            id: framed.id,
+            mode,
+            centre,
+            startDistance: Math.max(1, Math.hypot(local.x - centre.x, local.y - centre.y)),
+            startAngle: Math.atan2(local.y - centre.y, local.x - centre.x),
+            start: framed.frame!,
+            startScale: pose?.scale ?? 1,
+            startTurn: pose?.rotation ?? 0,
+            last: local,
+          };
+          pointerMode = 'frame-drag';
+          return;
+        }
+      }
 
       // The selected walkway's handles sit on top of whatever is there.
       const chosen = selectionRef.current?.type === 'annotation' ? annotationLayer.get(selectionRef.current.id) : undefined;
@@ -3458,7 +3757,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       // have this slot for. Falls through to ordinary hit-testing
       // below when nothing valid is selected yet, so the user can
       // still click a path/sketch to select it first.
-      if (moveArmedRef.current || rotateArmedRef.current) {
+      if ((moveArmedRef.current || rotateArmedRef.current) && !isPosedView()) {
         const sel = selectionRef.current;
         let originalPoints: Point[] | undefined;
         let allPointsForCenter: Point[] | undefined;
@@ -3496,6 +3795,12 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
 
       if (placementKindRef.current) {
         pointerMode = 'placement';
+        return;
+      }
+
+      if (armedEdgeStyleRef.current && isPosedView()) {
+        onConnectionRejectedRef.current?.(POSED_BOARD_MESSAGE);
+        pointerMode = 'blocked';
         return;
       }
 
@@ -3613,7 +3918,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // a wire drag -- Shift has no meaning in this mode.
         wireGesture = !multiSelectArmedRef.current && e.shiftKey;
         moveLocked = skinConfig.getNodeLocked(nodeId);
-        const nodePos = floorLayout.getNodePosition(nodeId);
+        const nodePos = floorLayout.getShownPosition(nodeId);
         moveGrabOffset = nodePos ? { x: worldPoint.x - nodePos.x, y: worldPoint.y - nodePos.y } : { x: 0, y: 0 };
         // Precise port targeting (Falcon, 2026-09-05): remember which
         // exact dot the press landed on, if any — only matters if
@@ -3710,9 +4015,17 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       }
 
       if (pointerMode === 'node-down' && totalMove > CLICK_MOVE_THRESHOLD_PX) {
-        if (wireGesture) {
+        if (wireGesture && isPosedView()) {
+          onConnectionRejectedRef.current?.(POSED_BOARD_MESSAGE);
+          pointerMode = 'blocked';
+        } else if (wireGesture) {
           pointerMode = 'wire';
           wireFromNodeId = pendingNodeHitId;
+        } else if (!moveLocked && pendingNodeHitId && isEditingLayout()) {
+          beginLayoutMove(pendingNodeHitId);
+        } else if (!moveLocked && pendingNodeHitId && [pendingNodeHitId, ...movingWith(pendingNodeHitId)].some((id) => floorLayout.getNodePose(id))) {
+          onConnectionRejectedRef.current?.(POSED_BOARD_MESSAGE);
+          pointerMode = 'blocked';
         } else if (!moveLocked) {
           pointerMode = 'move';
           // FBP014 (2026-09-05): dragging a node that's part of an
@@ -3802,6 +4115,45 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         return;
       }
 
+      if (pointerMode === 'frame-drag' && frameDrag && totalMove > CLICK_MOVE_THRESHOLD_PX) {
+        const a = annotationLayer.get(frameDrag.id);
+        if (!a?.frame) return;
+        const local = toCanvasLocal(e.clientX, e.clientY);
+        const { centre, start, mode } = frameDrag;
+        const toScene = posable(a) && isEditingLayout() ? `${ANNOTATION_KEY}${a.id}` : undefined;
+        if (mode === 'pan') {
+          const { angle, pxPerUnit } = frameView(a);
+          const dx = local.x - frameDrag.last.x;
+          const dy = local.y - frameDrag.last.y;
+          frameDrag.last = local;
+          const move = toFrameLocal({ x: dx, y: dy }, { x: 0, y: 0 }, angle, pxPerUnit);
+          const picture = a.media ? mediaStore.picture(a.media, 0, false) : null;
+          if (picture) annotationLayer.update(a.id, { frame: { ...a.frame, ...pannedOffsets(a.frame, picture.width, picture.height, move.x, move.y) } });
+        } else if (mode === 'rotate') {
+          const turned = ((Math.atan2(local.y - centre.y, local.x - centre.x) - frameDrag.startAngle) * 180) / Math.PI;
+          const total = snapTurn(start.rotation + frameDrag.startTurn + turned);
+          if (toScene) onLayoutChangeRef.current?.(toScene, { rotation: total - start.rotation });
+          else annotationLayer.update(a.id, { frame: { ...a.frame, rotation: total } });
+        } else {
+          const factor = Math.hypot(local.x - centre.x, local.y - centre.y) / frameDrag.startDistance;
+          const size = (n: number): number => Math.round(Math.max(FRAME_LIMITS.minSize, Math.min(FRAME_LIMITS.maxSize, n)));
+          if (toScene) {
+            const scale = Math.max(SCALE_LIMITS.min, Math.min(SCALE_LIMITS.max, frameDrag.startScale * factor));
+            onLayoutChangeRef.current?.(toScene, { scale });
+          } else if (e.shiftKey && (start.shape === 'oval' || start.shape === 'pill')) {
+            // Shift stretches width and height on their own.
+            const view = frameView(a);
+            const at = toFrameLocal(local, centre, view.angle, view.pxPerUnit);
+            annotationLayer.update(a.id, { frame: { ...a.frame, width: size(Math.abs(at.x) * 2), height: size(Math.abs(at.y) * 2) } });
+          } else {
+            annotationLayer.update(a.id, {
+              frame: { ...a.frame, width: size(start.width * factor), height: size(start.height * factor), captionSize: Math.max(6, Math.round(start.captionSize * factor)) },
+            });
+          }
+        }
+        return;
+      }
+
       if (pointerMode === 'caption-resize' && captionResize) {
         const local = toCanvasLocal(e.clientX, e.clientY);
         const { id, handle, centre, startDistance, startFontSize } = captionResize;
@@ -3815,7 +4167,19 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       }
 
       if (pointerMode === 'annotation-down' && totalMove > CLICK_MOVE_THRESHOLD_PX) {
-        pointerMode = 'annotation-move';
+        const a = pendingAnnotationHitId ? annotationLayer.get(pendingAnnotationHitId) : undefined;
+        if (a && posable(a) && isEditingLayout()) pointerMode = 'annotation-move';
+        else if (a && annotationPoses.has(a.id)) {
+          onConnectionRejectedRef.current?.(POSED_BOARD_MESSAGE);
+          pointerMode = 'blocked';
+        } else pointerMode = 'annotation-move';
+      }
+
+      if (pointerMode === 'layout-move' && layoutDrag) {
+        const current = toWorld(e.clientX, e.clientY);
+        const grabbed = layoutDrag.items.get(layoutDrag.grabbed)!;
+        const to = snapToGridPoint({ x: grabbed.x + current.x - layoutDrag.origin.x, y: grabbed.y + current.y - layoutDrag.origin.y });
+        for (const [key, from] of layoutDrag.items) onLayoutChangeRef.current?.(key, { x: from.x + to.x - grabbed.x, y: from.y + to.y - grabbed.y });
       }
 
       if (pointerMode === 'walkway-point' && walkwayDrag) {
@@ -3845,24 +4209,27 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // canvas-LOCAL PIXELS (toCanvasLocal, immune to pan/zoom) and
         // converted back to a fraction, instead of world units.
         const movedAnnotation = annotationLayer.get(pendingAnnotationHitId);
+        const toScene = movedAnnotation && posable(movedAnnotation) && isEditingLayout() ? `${ANNOTATION_KEY}${movedAnnotation.id}` : undefined;
+        const place = (position: Point, patch: Partial<Annotation> = {}): void => {
+          if (toScene) onLayoutChangeRef.current?.(toScene, position);
+          else annotationLayer.update(pendingAnnotationHitId!, { position, ...patch });
+        };
         if (movedAnnotation?.anchorMode === 'screen' && annotationMoveOriginScreenLocal) {
           const frame = currentFrame();
           const currentLocal = toCanvasLocal(e.clientX, e.clientY);
           const from = screenPoint(frame, annotationMoveOriginalPosition);
-          annotationLayer.update(pendingAnnotationHitId, {
-            position: frameFraction(frame, {
+          place(
+            frameFraction(frame, {
               x: from.x + currentLocal.x - annotationMoveOriginScreenLocal.x,
               y: from.y + currentLocal.y - annotationMoveOriginScreenLocal.y,
             }),
-            screenPreset: undefined,
-          });
+            { screenPreset: undefined },
+          );
         } else {
           const current = toWorld(e.clientX, e.clientY);
           const dx = current.x - annotationMoveOriginWorld.x;
           const dy = current.y - annotationMoveOriginWorld.y;
-          annotationLayer.update(pendingAnnotationHitId, {
-            position: { x: annotationMoveOriginalPosition.x + dx, y: annotationMoveOriginalPosition.y + dy },
-          });
+          place({ x: annotationMoveOriginalPosition.x + dx, y: annotationMoveOriginalPosition.y + dy });
         }
       }
 
@@ -4153,6 +4520,10 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       } else if (pointerMode === 'backdrop-resize' && backdropResize) {
         onSelectRef.current({ type: 'annotation', id: backdropResize.id });
         backdropResize = undefined;
+      } else if (pointerMode === 'frame-drag' && frameDrag) {
+        // A fresh selection object, so the panel re-reads size, turn and pan.
+        onSelectRef.current({ type: 'annotation', id: frameDrag.id });
+        frameDrag = undefined;
       } else if (pointerMode === 'caption-resize' && captionResize) {
         // A fresh selection object, so the panel re-reads size and width.
         onSelectRef.current({ type: 'annotation', id: captionResize.id });
@@ -4161,6 +4532,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // A fresh selection object, so the panel re-reads where it leads.
         onSelectRef.current({ type: 'annotation', id: walkwayDrag.id });
         walkwayDrag = undefined;
+      } else if (pointerMode === 'layout-move' && layoutDrag) {
+        onSelectRef.current({ type: 'node', id: layoutDrag.grabbed });
+        layoutDrag = undefined;
       } else if (pointerMode === 'annotation-move' && pendingAnnotationHitId) {
         // Every pointermove during the drag already applied the
         // annotation's new position -- select it on release, same as
@@ -4286,13 +4660,13 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         // chain, since 'all' needs more than one to fire.
         if (filter === 'all' || filter === 'nodes') {
           for (const node of graph.getAllNodes()) {
-            const pos = floorLayout.getNodePosition(node.id);
+            const pos = floorLayout.getShownPosition(node.id);
             if (pos && inRect(pos)) enclosedNodeIds.push(node.id);
           }
         }
         if (filter === 'all' || filter === 'paths') {
           for (const edge of graph.getAllEdges()) {
-            const curve = floorLayout.getEdgeCurve(edge.id);
+            const curve = floorLayout.getShownCurve(edge.id);
             if (curve && samplePoints(curve).some(inRect)) enclosedEdgeIds.push(edge.id);
           }
         }
@@ -4401,6 +4775,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
      * leave. */
     function onHoverMove(e: PointerEvent): void {
       hoveredCorner = pointerMode === 'idle' && !previewRef.current ? hitTestBackdropHandle(toWorld(e.clientX, e.clientY))?.corner : undefined;
+      const framed = pointerMode === 'idle' && !previewRef.current ? selectedFrame() : undefined;
+      hoveredFrameHandle = framed ? hitFrameHandle(framed, toCanvasLocal(e.clientX, e.clientY)) : undefined;
       onCursorWorldPositionChangeRef.current?.(toWorld(e.clientX, e.clientY));
       // Falcon, 2026-09-05 ("l3 connected non linear paths"): a multi-
       // segment chain is built from individual clicks, not one
@@ -4429,6 +4805,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     }
     function onHoverLeave(): void {
       hoveredCorner = undefined;
+      hoveredFrameHandle = undefined;
       onCursorWorldPositionChangeRef.current?.(null);
     }
 
@@ -4531,6 +4908,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
       canvas.removeEventListener('pointerleave', onHoverLeave);
       canvas.removeEventListener('wheel', onWheel);
       window.removeEventListener('keydown', onSketchChainKeyDown);
+      floorLayout.setPose(new Map(), new Map());
       canvas.removeEventListener('dragover', onDragOver);
       canvas.removeEventListener('drop', onDrop);
     };

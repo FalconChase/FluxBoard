@@ -24,6 +24,7 @@ import { BACKDROP_LIMITS } from '../skin/backdrop';
 import { findMap } from '../skin/maps';
 import { findPicture, isMultiState, moodPicture } from '../skin/reactiveCharacter';
 import { RevealFields } from './RevealFields';
+import { MediaFrameFields } from './MediaFrameFields';
 import { compassLabel } from '../skin/octagon';
 import { returnHandling } from '../core/returnHandling';
 import type { FloorLayout } from '../floor/floorLayout';
@@ -60,6 +61,10 @@ import { nodeKindLabel } from '../skin/nodeSkin';
 interface PropertiesPanelProps {
   /** The selected Timeline cue's editor; nothing else is selected then. */
   cueEditor?: { id: string; content: ReactNode };
+  /** The selected scene's layout controls. */
+  sceneLayoutSection?: ReactNode;
+  /** The selected element's values in the scene layout being edited. */
+  sceneElementFields?: ReactNode;
   /** Falcon, 2026-09-04 (comparing the real port against the approved
    * mockup): "the rest are kind of missing in the UI" — the mockup's
    * PROPERTIES panel is a permanent right-docked column with an idle
@@ -243,6 +248,8 @@ export function PropertiesPanel({
   getNodeState,
   onImportCustomIcon,
   cueEditor,
+  sceneLayoutSection,
+  sceneElementFields,
 }: PropertiesPanelProps) {
   // Keys just the selection-editing block, not the whole panel — so
   // every field inside NodeProperties/EdgeProperties can hold plain
@@ -289,6 +296,7 @@ export function PropertiesPanel({
       </div>
       <div key={selectionKey}>
         {cueEditor?.content}
+        {sceneElementFields}
         {selection === null && selectedCameraScene === null && !cueEditor && (
           <p style={{ fontSize: 12, color: theme.text3, lineHeight: 1.5 }}>
             Select a node or path to edit its properties.
@@ -308,6 +316,7 @@ export function PropertiesPanel({
             onSetGlideEnd={onSetGlideEnd}
             onRecord={onRecordCameraScene}
             recordingBusy={recordingBusy}
+            layoutSection={sceneLayoutSection}
             sources={{ graph, floorLayout, skinConfig, sketchLayer, annotationLayer, customIconLibrary }}
           />
         )}
@@ -410,6 +419,7 @@ function CameraSceneProperties({
   onRecord,
   recordingBusy,
   sources,
+  layoutSection,
 }: {
   scene: CameraScene;
   onClose: () => void;
@@ -424,6 +434,7 @@ function CameraSceneProperties({
   onRecord: (id: string) => void;
   recordingBusy: boolean;
   sources: ObjectSources;
+  layoutSection?: ReactNode;
 }) {
   const mode = sceneMode(scene);
   return (
@@ -448,6 +459,8 @@ function CameraSceneProperties({
         </button>
       </div>
       <div style={{ fontSize: 11, color: theme.text3, marginBottom: 4 }}>Camera scene</div>
+
+      {layoutSection}
 
       <CameraSceneModeFields scene={scene} sources={sources} onUpdate={onUpdate} onSetGlideEnd={onSetGlideEnd} />
 
@@ -4533,11 +4546,15 @@ function AnnotationProperties({
     );
   }
 
-  if (annotation.callout || annotation.media) {
-    const noun = annotation.callout ? 'callout' : 'overlay';
+  if (annotation.callout || annotation.media || annotation.frame) {
+    const noun = annotation.callout ? 'callout' : annotation.frame ? 'frame' : 'overlay';
     return (
       <div>
-        <OverlayFields annotationId={annotationId} annotationLayer={annotationLayer} onChange={() => setReactiveRevision((n) => n + 1)} />
+        {annotation.frame ? (
+          <MediaFrameFields key={`frame-${annotationId}`} annotationId={annotationId} annotationLayer={annotationLayer} />
+        ) : (
+          <OverlayFields annotationId={annotationId} annotationLayer={annotationLayer} onChange={() => setReactiveRevision((n) => n + 1)} />
+        )}
         <div style={sectionTitleStyle}>Attach to</div>
         <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
           {(['board', 'screen'] as const).map((mode) => (

@@ -64,13 +64,16 @@ import { OverlayClock } from './overlayClock';
 import { setVirtualNow } from './timeSource';
 import { chooseSaveTarget, describeDrawProfile, formatDuration, describeTimings, frameCount, runOfflineExport } from './offlineExport';
 import { CueFields } from './CueFields';
-import { actionsFor, cueGroup, isOneShot } from '../core/cues';
+import { ANNOTATION_KEY, actionsFor, cueGroup, isOneShot } from '../core/cues';
+import { pruneLayout, withEdge, withElement, withoutEdge, withoutElement, type ElementOverride, type SceneLayout } from '../core/sceneLayout';
+import { SceneElementFields, SceneLayoutSection } from './SceneLayoutFields';
+import { defaultFrame } from '../skin/mediaFrameSkin';
 import { buildReveal, hiddenAtStart } from '../core/reveal';
 import { RevealPreviewContext } from './RevealFields';
 import { CUE_HOLD_SEC, CueRunner, cueSeekPlan, cueTargets, cueTickAt, cuesEndSec, normalizeCues, roundCueSec, scheduleCues, sortCues, type TimelineCue } from './timelineCues';
 import { newTextTiming } from './textTiming';
 import { DEFAULT_CALLOUT, DEFAULT_CALLOUT_SEC, DEFAULT_MEDIA_FADE_SEC, loadMediaDefaults, mediaDurationFor, newOverlayTiming, saveMediaDefaults, type MediaDefaults } from './overlayEffects';
-import { mediaStore, pickMediaFile } from './mediaStore';
+import { importFramePicture, mediaStore, pickMediaFile } from './mediaStore';
 import { timelineContentEndSec } from './textTimeline';
 import { GuideAudio, pickAudioFiles } from './guideAudio';
 import { TimelinePanel, DEFAULT_TIMELINE_PANEL_HEIGHT } from './TimelinePanel';
@@ -587,6 +590,9 @@ const AUTOSAVE_POLL_MS = 1000;
 const RECORD_LEAD_MS = 200;
 const EXPORT_INFO_POLL_MS = 500;
 
+/** One undo step: the saved content, plus the scenes' layouts. */
+type UndoSnapshot = SavedFile & { sceneLayouts?: Record<string, SceneLayout> };
+
 export function App() {
   const graph = useMemo(() => buildDemoGraph(), []);
   const floorLayout = useMemo(() => buildDemoFloorLayout(), []);
@@ -789,9 +795,105 @@ export function App() {
    * canvas's render loop (stepScenePlayback), never by timers. */
   const playbackRef = useRef<{ index: number; only?: boolean } | null>(null);
 
+  /** The scene whose layout is being edited on the canvas. */
+  const [layoutEditSceneId, setLayoutEditSceneId] = useState<string | null>(null);
+  const layoutEditRef = useRef(layoutEditSceneId);
+  layoutEditRef.current = layoutEditSceneId;
+
+  // Anything that takes over the scenes also ends layout editing.
   function stopSceneAnimation(): void {
     playbackRef.current = null;
     setAnimatingSceneId(null);
+    setLayoutEditSceneId(null);
+  }
+
+  function updateSceneLayout(sceneId: string | null, change: (layout: SceneLayout | undefined) => SceneLayout | undefined): void {
+    if (!sceneId) return;
+    setCameraScenes((prev) =>
+      prev.map((s) => {
+        if (s.id !== sceneId) return s;
+        const { layout, ...rest } = s;
+        const next = change(layout);
+        return next ? { ...rest, layout: next } : rest;
+      }),
+    );
+  }
+
+  function handleLayoutElement(key: string, patch: ElementOverride): void {
+    updateSceneLayout(layoutEditRef.current, (layout) => withElement(layout, key, patch));
+  }
+
+  function handleStartLayoutEdit(id: string): void {
+    handleSelectCameraScene(id);
+    overlayClock.pause();
+    setLayoutEditSceneId(id);
+  }
+
+  function handleEndLayoutEdit(): void {
+    const id = layoutEditRef.current;
+    setLayoutEditSceneId(null);
+    if (id) handleSelectCameraScene(id);
+  }
+
+  function handleCopyPreviousLayout(id: string): void {
+    const previous = cameraScenes[cameraScenes.findIndex((s) => s.id === id) - 1];
+    updateSceneLayout(id, () => (previous?.layout ? (JSON.parse(JSON.stringify(previous.layout)) as SceneLayout) : undefined));
+  }
+
+  /** Makes a scene's positions and bends the resting board's. Size, turn and
+   * opacity have no resting value, so they stay with the scene. */
+  function handleApplyLayoutToBoard(id: string): void {
+    const layout = cameraScenes.find((s) => s.id === id)?.layout;
+    if (!layout) return;
+    const moves = Object.entries(layout.elements ?? {}).filter(([, o]) => o.x !== undefined || o.y !== undefined);
+    const target = new Map<NodeId, Point>();
+    for (const [key, o] of moves) {
+      const at = floorLayout.getNodePosition(key);
+      if (at) target.set(key, { x: o.x ?? at.x, y: o.y ?? at.y });
+    }
+    const placed = graph.getAllNodes().map((n) => ({ id: n.id, at: target.get(n.id) ?? floorLayout.getNodePosition(n.id) }));
+    const clash = placed.some((a) => target.has(a.id) && placed.some((b) => a.id !== b.id && a.at && b.at && Math.hypot(a.at.x - b.at.x, a.at.y - b.at.y) < NODE_RADIUS * 2));
+    if (clash) {
+      flashMessage("Can't apply — some nodes would overlap on the resting board.");
+      return;
+    }
+    for (const [nodeId, at] of target) floorLayout.setNodePosition(nodeId, at);
+    for (const edge of graph.getAllEdges()) {
+      if (target.has(edge.source) || target.has(edge.target)) floorLayout.recomputeEdgeCurve(edge.id, edge.source, edge.target);
+    }
+    for (const sketch of sketchLayer.getAll()) {
+      const points = [...sketch.points];
+      const ends = [
+        [sketch.fromAttachment, 0],
+        [sketch.toAttachment, points.length - 1],
+      ] as const;
+      for (const [attached, index] of ends) {
+        const at = attached && target.has(attached.nodeId) ? floorLayout.getAnchorPoint(attached.nodeId, attached.anchorIndex) : undefined;
+        if (at) points[index] = at;
+      }
+      sketchLayer.update(sketch.id, { points });
+    }
+    for (const [key, o] of moves) {
+      if (!key.startsWith(ANNOTATION_KEY)) continue;
+      const a = annotationLayer.get(key.slice(ANNOTATION_KEY.length));
+      if (a) annotationLayer.update(a.id, { position: { x: o.x ?? a.position.x, y: o.y ?? a.position.y }, screenPreset: undefined });
+    }
+    for (const [edgeId, o] of Object.entries(layout.edges ?? {})) if (o.bow !== undefined) floorLayout.setEdgeBow(edgeId, o.bow);
+    updateSceneLayout(id, (current) => {
+      const elements = Object.fromEntries(
+        Object.entries(current?.elements ?? {}).flatMap(([key, { x: _x, y: _y, ...kept }]) => (Object.keys(kept).length > 0 ? [[key, kept]] : [])),
+      );
+      return Object.keys(elements).length > 0 ? { elements } : undefined;
+    });
+  }
+
+  /** Forgets scene overrides for things just deleted. */
+  function pruneSceneLayouts(): void {
+    const hasElement = (key: string): boolean => (key.startsWith(ANNOTATION_KEY) ? !!annotationLayer.get(key.slice(ANNOTATION_KEY.length)) : !!graph.getNode(key));
+    const hasEdge = (id: string): boolean => !!graph.getEdge(id);
+    for (const scene of cameraScenesRef.current) {
+      if (pruneLayout(scene.layout, hasElement, hasEdge) !== scene.layout) updateSceneLayout(scene.id, (layout) => pruneLayout(layout, hasElement, hasEdge));
+    }
   }
 
   function enterScene(index: number, moveCamera: boolean): void {
@@ -1295,7 +1397,9 @@ export function App() {
       setNodeSoundFollowCamera(settings.nodeSoundFollowCamera ?? true);
       setNodeSoundUnderVoice(settings.nodeSoundUnderVoice ?? NODE_SOUND_UNDER_VOICE);
         fluxCanvasRef.current?.setSimState(activeData.simState);
-        setCameraScenes(normalizeCameraScenes(activeData.cameraScenes));
+        cameraScenesRef.current = normalizeCameraScenes(activeData.cameraScenes);
+        setCameraScenes(cameraScenesRef.current);
+        setLayoutEditSceneId(null);
         loadCues(activeData.cues);
         loadGuideAudio(activeData);
         setSelectedCameraSceneId(null);
@@ -1404,7 +1508,12 @@ export function App() {
           nodeSoundFollowCamera: nodeSoundFollowCameraRef.current,
           nodeSoundUnderVoice: nodeSoundUnderVoiceRef.current,
     };
-    return { ...serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings), audioClips: guideAudio.getEdit() };
+    const sceneLayouts = Object.fromEntries(cameraScenesRef.current.flatMap((s) => (s.layout ? [[s.id, s.layout]] : [])));
+    return {
+      ...serializeState(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry, settings),
+      audioClips: guideAudio.getEdit(),
+      ...(Object.keys(sceneLayouts).length > 0 ? { sceneLayouts } : {}),
+    };
   }
 
   /** Opens a project's audio. Its clips are there at once, so the first Undo
@@ -1450,6 +1559,13 @@ export function App() {
     clearAllStores(graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry);
     populateState(snap, graph, floorLayout, skinConfig, sketchLayer, annotationLayer, objectRegistry, groupRegistry);
     guideAudio.applyEdit(snap.audioClips);
+    // Only the layouts: undo leaves the scenes' own settings alone.
+    cameraScenesRef.current = cameraScenesRef.current.map((s) => {
+      const { layout: _layout, ...scene } = s;
+      const layout = (snap as UndoSnapshot).sceneLayouts?.[s.id];
+      return layout ? { ...scene, layout } : scene;
+    });
+    setCameraScenes(cameraScenesRef.current);
     // The returned settings are deliberately NOT applied here — see
     // the undo/redo scope note above; today's live grid/tick/theme
     // values are left exactly as they were.
@@ -2170,7 +2286,9 @@ export function App() {
       setNodeSoundFollowCamera(settings.nodeSoundFollowCamera ?? true);
       setNodeSoundUnderVoice(settings.nodeSoundUnderVoice ?? NODE_SOUND_UNDER_VOICE);
       fluxCanvasRef.current?.setSimState(data.simState);
-      setCameraScenes(normalizeCameraScenes(data.cameraScenes));
+      cameraScenesRef.current = normalizeCameraScenes(data.cameraScenes);
+      setCameraScenes(cameraScenesRef.current);
+      setLayoutEditSceneId(null);
       loadCues(data.cues);
       loadGuideAudio(data);
       setSelectedCameraSceneId(null);
@@ -2254,7 +2372,9 @@ export function App() {
       setNodeSoundFollowCamera(settings.nodeSoundFollowCamera ?? true);
       setNodeSoundUnderVoice(settings.nodeSoundUnderVoice ?? NODE_SOUND_UNDER_VOICE);
     fluxCanvasRef.current?.setSimState(undefined);
+    cameraScenesRef.current = [];
     setCameraScenes([]);
+    setLayoutEditSceneId(null);
     loadCues([]);
     guideAudio.clear();
     setSelectedCameraSceneId(null);
@@ -2551,6 +2671,7 @@ export function App() {
     } else {
       deleteEdgeOnly(selection.id);
     }
+    pruneSceneLayouts();
     updateSelection(null);
   }
 
@@ -3494,6 +3615,26 @@ export function App() {
     }
   }
 
+  /** Picks a picture and puts it on the board, in a frame, in the middle of
+   * the view. A see-through PNG starts as a cutout, anything else as a rounded
+   * frame. */
+  async function handleInsertFrame(): Promise<void> {
+    try {
+      const media = await importFramePicture();
+      if (!media) return;
+      const view = fluxCanvasRef.current?.getCameraSnapshot();
+      const shape = /\.(png|webp|gif)$/i.test(media.name) ? 'cutout' : media.aspect < 0.85 ? 'book' : 'oval';
+      // About the same size on screen whatever the zoom.
+      const width = Math.round((media.aspect < 0.85 ? 170 : 230) / (view?.zoom || 1));
+      const id = `annotation-${nextIdRef.current++}`;
+      annotationLayer.add({ id, kind: 'frame', position: { x: view?.x ?? 0, y: view?.y ?? 0 }, media, frame: defaultFrame(shape, width, media.aspect), label: '' });
+      updateSelection({ type: 'annotation', id });
+    } catch (err) {
+      console.error('FluxBoard: adding a media frame failed', err);
+      flashMessage('Could not open that file — use PNG, JPG, WebP or GIF');
+    }
+  }
+
   function handleUnlockBackdrops(): void {
     const locked = annotationLayer.getAll().filter((a) => a.backdrop?.locked);
     for (const a of locked) annotationLayer.update(a.id, { backdrop: { ...a.backdrop!, locked: false } });
@@ -3653,6 +3794,7 @@ export function App() {
 
   function handleDeleteCameraScene(id: string): void {
     setCameraScenes((prev) => prev.filter((s) => s.id !== id));
+    setLayoutEditSceneId((prev) => (prev === id ? null : prev));
     // A deleted scene can't stay "selected" -- PropertiesPanel would
     // otherwise keep showing a Delete/Update UI for a scene that no
     // longer exists in `cameraScenes`.
@@ -4272,6 +4414,7 @@ export function App() {
         onExportVideoFast={() => void handleExportVideoFast()}
         onPlayFromStart={() => void handlePlayFromStart()}
         onInsertMedia={() => void handleInsertMedia()}
+        onInsertFrame={() => void handleInsertFrame()}
         mediaDefaults={mediaDefaults}
         onMediaDefaultsChange={handleChangeMediaDefaults}
         timelinePanelOpen={timelinePanelOpen}
@@ -4345,6 +4488,12 @@ export function App() {
               <RecordingGuide format={videoFormat} preview={presenting} />
             </div>
           )}
+          {layoutEditSceneId && (
+            <div style={{ position: 'absolute', top: 8, left: 8, zIndex: 6, display: 'flex', gap: 8, alignItems: 'center', padding: '5px 10px', borderRadius: 8, background: theme.bgPanel, border: `1px solid ${theme.accentStrong}`, color: theme.text1, fontSize: 12, fontFamily: 'system-ui, sans-serif' }}>
+              <span>Editing layout: {cameraScenes.find((s) => s.id === layoutEditSceneId)?.name}</span>
+              <button type="button" onClick={handleEndLayoutEdit} style={{ fontSize: 12, cursor: 'pointer' }}>Done</button>
+            </div>
+          )}
           <FluxCanvas
             ref={fluxCanvasRef}
             showGhosts={showGhosts}
@@ -4353,6 +4502,9 @@ export function App() {
             skinConfig={skinConfig}
             objectRegistry={objectRegistry}
             cameraScenes={cameraScenes}
+            layoutEditSceneId={layoutEditSceneId}
+            selectedSceneId={selectedCameraSceneId}
+            onLayoutChange={handleLayoutElement}
             tickIntervalMs={tickIntervalMs}
             secondsPerDay={secondsPerDay}
             showGrid={showGrid}
@@ -4421,6 +4573,39 @@ export function App() {
           onBatchConvertSketches={handleBatchConvertSketches}
           onBatchRestyleEdges={handleBatchRestyleEdges}
           selectedCameraScene={cameraScenes.find((s) => s.id === selectedCameraSceneId) ?? null}
+          sceneLayoutSection={(() => {
+            const scene = cameraScenes.find((s) => s.id === selectedCameraSceneId);
+            return scene ? (
+              <SceneLayoutSection
+                key={scene.id}
+                scene={scene}
+                editing={layoutEditSceneId === scene.id}
+                hasPrevious={cameraScenes.indexOf(scene) > 0}
+                onEdit={() => handleStartLayoutEdit(scene.id)}
+                onDone={handleEndLayoutEdit}
+                onCopyPrevious={() => handleCopyPreviousLayout(scene.id)}
+                onApplyToBoard={() => handleApplyLayoutToBoard(scene.id)}
+                onClear={() => updateSceneLayout(scene.id, () => undefined)}
+              />
+            ) : null;
+          })()}
+          sceneElementFields={(() => {
+            const scene = cameraScenes.find((s) => s.id === layoutEditSceneId);
+            return scene && selection ? (
+              <SceneElementFields
+                key={`${scene.id}:${selection.type}:${'id' in selection ? selection.id : ''}`}
+                selection={selection}
+                layout={scene.layout}
+                graph={graph}
+                floorLayout={floorLayout}
+                annotationLayer={annotationLayer}
+                onElement={handleLayoutElement}
+                onEdgeBow={(edgeId, bow) => updateSceneLayout(scene.id, (layout) => withEdge(layout, edgeId, { bow }))}
+                onResetElement={(elementKey) => updateSceneLayout(scene.id, (layout) => withoutElement(layout, elementKey))}
+                onResetEdge={(edgeId) => updateSceneLayout(scene.id, (layout) => withoutEdge(layout, edgeId))}
+              />
+            ) : null;
+          })()}
           onCloseCameraScene={() => setSelectedCameraSceneId(null)}
           onRenameCameraScene={handleRenameCameraScene}
           onJumpToCameraScene={handleJumpToCameraScene}
@@ -4475,7 +4660,10 @@ export function App() {
           height={timelinePanelHeight}
           onResizeHeight={setTimelinePanelHeight}
           onTogglePlay={handleToggleTimelinePlayback}
-          onSeek={() => restoreSimAt()}
+          onSeek={() => {
+            setLayoutEditSceneId(null);
+            restoreSimAt();
+          }}
           onSeekEnd={handleTimelineSeekEnd}
           guideAudio={guideAudio}
           getPlannedEnd={plannedRecordingEnd}

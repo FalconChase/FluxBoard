@@ -1,4 +1,5 @@
 import { LanePath } from './lanePath';
+import { StretchedPath } from './stretchedPath';
 import type { EdgeId, NodeId } from '../core/types';
 import { BezierPath, MultiSegmentPath, arcBetween, curveBetween, bendPoint, type EdgePath, type Point } from './bezier';
 import {
@@ -27,6 +28,16 @@ const CHAMBER_HALF_WIDTH = 55;
 const CHAMBER_PORT_X: Record<number, number> = { 3: -45, 5: -27, 6: -9, 2: 9, 7: 27, 1: 45 };
 const CHAMBER_STUB = 18;
 const SKY_STUB = 34;
+
+/** Where a scene layout draws a node. */
+export interface NodePose {
+  x: number;
+  y: number;
+  scale: number;
+  /** Degrees, clockwise. */
+  rotation: number;
+  opacity: number;
+}
 
 interface EdgeAnchors {
   sourceNodeId: NodeId;
@@ -673,6 +684,107 @@ export class FloorLayout {
     const fromPoint = anchors ? this.portPoint(anchors.sourceNodeId, from, anchors.sourceAnchor) : from;
     const toPoint = anchors ? this.portPoint(anchors.targetNodeId, to, anchors.targetAnchor) : to;
     this.edgeCurves.set(edgeId, this.buildEdgeGeometry(edgeId, fromPoint, toPoint, bow));
+  }
+
+  // --- Posed view: how a scene layout draws the board. Everything above is
+  // the resting board, which saving, editing and the sim keep reading. ---
+  private poses: ReadonlyMap<NodeId, NodePose> = new Map();
+  private posedBows: ReadonlyMap<EdgeId, number> = new Map();
+  private posedCurves = new Map<EdgeId, EdgePath | undefined>();
+
+  /** Set once per drawn frame; empty maps mean the resting board. */
+  setPose(nodes: ReadonlyMap<NodeId, NodePose>, bows: ReadonlyMap<EdgeId, number>): void {
+    this.poses = nodes;
+    this.posedBows = bows;
+    this.posedCurves = new Map();
+  }
+
+  isPosed(): boolean {
+    return this.poses.size > 0 || this.posedBows.size > 0;
+  }
+
+  getNodePose(nodeId: NodeId): NodePose | undefined {
+    return this.poses.get(nodeId);
+  }
+
+  getShownPosition(nodeId: NodeId): Point | undefined {
+    const pose = this.poses.get(nodeId);
+    return pose ? { x: pose.x, y: pose.y } : this.nodePositions.get(nodeId);
+  }
+
+  /** The bend a path is drawn with at rest (an arc left at 0 picks its own). */
+  getEffectiveBow(edgeId: EdgeId): number {
+    const bow = this.edgeBow.get(edgeId) ?? 0;
+    if (bow !== 0 || this.edgeRouteKind.get(edgeId) !== 'arc') return bow;
+    const anchors = this.edgeAnchors.get(edgeId);
+    const from = anchors && this.nodePositions.get(anchors.sourceNodeId);
+    const to = anchors && this.nodePositions.get(anchors.targetNodeId);
+    if (!from || !to) return bow;
+    return to.x > from.x || (to.x === from.x && to.y > from.y) ? 0.25 : 0.14;
+  }
+
+  /** The path as drawn: tethered to the posed ports. The resting curve
+   * itself (the same object) when nothing about this path is posed. */
+  getShownCurve(edgeId: EdgeId): EdgePath | undefined {
+    if (!this.isPosed()) return this.getEdgeCurve(edgeId);
+    const lane = this.laneProvider(edgeId);
+    const baseId = lane && this.edgeCurves.has(lane.primary) ? lane.primary : edgeId;
+    if (!this.posedCurves.has(baseId)) this.posedCurves.set(baseId, this.buildPosedCurve(baseId));
+    const base = this.posedCurves.get(baseId);
+    if (!base || base === this.edgeCurves.get(baseId)) return this.getEdgeCurve(edgeId);
+    return lane && baseId === lane.primary ? new LanePath(base, lane.returning) : base;
+  }
+
+  private posedPort(nodeId: NodeId, index: number): Point | undefined {
+    const rest = this.nodePositions.get(nodeId);
+    if (!rest) return undefined;
+    const pose = this.poses.get(nodeId);
+    if (!pose) return this.portPoint(nodeId, rest, index);
+    const port = this.portPoint(nodeId, pose, index);
+    const angle = (pose.rotation * Math.PI) / 180;
+    const dx = (port.x - pose.x) * pose.scale;
+    const dy = (port.y - pose.y) * pose.scale;
+    return { x: pose.x + dx * Math.cos(angle) - dy * Math.sin(angle), y: pose.y + dx * Math.sin(angle) + dy * Math.cos(angle) };
+  }
+
+  private buildPosedCurve(edgeId: EdgeId): EdgePath | undefined {
+    const rest = this.edgeCurves.get(edgeId);
+    const anchors = this.edgeAnchors.get(edgeId);
+    if (!rest || !anchors) return rest;
+    const { sourceNodeId, sourceAnchor, targetNodeId, targetAnchor } = anchors;
+    const moved = this.poses.has(sourceNodeId) || this.poses.has(targetNodeId);
+    const bow = this.posedBows.get(edgeId);
+    if (!moved && bow === undefined) return rest;
+    const a = this.posedPort(sourceNodeId, sourceAnchor);
+    const b = this.posedPort(targetNodeId, targetAnchor);
+    const restFrom = this.nodePositions.get(sourceNodeId);
+    const restTo = this.nodePositions.get(targetNodeId);
+    if (!a || !b || !restFrom || !restTo) return rest;
+    const restA = this.portPoint(sourceNodeId, restFrom, sourceAnchor);
+    const restB = this.portPoint(targetNodeId, restTo, targetAnchor);
+    const startShift = { x: a.x - restA.x, y: a.y - restA.y };
+    const endShift = { x: b.x - restB.x, y: b.y - restB.y };
+
+    const interior = this.edgeInteriorPoints.get(edgeId);
+    if (interior && interior.length > 0) {
+      // Bend points follow the ends, each by how far along it is.
+      const points = interior.map((p, i) => {
+        const along = (i + 1) / (interior.length + 1);
+        return { x: p.x + startShift.x * (1 - along) + endShift.x * along, y: p.y + startShift.y * (1 - along) + endShift.y * along };
+      });
+      return new MultiSegmentPath([a, ...points, b], this.edgeSegmentBows.get(edgeId) ?? [...interior.map(() => 0), 0]);
+    }
+    const kind = this.edgeRouteKind.get(edgeId) ?? 'bezier';
+    // Routed lines are stretched, not re-routed, so they never jump to a new
+    // route half way through a move.
+    if (kind === 'pcb' || this.isChamber(sourceNodeId) || this.isChamber(targetNodeId)) return new StretchedPath(rest, startShift, endShift);
+    const effective = bow ?? this.getEffectiveBow(edgeId);
+    if (kind === 'arc') {
+      const from = this.poses.get(sourceNodeId) ?? restFrom;
+      const to = this.poses.get(targetNodeId) ?? restTo;
+      return new BezierPath(arcBetween(from, to, effective));
+    }
+    return new BezierPath(curveBetween(a, b, effective));
   }
 
   /** For a lane of a two-lane route: which edge gives the line, and whether

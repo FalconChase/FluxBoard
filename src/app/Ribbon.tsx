@@ -383,6 +383,7 @@ interface RibbonProps {
   onExportVideoFast: () => void;
   onPlayFromStart: () => void;
   onInsertMedia: () => void;
+  onInsertFrame: () => void;
   mediaDefaults: MediaDefaults;
   onMediaDefaultsChange: (next: MediaDefaults) => void;
   /** Falcon, 2026-09-16, phase 1 of the bottom Timeline panel
@@ -536,6 +537,7 @@ export function Ribbon({
   onExportVideoFast,
   onPlayFromStart,
   onInsertMedia,
+  onInsertFrame,
   mediaDefaults,
   onMediaDefaultsChange,
   timelinePanelOpen,
@@ -835,11 +837,12 @@ export function Ribbon({
             </RibbonGroup>
             <RibbonGroup
               title="Callout / Media"
-              info="Circle: drag onto the board or a node; it draws itself at its Start time and fades out at its End. Media: adds a PNG, JPG, WebP, GIF, MP4 or WebM in the middle of the video frame from the playhead. The seconds set how long new overlays stay up; change any one afterwards in Properties or on the Timeline. Video clips play without their own sound."
+              info="Circle: drag onto the board or a node; it draws itself at its Start time and fades out at its End. Frame: a PNG, JPG, WebP or GIF in a cutout, oval, book or rounded frame with a caption; it stays on the board. Media: adds a PNG, JPG, WebP, GIF, MP4 or WebM in the middle of the video frame from the playhead. The seconds set how long new overlays stay up; change any one afterwards in Properties or on the Timeline. Video clips play without their own sound."
             >
               <div style={{ display: 'flex', gap: 4, alignItems: 'flex-start' }}>
                 <CalloutSwatchButton />
                 <RibbonIconButton label="Media" title="Add a temporary image, GIF or video clip" onClick={onInsertMedia} icon={<MediaIcon />} />
+                <RibbonIconButton label="Frame" title="Add a framed picture of an author, a book or a company logo" onClick={onInsertFrame} icon={<FrameIcon />} />
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginRight: 18 }}>
                   <DefaultSecondsInput label="Image (s)" value={mediaDefaults.imageSec} onCommit={(imageSec) => onMediaDefaultsChange({ ...mediaDefaults, imageSec })} />
                   <DefaultSecondsInput label="GIF/clip (s)" value={mediaDefaults.clipSec} onCommit={(clipSec) => onMediaDefaultsChange({ ...mediaDefaults, clipSec })} />
@@ -1931,6 +1934,17 @@ function SceneryButton({ kind, label, title, surface = 'standard' }: { kind: 'wa
       </svg>
       {label}
     </div>
+  );
+}
+
+function FrameIcon() {
+  return (
+    <svg width={20} height={20} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={1.6} aria-hidden="true">
+      <circle cx={10} cy={8} r={6} />
+      <circle cx={10} cy={6.5} r={1.8} />
+      <path d="M6.5 11.5c.6-1.8 6.4-1.8 7 0" />
+      <rect x={4.5} y={14.5} width={11} height={3.5} rx={1.75} fill="currentColor" />
+    </svg>
   );
 }
 

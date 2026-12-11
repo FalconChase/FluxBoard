@@ -240,3 +240,13 @@ function toDataUrl(bytes: Uint8Array, mime: string): Promise<string> {
 
 /** One per app: pictures are the same whatever project shows them. */
 export const mediaStore = new MediaStore();
+
+/** Lets the user pick a picture for a media frame. null if cancelled; throws
+ * on a video clip or a file that can't be read. */
+export async function importFramePicture(): Promise<MediaSettings | null> {
+  const picked = await pickMediaFile();
+  if (!picked) return null;
+  if (mediaKindOf(picked.name)?.type === 'video') throw new Error('a frame holds a picture, not a clip');
+  const { durationSec: _length, ...loaded } = await mediaStore.import(picked);
+  return { ...loaded, width: 0, fadeSec: 0, loop: true };
+}

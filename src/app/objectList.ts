@@ -53,6 +53,7 @@ function describeAnnotation(a: Annotation, library: CustomIconLibrary): { name: 
   if (a.office) return { name: a.office.title?.trim() || 'Office', detail: `Office · ${a.office.desks} desks` };
   if (a.kind === 'calendar') return { name: 'Calendar', detail: 'Calendar' };
   if (a.kind === 'callout') return { name: 'Circle callout', detail: 'Callout' };
+  if (a.kind === 'frame') return { name: a.label?.trim() || a.media?.name || 'Media frame', detail: 'Media frame' };
   if (a.kind === 'media') return { name: a.media?.name ?? 'Media', detail: a.media?.type === 'video' ? 'Video clip' : a.media?.type === 'gif' ? 'GIF' : 'Image' };
   if (a.kind === 'custom') return { name: a.label?.trim() || picture || 'Missing picture', detail: 'Picture' };
   return { name: a.label?.trim() || ANNOTATION_ICON_LABEL[a.icon ?? 'marker'], detail: 'Icon' };
