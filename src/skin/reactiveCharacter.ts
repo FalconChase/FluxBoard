@@ -5,7 +5,7 @@ import { currentCharacterId } from './legacyAssets';
 import type { FigureLook } from './styles/figureParts';
 import { findMap } from './maps';
 import { isBuilding } from './figures';
-import { characterShape, drawPersonFrame, isPersonCharacter, presetRole, type PersonFrame, type PersonStyle } from './people';
+import { characterShape, drawPersonFrame, isPersonCharacter, presetLook, type PersonFrame, type PersonStyle } from './people';
 import { actionRig, blend, characterRig, ease, expressing, type PersonPose, type Rig } from './peopleRig';
 import { isFullBodyAction, type ActionState, type CharacterAction, type Playing } from '../core/actions';
 import type { CustomIconDef, CustomIconLibrary } from './customIconLibrary';
@@ -55,8 +55,8 @@ export const FREE_CHARACTER_SIZE = 90;
 /** People stand taller than an icon. */
 /** A character inserted as a preset wears it unless told otherwise. */
 function withPreset(character: string, look: FigureLook | undefined): FigureLook | undefined {
-  const role = presetRole(character);
-  return role ? { role, ...look } : look;
+  const preset = presetLook(character);
+  return preset ? { ...preset, ...look } : look;
 }
 
 const standsTall = (id: string): boolean => isBuilding(currentCharacterId(id)) || isPersonCharacter(id);
@@ -172,7 +172,7 @@ export class CharacterDirector {
       return t >= 1 ? expressing(acting, mood) : blend(expressing(acting, from), expressing(acting, mood), t);
     };
     const rig = !action ? posture() : !action.from ? rigOf(action.to) : blend(rigOf(action.from), rigOf(action.to), ease(action.t));
-    return { rig, style, pose, mood, ink };
+    return { rig, style, pose, mood, ink, ms };
   }
 
   private image(url: string): HTMLImageElement {

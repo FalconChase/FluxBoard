@@ -295,6 +295,7 @@ function ObjectTypeRow({
           {def.shape.startsWith('picto-') && <FigureLookFields style="picto" look={def.look} showInk={false} onChange={(look) => onChange({ look })} />}
           {def.shape.startsWith('architectural-') && <FigureLookFields style="architectural" look={def.look} showInk={false} onChange={(look) => onChange({ look })} />}
           {def.shape.startsWith('editorial-') && <FigureLookFields style="editorial" look={def.look} showInk={false} onChange={(look) => onChange({ look })} />}
+          {def.shape.startsWith('studio-') && <FigureLookFields style="studio" look={def.look} showInk={false} onChange={(look) => onChange({ look })} />}
         </div>
       )}
     </div>

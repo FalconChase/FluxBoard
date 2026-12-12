@@ -104,7 +104,7 @@ export const MINI_OBJECT_TYPES: Record<string, ObjectTypeDef> = {
   ),
   ...Object.fromEntries(
     PERSON_SHAPES.map((id) => {
-      const group = id.startsWith('picto') ? 'People (pictogram)' : id.startsWith('line') ? 'People (line art)' : id.startsWith('editorial') ? 'People (editorial)' : 'People (architectural)';
+      const group = id.startsWith('picto') ? 'People (pictogram)' : id.startsWith('line') ? 'People (line art)' : id.startsWith('editorial') ? 'People (editorial)' : id.startsWith('studio') ? 'People (graphic studio)' : 'People (architectural)';
       return [id, { id, name: personName(id), shape: id, size: 11, color: '#111827', group }];
     }),
   ),

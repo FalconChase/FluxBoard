@@ -7,7 +7,7 @@ import { HAIRS, ROLES, type FigureLook } from '../styles/figureParts';
 import { svgPen } from '../styles/svgPen';
 
 vi.stubGlobal('Image', class {});
-const { EDITORIAL_CHARACTERS, characterShape, personInk, presetRole } = await import('../people');
+const { EDITORIAL_CHARACTERS, characterShape, personInk, presetLook } = await import('../people');
 
 const draw = (rig = REST.stand, look?: FigureLook, paper = '#ffffff', ink = '#1e242b'): string => {
   const { pen, svg } = svgPen();
@@ -18,7 +18,7 @@ const colours = (svg: string): Set<string> => new Set([...svg.matchAll(/(?:fill|
 
 describe('editorial figure', () => {
   it('offers the four presets and the other poses', () => {
-    expect(EDITORIAL_CHARACTERS.map((c) => [characterShape(c.id), presetRole(c.id)])).toEqual([
+    expect(EDITORIAL_CHARACTERS.map((c) => [characterShape(c.id), presetLook(c.id)?.role])).toEqual([
       ['editorial-stand', undefined],
       ['editorial-stand', 'banker'],
       ['editorial-stand', 'worker'],

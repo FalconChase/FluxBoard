@@ -25,7 +25,7 @@ import { hexWithAlpha } from '../skin/canvasUtil';
 import { annotationIcons, ANNOTATION_ICON_COLOR, ANNOTATION_ICON_LABEL, ANNOTATION_ICON_ORDER } from '../skin/annotationIcons';
 import type { AnnotationIconKind } from './annotationLayer';
 import { FEATURED_CHARACTERS } from '../skin/characters';
-import { ARCHITECTURAL_CHARACTERS, EDITORIAL_CHARACTERS, LINE_CHARACTERS, PICTOGRAM_CHARACTERS } from '../skin/people';
+import { ARCHITECTURAL_CHARACTERS, EDITORIAL_CHARACTERS, STUDIO_CHARACTERS, LINE_CHARACTERS, PICTOGRAM_CHARACTERS } from '../skin/people';
 import { MAPS, findMap } from '../skin/maps';
 import { backdropPicture } from '../skin/backdrop';
 import { INK_ON_PAPER, imageStates, moodImageUrl } from '../skin/reactiveSvg';
@@ -922,7 +922,7 @@ export function Ribbon({
                 ))}
               </div>
             </RibbonGroup>
-            {([['Pictograms', PICTOGRAM_CHARACTERS], ['Line figures', LINE_CHARACTERS], ['Architectural', ARCHITECTURAL_CHARACTERS], ['Editorial Ink', EDITORIAL_CHARACTERS]] as const).map(([title, pack]) => (
+            {([['Pictograms', PICTOGRAM_CHARACTERS], ['Line figures', LINE_CHARACTERS], ['Architectural', ARCHITECTURAL_CHARACTERS], ['Editorial Ink', EDITORIAL_CHARACTERS], ['Graphic Studio', STUDIO_CHARACTERS]] as const).map(([title, pack]) => (
               <RibbonGroup key={title} title={title} info="Standing, walking, sitting and thinking. Drag onto a node or empty canvas. To move people along a path, pick them as a source's item type.">
                 <div style={{ display: 'flex', gap: 4, alignItems: 'flex-start' }}>
                   {/* The group names the style, so a tile only names the pose. */}

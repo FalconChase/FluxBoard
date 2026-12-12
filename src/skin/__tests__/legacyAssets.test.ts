@@ -3,7 +3,7 @@ import { AnnotationLayer } from '../../app/annotationLayer';
 import { BUILTIN_CHARACTERS, isBuiltinCharacter } from '../characters';
 import { CustomIconLibrary } from '../customIconLibrary';
 import { LEGACY_CHARACTERS } from '../legacyAssets';
-import { characterShape } from '../people';
+import { characterShape, presetLook } from '../people';
 import { findPicture, isMultiState } from '../reactiveCharacter';
 import { SkinConfig } from '../SkinConfig';
 
@@ -32,7 +32,14 @@ describe('removed art', () => {
   });
 
   it('every removed person can act, as a jointed figure', () => {
-    for (const id of ['builtin-investor', 'builtin-saver', 'builtin-founder', 'builtin-sam', 'builtin-trader']) expect(characterShape(id)).toBe('line-stand');
+    const stands = ['builtin-investor', 'builtin-saver', 'builtin-founder', 'builtin-sam', 'builtin-trader'].map((id) => [characterShape(id), presetLook(id)]);
+    expect(stands).toEqual([
+      ['studio-stand', undefined],
+      ['studio-stand', { persona: 'saver' }],
+      ['studio-stand', { persona: 'founder' }],
+      ['editorial-stand', undefined],
+      ['studio-stand', { persona: 'analyst' }],
+    ]);
     expect(characterShape('builtin-piggy')).toBeUndefined();
   });
 });

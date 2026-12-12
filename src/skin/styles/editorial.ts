@@ -33,25 +33,25 @@ export function isDark(paper: string): boolean {
 
 /** Start, then (control, control, end) for each curve, in head halves. */
 type Curves = readonly (readonly [number, number])[];
-interface HairShape {
+export interface HairShape {
   side: Curves;
   front: Curves;
 }
 
-const CAP: HairShape = {
+export const CAP: HairShape = {
   side: [[0.86, -0.56], [0.6, -1.3], [-0.6, -1.38], [-1.06, -0.5], [-1.2, -0.1], [-1.08, 0.36], [-0.72, 0.56], [-0.6, 0.3], [-0.42, 0.04], [-0.24, -0.2], [0.02, -0.5], [0.45, -0.62], [0.6, -0.6], [0.7, -0.58], [0.78, -0.57], [0.86, -0.56]],
   front: [[1.04, -0.08], [1.14, -1.02], [0.6, -1.3], [0, -1.26], [-0.65, -1.3], [-1.16, -0.98], [-1.04, -0.05], [-0.96, -0.28], [-0.86, -0.42], [-0.66, -0.6], [-0.3, -0.56], [0.05, -0.62], [0.3, -0.72], [0.62, -0.62], [0.9, -0.42], [1.04, -0.08]],
 };
 /** Cut close: the same head line, lifted only a little off the skull. */
-const CROP: HairShape = {
+export const CROP: HairShape = {
   side: [[0.8, -0.66], [0.5, -1.14], [-0.55, -1.2], [-0.98, -0.45], [-1.08, -0.15], [-1.0, 0.14], [-0.8, 0.3], [-0.66, 0.06], [-0.5, -0.16], [-0.3, -0.34], [0, -0.62], [0.4, -0.72], [0.55, -0.72], [0.66, -0.69], [0.74, -0.68], [0.8, -0.66]],
   front: [[0.99, -0.22], [1.02, -0.92], [0.55, -1.13], [0, -1.12], [-0.55, -1.13], [-1.02, -0.92], [-0.99, -0.22], [-0.92, -0.4], [-0.82, -0.56], [-0.62, -0.66], [-0.3, -0.7], [0, -0.7], [0.3, -0.7], [0.62, -0.66], [0.84, -0.52], [0.99, -0.22]],
 };
-const PONY: HairShape = {
+export const PONY: HairShape = {
   side: [[-0.82, -0.5], [-1.7, -0.6], [-1.85, 0.4], [-1.55, 1.25], [-1.5, 0.6], [-1.2, 0.15], [-0.85, 0.05]],
   front: [[0.75, -0.5], [1.55, -0.5], [1.75, 0.5], [1.4, 1.35], [1.35, 0.7], [1.15, 0.3], [0.9, 0.1]],
 };
-const BUN_AT = { side: [-0.95, -0.72] as const, front: [0, -1.34] as const };
+export const BUN_AT = { side: [-0.95, -0.72] as const, front: [0, -1.34] as const };
 
 export function paintEditorial(ctx: Pen, rig: Rig, ink: string, paper: string, look: FigureLook = {}, width = 4): void {
   const at = joints(rig);

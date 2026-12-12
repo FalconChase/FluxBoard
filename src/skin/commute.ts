@@ -166,7 +166,7 @@ export function commuteActors(board: Board, workers: Workers, t: number, tickSec
       const ms = (t * tickSec + own * 9) * 1000;
       const lead = board.walkways.find((w) => chamberAt(walkwayPoints(w)[0]!, board)?.id === home.id);
       const height = lead?.height ?? DEFAULT_PERSON_HEIGHT;
-      const base = { key: id, height, style: lead?.style ?? ('picto' as const), ...(lead?.look ? { look: lead.look } : {}), alpha: 1 };
+      const base = { key: id, height, style: lead?.style ?? ('picto' as const), ...(lead?.look ? { look: lead.look } : {}), ms, alpha: 1 };
       const worker = workers[id];
       const doing = !worker ? undefined : t < worker.now.since && worker.was ? worker.was : worker.now;
 

@@ -212,6 +212,8 @@ export interface Actor {
   height: number;
   style: PersonStyle;
   look?: FigureLook;
+  /** Their own time, for a face that blinks. */
+  ms?: number;
   rig: Rig;
   facing: 1 | -1;
   alpha: number;
@@ -381,6 +383,7 @@ export function crowdAt(walkways: readonly Walkway[], offices: readonly Office[]
       height: w.height,
       style: w.style,
       ...(w.look ? { look: w.look } : {}),
+      ms,
       rig,
       facing: now.facing,
       alpha: now.alpha,

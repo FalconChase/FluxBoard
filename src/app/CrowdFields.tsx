@@ -67,6 +67,7 @@ function WalkwayFields({ id, layer, onChange }: { id: string; layer: AnnotationL
           <option value="line">Line figure</option>
           <option value="architectural">Architectural</option>
           <option value="editorial">Editorial Ink</option>
+          <option value="studio">Graphic Studio</option>
         </select>
       </label>
       {w.style !== 'line' && <FigureLookFields style={w.style} look={w.look} onChange={(look) => set({ look })} />}

@@ -4,9 +4,9 @@ import type { P, Rig } from '../peopleRig';
 export interface FigureLook {
   /** #rrggbb. Unset: the board's ink. */
   ink?: string;
-  /** Pictogram torso and arms. Unset: the ink. */
+  /** Pictogram or studio torso and arms. Unset: the ink, or the preset's. */
   top?: string;
-  /** Pictogram legs. Unset: the ink. */
+  /** Pictogram or studio legs. Unset: the ink, or the preset's. */
   bottom?: string;
   /** Pictogram mitten hands. */
   hands?: boolean;
@@ -17,11 +17,19 @@ export interface FigureLook {
   outfit?: Outfit;
   /** Editorial preset. Unset: the one the figure was inserted as, else borrower. */
   role?: Role;
-  /** Editorial hair. Unset: the preset's own. */
+  /** Editorial or studio hair style. Unset: the preset's own. */
   hair?: Hair;
   /** Editorial clothes and hair colour, #rrggbb. Unset: sage for the board. */
   wash?: string;
+  /** Graphic Studio preset. Unset: the one the figure was inserted as, else investor. */
+  persona?: Persona;
+  /** Studio skin and hair colours, #rrggbb. */
+  skin?: string;
+  hairColor?: string;
 }
+
+export const PERSONA_NAMES = ['investor', 'analyst', 'founder', 'saver'] as const;
+export type Persona = (typeof PERSONA_NAMES)[number];
 
 export const ROLES = ['borrower', 'banker', 'worker', 'advisor'] as const;
 export type Role = (typeof ROLES)[number];

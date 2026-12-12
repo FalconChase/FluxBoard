@@ -7,14 +7,15 @@ import type { Mood } from '../core/nodes/mood';
  *
  * The cartoon Trader and Piggy bank went on 2026-12-12 (no cartoon art), and
  * the sketch people Investor, Saver, Founder and Sam the day after (every
- * person is now a jointed figure).
+ * person is now a jointed figure, each in its closest preset).
  */
 export const LEGACY_CHARACTERS: Readonly<Record<string, string>> = {
-  'builtin-trader': 'builtin-line-stand',
-  'builtin-investor': 'builtin-line-stand',
-  'builtin-saver': 'builtin-line-stand',
-  'builtin-founder': 'builtin-line-stand',
-  'builtin-sam': 'builtin-line-stand',
+  'builtin-trader': 'builtin-studio-analyst',
+  'builtin-investor': 'builtin-studio-stand',
+  'builtin-saver': 'builtin-studio-saver',
+  'builtin-founder': 'builtin-studio-founder',
+  // Sam was the everyday, empty-handed one: the editorial citizen.
+  'builtin-sam': 'builtin-editorial-stand',
   'builtin-piggy': 'builtin-bank',
 };
 
