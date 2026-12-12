@@ -65,7 +65,7 @@ import {
 import { SketchLayer, getSketchReshapePoints, applySketchReshapePoints, type Sketch, type SketchAttachment, type SketchSegment } from './sketchLayer';
 import { AnnotationLayer, type AnnotationIconKind } from './annotationLayer';
 import { OverlayClock } from './overlayClock';
-import { setVirtualNow } from './timeSource';
+import { setVirtualNow, takeClock } from './timeSource';
 import { chooseSaveTarget, describeDrawProfile, formatDuration, describeTimings, frameCount, runOfflineExport } from './offlineExport';
 import { CueFields } from './CueFields';
 import { ANNOTATION_KEY, actionsFor, cueGroup, isOneShot } from '../core/cues';
@@ -2100,9 +2100,9 @@ export function App() {
       // From here the render loop is ours: a virtual clock, one fixed step per frame.
       canvasApi?.beginOffline();
       offline = true;
-      const base = performance.now();
-      setVirtualNow(base);
-      canvasApi?.renderFrameAt(base);
+      const frameAt = takeClock(performance.now());
+      setVirtualNow(frameAt(0));
+      canvasApi?.renderFrameAt(frameAt(0));
       overlayClock.play();
       setFastExport((p) => (p ? { ...p, phase: 'Rendering' } : p));
       const result = await runOfflineExport({
@@ -2117,7 +2117,7 @@ export function App() {
         isCancelled: () => fastCancelRef.current,
         onProgress: (frame, total, stats, etaSec) => setFastExport({ frame, total, phase: 'Rendering', stats, etaSec }),
         renderFrame: (_index, timeSec) => {
-          const ms = base + timeSec * 1000;
+          const ms = frameAt(timeSec);
           setVirtualNow(ms);
           canvasApi?.renderFrameAt(ms);
         },
