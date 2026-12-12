@@ -6,7 +6,7 @@ import { nodeKindLabel } from '../skin/nodeSkin';
 import { BUILTIN_CHARACTERS } from '../skin/characters';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
 import { NODE_CHARACTER_DEFAULT_SIZE, moodPicture, type ReactiveSettings } from '../skin/reactiveCharacter';
-import { PERSON_STYLES, characterShape } from '../skin/people';
+import { PERSON_STYLES, characterShape, presetRole } from '../skin/people';
 import { currentCharacterId } from '../skin/legacyAssets';
 import { FigureLookFields } from './FigureLookFields';
 import { ACTION_LABEL, CHARACTER_ACTIONS, isCharacterAction } from '../core/actions';
@@ -159,7 +159,7 @@ export function ReactiveFields({
           />
         </div>
       )}
-      {figureStyle && figureStyle !== 'line' && <FigureLookFields style={figureStyle} look={settings.look} onChange={(look) => onChange({ look })} />}
+      {figureStyle && figureStyle !== 'line' && <FigureLookFields style={figureStyle} defaultRole={presetRole(character)} look={settings.look} onChange={(look) => onChange({ look })} />}
       {characterShape(character) && (
         <>
           <div style={rowStyle}>

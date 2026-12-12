@@ -5,7 +5,7 @@ import { currentCharacterId } from './legacyAssets';
 import type { FigureLook } from './styles/figureParts';
 import { findMap } from './maps';
 import { isBuilding } from './figures';
-import { characterShape, drawPersonFrame, isPersonCharacter, type PersonFrame, type PersonStyle } from './people';
+import { characterShape, drawPersonFrame, isPersonCharacter, presetRole, type PersonFrame, type PersonStyle } from './people';
 import { actionRig, blend, characterRig, ease, expressing, type PersonPose, type Rig } from './peopleRig';
 import { isFullBodyAction, type ActionState, type CharacterAction, type Playing } from '../core/actions';
 import type { CustomIconDef, CustomIconLibrary } from './customIconLibrary';
@@ -53,6 +53,12 @@ export const NODE_CHARACTER_DEFAULT_SIZE = 64;
 /** The size a character dropped on empty canvas starts at. */
 export const FREE_CHARACTER_SIZE = 90;
 /** People stand taller than an icon. */
+/** A character inserted as a preset wears it unless told otherwise. */
+function withPreset(character: string, look: FigureLook | undefined): FigureLook | undefined {
+  const role = presetRole(character);
+  return role ? { role, ...look } : look;
+}
+
 const standsTall = (id: string): boolean => isBuilding(currentCharacterId(id)) || isPersonCharacter(id);
 export const freeCharacterSize = (id: string): number => (standsTall(id) ? 160 : FREE_CHARACTER_SIZE);
 
@@ -235,7 +241,7 @@ export class CharacterDirector {
       const gestured = active ? gestureMotion(active.kind, phase - active.sinceMs) : STILL;
       const whole = (p: Playing | undefined): number => (settings.fullBody || isFullBodyAction(p?.action) ? 1 : 0);
       const full = !action?.from ? whole(action?.to) : whole(action.from) + (whole(action.to) - whole(action.from)) * ease(action.t);
-      const dressed = { ...person, flip: settings.facing === 'left', look: settings.look, paper: tone.paper };
+      const dressed = { ...person, flip: settings.facing === 'left', look: withPreset(character, settings.look), paper: tone.paper };
       return { mood, image: undefined, person: dressed, motion: gestured, tall: true, full };
     }
     return { mood, image: url ? this.image(url) : undefined, motion, tall: standsTall(character), ground: isBuilding(currentCharacterId(character)) ? tone.ink : undefined };

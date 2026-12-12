@@ -23,14 +23,14 @@ const HEAD_Y = 15;
 /** Neck joint to the middle of the head. */
 const HEAD_UP = 23;
 
-/** The contour in drawing units: 1.6 screen pixels, never so heavy that a
- * small figure clots, never under one pixel. */
-export const contourWidth = (pixelsPerUnit: number): number => Math.max(Math.min(1.6 / pixelsPerUnit, 4.5), 1 / pixelsPerUnit);
+/** A contour in drawing units: `pixels` on screen, never so heavy that a small
+ * figure clots, never under 0.625 of it. */
+export const contourWidth = (pixelsPerUnit: number, pixels = 1.6): number => Math.max(Math.min(pixels / pixelsPerUnit, pixels * 2.8125), (pixels * 0.625) / pixelsPerUnit);
 
-const add = (p: P, x: number, y: number): P => [p[0] + x, p[1] + y];
-const along = (p: P, d: P, k: number): P => [p[0] + d[0] * k, p[1] + d[1] * k];
-const mix = (a: number, b: number, t: number): number => a + (b - a) * t;
-const unit = (from: P, to: P): P => {
+export const add = (p: P, x: number, y: number): P => [p[0] + x, p[1] + y];
+export const along = (p: P, d: P, k: number): P => [p[0] + d[0] * k, p[1] + d[1] * k];
+export const mix = (a: number, b: number, t: number): number => a + (b - a) * t;
+export const unit = (from: P, to: P): P => {
   const l = Math.hypot(to[0] - from[0], to[1] - from[1]) || 1;
   return [(to[0] - from[0]) / l, (to[1] - from[1]) / l];
 };
@@ -38,10 +38,10 @@ const unit = (from: P, to: P): P => {
 /** 0 seen from the side .. 1 from the front. */
 export const frontness = (rig: Rig): number => Math.max(0, Math.min(1, (rig.spread[0] - 6) / 21));
 
-type Trace = (ctx: Pen) => void;
+export type Trace = (ctx: Pen) => void;
 
 /** A tapered limb segment: two circles and the lines that touch both. */
-const capsule =
+export const capsule =
   (a: P, ra: number, b: P, rb: number): Trace =>
   (ctx) => {
     const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
@@ -58,7 +58,7 @@ const capsule =
     ctx.closePath();
   };
 
-const shape =
+export const shape =
   (points: readonly P[]): Trace =>
   (ctx) => {
     ctx.beginPath();

@@ -15,7 +15,18 @@ export interface FigureLook {
   depth?: boolean;
   /** Architectural clothes. Unset: casual. */
   outfit?: Outfit;
+  /** Editorial preset. Unset: the one the figure was inserted as, else borrower. */
+  role?: Role;
+  /** Editorial hair. Unset: the preset's own. */
+  hair?: Hair;
+  /** Editorial clothes and hair colour, #rrggbb. Unset: sage for the board. */
+  wash?: string;
 }
+
+export const ROLES = ['borrower', 'banker', 'worker', 'advisor'] as const;
+export type Role = (typeof ROLES)[number];
+export const HAIRS = ['sidePart', 'crop', 'ponytail', 'bun'] as const;
+export type Hair = (typeof HAIRS)[number];
 
 export const OUTFITS = ['casual', 'commuter', 'analyst'] as const;
 export type Outfit = (typeof OUTFITS)[number];

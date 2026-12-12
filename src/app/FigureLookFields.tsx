@@ -1,8 +1,17 @@
 import type { CSSProperties } from 'react';
-import { OUTFITS, type FigureLook, type Outfit } from '../skin/styles/figureParts';
+import { HAIRS, OUTFITS, ROLES, type FigureLook, type Hair, type Outfit, type Role } from '../skin/styles/figureParts';
+import { ROLE_HAIR } from '../skin/styles/editorial';
 import { theme } from './theme';
 
 const OUTFIT_NAMES: Record<Outfit, string> = { casual: 'Casual: jacket and trousers', commuter: 'Commuter: coat and bag', analyst: 'Analyst: blazer and tablet' };
+
+const ROLE_NAMES: Record<Role, string> = {
+  borrower: 'Borrower / Citizen: waistcoat',
+  banker: 'Lender / Banker: collar and tie',
+  worker: 'Worker / Specialist: belted tunic',
+  advisor: 'Advisor / Executive: open jacket',
+};
+const HAIR_NAMES: Record<Hair, string> = { sidePart: 'Side part', crop: 'Short crop', ponytail: 'Ponytail', bun: 'Bun' };
 
 /** A figure's opt-in colours and clothes. Nothing set hands back undefined,
  * so an untouched figure saves nothing. */
@@ -11,8 +20,11 @@ export function FigureLookFields({
   look,
   onChange,
   showInk = true,
+  defaultRole = 'borrower',
 }: {
-  style: 'picto' | 'architectural';
+  style: 'picto' | 'architectural' | 'editorial';
+  /** The preset an editorial figure wears when its look names none. */
+  defaultRole?: Role;
   look: FigureLook | undefined;
   onChange: (look: FigureLook | undefined) => void;
   showInk?: boolean;
@@ -23,9 +35,11 @@ export function FigureLookFields({
     onChange(Object.keys(kept).length > 0 ? kept : undefined);
   }
   const picto = style === 'picto';
+  const role = look?.role ?? defaultRole;
   const colors = [
     ...(showInk ? [['ink', 'Ink'] as const] : []),
     ...(picto ? [['top', 'Top'] as const, ['bottom', 'Trousers'] as const] : []),
+    ...(style === 'editorial' ? [['wash', 'Wash'] as const] : []),
   ];
   const checks = picto
     ? ([
@@ -37,7 +51,26 @@ export function FigureLookFields({
   return (
     <div style={{ marginBottom: 8 }}>
       {(colors.length > 0 || !picto) && <span style={labelStyle}>{picto ? 'Pictogram look' : 'Figure look'}</span>}
-      {!picto && (
+      {style === 'editorial' && (
+        <>
+          <select aria-label="Preset" value={role} onChange={(e) => set({ role: ROLES.find((r) => r === e.target.value && r !== defaultRole) })} style={selectStyle}>
+            {ROLES.map((r) => (
+              <option key={r} value={r}>
+                {ROLE_NAMES[r]}
+              </option>
+            ))}
+          </select>
+          <select aria-label="Hair" value={look?.hair ?? ''} onChange={(e) => set({ hair: HAIRS.find((h) => h === e.target.value) })} style={selectStyle}>
+            <option value="">Hair: {HAIR_NAMES[ROLE_HAIR[role]].toLowerCase()} (preset)</option>
+            {HAIRS.map((h) => (
+              <option key={h} value={h}>
+                Hair: {HAIR_NAMES[h].toLowerCase()}
+              </option>
+            ))}
+          </select>
+        </>
+      )}
+      {style === 'architectural' && (
         <select
           aria-label="Outfit"
           value={look?.outfit ?? 'casual'}
