@@ -2649,7 +2649,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
           });
           // A mini item rides its own light, tilted a little by its lane.
           if ((mini || look) && placed) {
-            drawItemToken(ctx!, placed.head, radius, rotation + placed.lane * 0.18, color, color, objectType.shape, objectType.icon, sign, gait);
+            drawItemToken(ctx!, placed.head, radius, rotation + placed.lane * 0.18, color, color, objectType.shape, objectType.icon, sign, gait, objectType.look, boardTone(canvasTheme.background).ink === '#ece7da');
           }
         } else {
           drawItemToken(
@@ -2663,6 +2663,8 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
             objectType.icon,
             sign,
             gait,
+            objectType.look,
+            boardTone(canvasTheme.background).ink === '#ece7da',
           );
         }
         // Valued items show their amount beside the token (Economics,

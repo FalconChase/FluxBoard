@@ -8,6 +8,7 @@ import type { CustomIconLibrary } from '../skin/customIconLibrary';
 import { NODE_CHARACTER_DEFAULT_SIZE, moodPicture, type ReactiveSettings } from '../skin/reactiveCharacter';
 import { characterShape } from '../skin/people';
 import { currentCharacterId } from '../skin/legacyAssets';
+import { PictoLookFields } from './PictoLookFields';
 import { ACTION_LABEL, CHARACTER_ACTIONS, isCharacterAction } from '../core/actions';
 import { imageStates } from '../skin/reactiveSvg';
 import type { SkinConfig } from '../skin/SkinConfig';
@@ -157,6 +158,7 @@ export function ReactiveFields({
           />
         </div>
       )}
+      {characterShape(character)?.startsWith('picto') && <PictoLookFields look={settings.look} onChange={(look) => onChange({ look })} />}
       {characterShape(character) && (
         <>
           <div style={rowStyle}>

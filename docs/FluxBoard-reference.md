@@ -140,6 +140,8 @@ Money amounts in config are whole units. Common money fields: `currencyLabel`, `
 
 **Character actions** (jointed figures only: `builtin-picto-*`, `builtin-line-*`): `idle`, `walk`, `run`, `jump`, `dance`, `celebrate`, `think`, `point`. Priority: Timeline cue, then Camera Scene, then the character's default, then the mood's posture. The default and `facing` (`left`\|`right`) sit beside `mood` (`nodeSkin.<id>.character` or an annotation's `reactive`); a node's badge also takes `fullBody` (walk, run, jump and dance show the whole body without it). A Camera Scene sets one with `layout.actions.<node id or a:annotation id>`. Annotations of kind `custom` take `motion` (living motion), as nodes do.
 
+**Pictogram look** (opt-in, `look: { ink, top, bottom, hands, feet, depth }`; colours `#rrggbb`): on a character (beside `mood`), a walkway (`walkway.look`) or a `picto-*` object type (`objectTypes[].look`, whose `color` is the ink).
+
 **Annotations:** `kind` = `text`, `icon`, `custom`, `calendar`, `callout`, `media`, `walkway`, `office`. Text: `anchorMode` (`board`\|`screen`\|`world`), `screenPreset` (`top`\|`center`\|`bottom-third`), `timing` (`always`\|`timeline`), `startTimeSec`, `endTimeSec`, `animIn` (`none`\|`fade`\|`typewriter`\|`slide`\|`pop`\|`zoom`), `animDir` (slide only: `bottom` default, `top`, `left`, `right`), `animExit` (`stay`\|`animate`\|`cut`), `bindNodeId`, `numberStyle`. Media frames (`kind: frame`) take the same `timing`, `animIn` (no `typewriter`), `animDir`, `animExit`, `animDurationMs`, `animDelayMs`; text and frames can follow camera scenes with `sceneIds` instead of start/end times.
 
 ---

@@ -108,7 +108,7 @@ function drawActor(ctx: CanvasRenderingContext2D, actor: Actor, view: CrowdView)
   ctx.globalAlpha *= actor.alpha;
   ctx.translate(feet.x, feet.y);
   ctx.scale(actor.facing, 1);
-  drawFigure(ctx, actor.rig, actor.style, color, actor.height * view.zoom);
+  drawFigure(ctx, actor.rig, actor.style, color, actor.height * view.zoom, actor.look, dark(view.tone));
   ctx.restore();
   if (actor.bill) drawBill(ctx, actor, actor.bill, feet, view);
 }

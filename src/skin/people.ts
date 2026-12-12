@@ -2,6 +2,8 @@ import { MOODS, type Mood } from '../core/nodes/mood';
 import type { CustomIconDef } from './customIconLibrary';
 import { svgToDataUrl, type Tone } from './reactiveSvg';
 import { currentCharacterId } from './legacyAssets';
+import { ARM, HEAD, LEG, SEAT, SEAT_BAR, line, torso, trace } from './styles/figureParts';
+import { paintPictogram, type PictoLook } from './styles/pictogram';
 import { GROUND, PERSON_POSES, REST, characterRig, joints, travellerRig, type Gait, type P, type PersonPose, type Rig, type Segment } from './peopleRig';
 
 /**
@@ -32,24 +34,6 @@ export const personName = (shape: PersonShape): string => {
 const split = (shape: PersonShape): [PersonStyle, PersonPose] => shape.split('-') as [PersonStyle, PersonPose];
 
 /* ------------------------------------------------------------------- parts */
-
-const ARM = 15;
-const LEG = 19;
-const HEAD = 23;
-const SEAT_BAR = 9;
-/** The stool under a seated figure. */
-const SEAT: readonly (readonly P[])[] = [
-  [[52, 118], [52, 246]],
-  [[52, 191], [108, 191]],
-  [[104, 191], [104, 246]],
-];
-
-const torso = (rig: Rig, neck: P): readonly P[] => [
-  [neck[0] - 17, neck[1]],
-  [neck[0] + 17, neck[1]],
-  [rig.hip[0] + 14, rig.hip[1]],
-  [rig.hip[0] - 14, rig.hip[1]],
-];
 
 const MOOD_COLOR: Record<Exclude<Mood, 'neutral'>, string> = { happy: '#16a34a', worried: '#d97706', sad: '#dc2626' };
 const MARK_WIDTH = 7;
@@ -156,29 +140,19 @@ export function personInk(shape: PersonShape, color: string, tone: Tone): string
   return shape.startsWith('picto') && dim && tone.paper !== '#ffffff' ? tone.ink : color;
 }
 
-function trace(ctx: CanvasRenderingContext2D, points: readonly P[], close = false): void {
-  ctx.beginPath();
-  points.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
-  if (close) ctx.closePath();
-}
-
-function line(ctx: CanvasRenderingContext2D, points: readonly P[], width: number, color: string): void {
-  trace(ctx, points);
-  ctx.lineWidth = width;
-  ctx.strokeStyle = color;
-  ctx.stroke();
-}
-
-/** Draws a rig in drawing units. `outline` is the line figures' edge. */
-function paintRig(ctx: CanvasRenderingContext2D, rig: Rig, style: PersonStyle, color: string, outline: number): void {
-  const solid = style === 'picto';
-  const paint = solid ? color : LINE_FILL;
+/** Draws a rig in drawing units. `outline` is the line figures' edge; a look
+ * and the board's darkness only change a pictogram. */
+function paintRig(ctx: CanvasRenderingContext2D, rig: Rig, style: PersonStyle, color: string, outline: number, look?: PictoLook, dark?: boolean): void {
+  if (style === 'picto') {
+    paintPictogram(ctx, rig, color, look, dark);
+    return;
+  }
   const at = joints(rig);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   const limb = (points: readonly P[], width: number): void => {
-    if (!solid) line(ctx, points, width + outline * 2, color);
-    line(ctx, points, width, paint);
+    line(ctx, points, width + outline * 2, color);
+    line(ctx, points, width, LINE_FILL);
   };
   const body = (width: number, ink: string): void => {
     trace(ctx, torso(rig, at.neck), true);
@@ -197,17 +171,15 @@ function paintRig(ctx: CanvasRenderingContext2D, rig: Rig, style: PersonStyle, c
   limb(at.armBack, ARM);
   limb(at.legBack, LEG);
   limb(at.legFront, LEG);
-  if (!solid) body(10 + outline * 2, color);
-  body(10, paint);
+  body(10 + outline * 2, color);
+  body(10, LINE_FILL);
   ctx.beginPath();
   ctx.arc(at.head[0], at.head[1], HEAD, 0, Math.PI * 2);
-  ctx.fillStyle = paint;
+  ctx.fillStyle = LINE_FILL;
   ctx.fill();
-  if (!solid) {
-    ctx.lineWidth = outline;
-    ctx.strokeStyle = color;
-    ctx.stroke();
-  }
+  ctx.lineWidth = outline;
+  ctx.strokeStyle = color;
+  ctx.stroke();
   limb(at.armFront, ARM);
 }
 
@@ -215,12 +187,12 @@ function paintRig(ctx: CanvasRenderingContext2D, rig: Rig, style: PersonStyle, c
  * A figure standing on the origin, `height` screen pixels tall. `color` as for
  * drawPerson.
  */
-export function drawFigure(ctx: CanvasRenderingContext2D, rig: Rig, style: PersonStyle, color: string, height: number): void {
+export function drawFigure(ctx: CanvasRenderingContext2D, rig: Rig, style: PersonStyle, color: string, height: number, look?: PictoLook, dark?: boolean): void {
   const scale = height / 240;
   ctx.save();
   ctx.scale(scale, scale);
   ctx.translate(-100, -246);
-  paintRig(ctx, rig, style, color, Math.max(OUTLINE, 1 / scale));
+  paintRig(ctx, rig, style, color, Math.max(OUTLINE, 1 / scale), look, dark);
   ctx.restore();
 }
 
@@ -244,14 +216,14 @@ export function drawChair(ctx: CanvasRenderingContext2D, style: PersonStyle, col
  * `color` fills a pictogram and outlines a line figure. Without a `gait` it
  * is the still pose.
  */
-export function drawPerson(ctx: CanvasRenderingContext2D, shape: PersonShape, r: number, color: string, gait?: Gait): void {
+export function drawPerson(ctx: CanvasRenderingContext2D, shape: PersonShape, r: number, color: string, gait?: Gait, look?: PictoLook, dark?: boolean): void {
   const [style, pose] = split(shape);
   const scale = (r * 4) / 240;
   ctx.save();
   ctx.scale(scale, scale);
   ctx.translate(-100, -137);
   // Drawn small, a hairline outline would vanish.
-  paintRig(ctx, gait ? travellerRig(pose, gait) : REST[pose], style, color, Math.max(OUTLINE, 1 / scale));
+  paintRig(ctx, gait ? travellerRig(pose, gait) : REST[pose], style, color, Math.max(OUTLINE, 1 / scale), look, dark);
   ctx.restore();
 }
 
@@ -268,10 +240,14 @@ export interface PersonFrame {
   ink: string;
   /** Faces left. */
   flip?: boolean;
+  /** Pictograms only. */
+  look?: PictoLook;
+  /** On a dark board. */
+  dark?: boolean;
 }
 
 export function drawPersonFrame(ctx: CanvasRenderingContext2D, person: PersonFrame): void {
-  const { rig, style, mood, ink, flip } = person;
+  const { rig, style, mood, ink, flip, look, dark } = person;
   ctx.save();
   if (flip) {
     ctx.translate(100, 0);
@@ -283,7 +259,7 @@ export function drawPersonFrame(ctx: CanvasRenderingContext2D, person: PersonFra
     ctx.scale(1 - rig.squash / 2, 1 + rig.squash);
     ctx.translate(-100, -GROUND);
   }
-  paintRig(ctx, rig, style, style === 'picto' ? ink : LINE_INK, OUTLINE);
+  paintRig(ctx, rig, style, style === 'picto' ? ink : LINE_INK, OUTLINE, look, dark);
   const [x, y] = joints(rig).head;
   if (mood !== 'neutral') {
     ctx.lineWidth = MARK_WIDTH;

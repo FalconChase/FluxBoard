@@ -1,3 +1,4 @@
+import type { PictoLook } from './styles/pictogram';
 import { CURRENCIES } from '../core/money';
 import type { ItemType } from '../core/types';
 import type { AnnotationIconKind } from './annotationIcons';
@@ -50,6 +51,8 @@ export interface ObjectTypeDef {
    * time (canvasUtil.darkenHex), matching the fill/stroke convention
    * nodeSkinDefaults already uses per node kind. */
   color: string;
+  /** Pictogram people only; `color` is their ink. */
+  look?: PictoLook;
   /** Heading a built-in type is listed under in item pickers. */
   group?: string;
 }

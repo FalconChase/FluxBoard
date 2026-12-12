@@ -2,6 +2,7 @@ import { MoodTracker, commandedMood, moodSubject, readMood, MOODS, type Mood, ty
 import type { EdgeId, NodeId } from '../core/types';
 import { BUILTIN_CHARACTERS, isBuiltinCharacter } from './characters';
 import { currentCharacterId } from './legacyAssets';
+import type { PictoLook } from './styles/pictogram';
 import { findMap } from './maps';
 import { isBuilding } from './figures';
 import { characterShape, drawPersonFrame, isPersonCharacter, type PersonFrame, type PersonStyle } from './people';
@@ -34,6 +35,8 @@ export interface ReactiveSettings {
   action?: CharacterAction;
   /** Jointed figures only. Unset: right. */
   facing?: 'left' | 'right';
+  /** Pictograms only: colours, hands, feet and depth. */
+  look?: PictoLook;
   /** Jointed figures on a badge: show the whole body, not just knees up. */
   fullBody?: boolean;
 }
@@ -232,7 +235,8 @@ export class CharacterDirector {
       const gestured = active ? gestureMotion(active.kind, phase - active.sinceMs) : STILL;
       const whole = (p: Playing | undefined): number => (settings.fullBody || isFullBodyAction(p?.action) ? 1 : 0);
       const full = !action?.from ? whole(action?.to) : whole(action.from) + (whole(action.to) - whole(action.from)) * ease(action.t);
-      return { mood, image: undefined, person: { ...person, flip: settings.facing === 'left' }, motion: gestured, tall: true, full };
+      const dressed = { ...person, flip: settings.facing === 'left', look: settings.look, dark: tone.paper !== INK_ON_PAPER.paper };
+      return { mood, image: undefined, person: dressed, motion: gestured, tall: true, full };
     }
     return { mood, image: url ? this.image(url) : undefined, motion, tall: standsTall(character), ground: isBuilding(currentCharacterId(character)) ? tone.ink : undefined };
   }
@@ -294,7 +298,7 @@ function drawLivePerson(ctx: CanvasRenderingContext2D, person: PersonFrame, moti
   ctx.scale(unit, unit);
   ctx.translate(-mix(100, PORTRAIT.x + PORTRAIT.side / 2), -mix(262, PORTRAIT.y + PORTRAIT.side));
   // The badge is light, so there the figure is always in dark ink.
-  drawPersonFrame(ctx, onBadge ? { ...person, ink: INK_ON_PAPER.ink } : person);
+  drawPersonFrame(ctx, onBadge ? { ...person, ink: INK_ON_PAPER.ink, dark: false } : person);
 }
 
 /** Draws the character into a `size` box centred on (x, y), moving about

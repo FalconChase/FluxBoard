@@ -1,4 +1,5 @@
 import type { PersonStyle } from './people';
+import type { PictoLook } from './styles/pictogram';
 import { GROUND, blend, ease, resting, walking, working, type Rig } from './peopleRig';
 
 /**
@@ -36,6 +37,8 @@ export interface WalkwaySettings {
   pace: number;
   /** Walk to the end, turn and come back. Ignored when it leads to an office. */
   bothWays?: boolean;
+  /** Pictogram walkers only. */
+  look?: PictoLook;
   /** Draw the line itself in recordings too. */
   showInVideo?: boolean;
 }
@@ -208,6 +211,7 @@ export interface Actor {
   y: number;
   height: number;
   style: PersonStyle;
+  look?: PictoLook;
   rig: Rig;
   facing: 1 | -1;
   alpha: number;
@@ -376,6 +380,7 @@ export function crowdAt(walkways: readonly Walkway[], offices: readonly Office[]
       y: now.y,
       height: w.height,
       style: w.style,
+      ...(w.look ? { look: w.look } : {}),
       rig,
       facing: now.facing,
       alpha: now.alpha,

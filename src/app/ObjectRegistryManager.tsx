@@ -4,6 +4,8 @@ import { ObjectRegistry, type ObjectShape, type ObjectTypeDef, DEFAULT_OBJECT_TY
 import { darkenHex } from '../skin/canvasUtil';
 import { annotationIcons, ANNOTATION_ICON_ORDER, ANNOTATION_ICON_LABEL, type AnnotationIconKind } from '../skin/annotationIcons';
 import { theme } from './theme';
+import { PictoLookFields } from './PictoLookFields';
+import type { PictoLook } from '../skin/styles/pictogram';
 
 interface ObjectRegistryManagerProps {
   objectRegistry: ObjectRegistry;
@@ -157,7 +159,7 @@ function ObjectTypeRow({
         {def.shape === 'icon' ? (
           <ObjectIconPreview icon={def.icon ?? 'marker'} color={def.color} />
         ) : (
-          <ShapePreview shape={def.shape} color={def.color} size={def.size} />
+          <ShapePreview shape={def.shape} color={def.color} size={def.size} look={def.look} />
         )}
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: 12, fontWeight: 600, color: theme.text1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -289,6 +291,8 @@ function ObjectTypeRow({
               ))}
             </div>
           </label>
+
+          {def.shape.startsWith('picto-') && <PictoLookFields look={def.look} showInk={false} onChange={(look) => onChange({ look })} />}
         </div>
       )}
     </div>
@@ -325,7 +329,7 @@ function ObjectIconPreview({ icon, color, tiny }: { icon: AnnotationIconKind; co
   return <canvas ref={canvasRef} style={{ flexShrink: 0 }} />;
 }
 
-function MiniPreview({ shape, color }: { shape: MiniShape; color: string }) {
+function MiniPreview({ shape, color, look }: { shape: MiniShape; color: string; look?: PictoLook }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const box = 28;
 
@@ -339,14 +343,14 @@ function MiniPreview({ shape, color }: { shape: MiniShape; color: string }) {
     canvas.style.width = `${box}px`;
     canvas.style.height = `${box}px`;
     ctx.setTransform(dpr, 0, 0, dpr, (box / 2) * dpr, (box / 2) * dpr);
-    drawMiniItem(ctx, shape, 9, color);
-  }, [shape, color]);
+    drawMiniItem(ctx, shape, 9, color, '', undefined, look);
+  }, [shape, color, look]);
 
   return <canvas ref={canvasRef} style={{ flexShrink: 0 }} />;
 }
 
-function ShapePreview({ shape, color, size }: { shape: ObjectShape; color: string; size: number }) {
-  if (isMiniShape(shape)) return <MiniPreview shape={shape} color={color} />;
+function ShapePreview({ shape, color, size, look }: { shape: ObjectShape; color: string; size: number; look?: PictoLook }) {
+  if (isMiniShape(shape)) return <MiniPreview shape={shape} color={color} look={look} />;
   const box = 28;
   const scale = Math.min(1, (box * 0.4) / Math.max(4, size));
   const r = size * scale;
