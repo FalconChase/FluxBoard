@@ -2,7 +2,7 @@ import { MoodTracker, commandedMood, moodSubject, readMood, MOODS, type Mood, ty
 import type { EdgeId, NodeId } from '../core/types';
 import { BUILTIN_CHARACTERS, isBuiltinCharacter } from './characters';
 import { currentCharacterId } from './legacyAssets';
-import type { PictoLook } from './styles/pictogram';
+import type { FigureLook } from './styles/figureParts';
 import { findMap } from './maps';
 import { isBuilding } from './figures';
 import { characterShape, drawPersonFrame, isPersonCharacter, type PersonFrame, type PersonStyle } from './people';
@@ -36,7 +36,7 @@ export interface ReactiveSettings {
   /** Jointed figures only. Unset: right. */
   facing?: 'left' | 'right';
   /** Pictograms only: colours, hands, feet and depth. */
-  look?: PictoLook;
+  look?: FigureLook;
   /** Jointed figures on a badge: show the whole body, not just knees up. */
   fullBody?: boolean;
 }
@@ -235,7 +235,7 @@ export class CharacterDirector {
       const gestured = active ? gestureMotion(active.kind, phase - active.sinceMs) : STILL;
       const whole = (p: Playing | undefined): number => (settings.fullBody || isFullBodyAction(p?.action) ? 1 : 0);
       const full = !action?.from ? whole(action?.to) : whole(action.from) + (whole(action.to) - whole(action.from)) * ease(action.t);
-      const dressed = { ...person, flip: settings.facing === 'left', look: settings.look, dark: tone.paper !== INK_ON_PAPER.paper };
+      const dressed = { ...person, flip: settings.facing === 'left', look: settings.look, paper: tone.paper };
       return { mood, image: undefined, person: dressed, motion: gestured, tall: true, full };
     }
     return { mood, image: url ? this.image(url) : undefined, motion, tall: standsTall(character), ground: isBuilding(currentCharacterId(character)) ? tone.ink : undefined };
@@ -281,8 +281,9 @@ function drawPortrait(ctx: CanvasRenderingContext2D, img: HTMLImageElement, moti
 
 /** The same framing as a pictured figure: whole, or from the knees up on a
  * badge. `full` eases between the two, the circle's crop opening with it. */
-function drawLivePerson(ctx: CanvasRenderingContext2D, person: PersonFrame, motion: MoodMotion, x: number, y: number, size: number, onBadge: boolean, full: number): void {
+function drawLivePerson(ctx: CanvasRenderingContext2D, person: PersonFrame, motion: MoodMotion, x: number, y: number, size: number, badge: string | undefined, full: number): void {
   const { dx, dy, rot, sx, sy } = motion;
+  const onBadge = badge !== undefined;
   if (onBadge && full < 1) {
     ctx.beginPath();
     ctx.arc(x, y, size / 2 - 1 + full * size, 0, Math.PI * 2);
@@ -298,7 +299,7 @@ function drawLivePerson(ctx: CanvasRenderingContext2D, person: PersonFrame, moti
   ctx.scale(unit, unit);
   ctx.translate(-mix(100, PORTRAIT.x + PORTRAIT.side / 2), -mix(262, PORTRAIT.y + PORTRAIT.side));
   // The badge is light, so there the figure is always in dark ink.
-  drawPersonFrame(ctx, onBadge ? { ...person, ink: INK_ON_PAPER.ink, dark: false } : person);
+  drawPersonFrame(ctx, badge ? { ...person, ink: INK_ON_PAPER.ink, paper: badge } : person);
 }
 
 /** Draws the character into a `size` box centred on (x, y), moving about
@@ -317,7 +318,7 @@ export function drawCharacter(ctx: CanvasRenderingContext2D, frame: CharacterFra
   const img = frame.image;
   const ready = !!img && img.complete && img.naturalWidth > 0;
   if (frame.person) {
-    drawLivePerson(ctx, frame.person, frame.motion, x, y, size, !!badge, frame.full ?? 0);
+    drawLivePerson(ctx, frame.person, frame.motion, x, y, size, badge, frame.full ?? 0);
   } else if (ready && badge && frame.tall) {
     drawPortrait(ctx, img, frame.motion, x, y, size);
   } else if (ready) {

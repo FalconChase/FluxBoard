@@ -1,4 +1,4 @@
-import type { PictoLook } from './styles/pictogram';
+import type { FigureLook } from './styles/figureParts';
 import { CURRENCIES } from '../core/money';
 import type { ItemType } from '../core/types';
 import type { AnnotationIconKind } from './annotationIcons';
@@ -52,7 +52,7 @@ export interface ObjectTypeDef {
    * nodeSkinDefaults already uses per node kind. */
   color: string;
   /** Pictogram people only; `color` is their ink. */
-  look?: PictoLook;
+  look?: FigureLook;
   /** Heading a built-in type is listed under in item pickers. */
   group?: string;
 }
@@ -104,7 +104,7 @@ export const MINI_OBJECT_TYPES: Record<string, ObjectTypeDef> = {
   ),
   ...Object.fromEntries(
     PERSON_SHAPES.map((id) => {
-      const group = id.startsWith('picto') ? 'People (pictogram)' : 'People (line art)';
+      const group = id.startsWith('picto') ? 'People (pictogram)' : id.startsWith('line') ? 'People (line art)' : 'People (architectural)';
       return [id, { id, name: personName(id), shape: id, size: 11, color: '#111827', group }];
     }),
   ),

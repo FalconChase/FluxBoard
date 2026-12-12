@@ -2,13 +2,15 @@ import { MOODS, type Mood } from '../core/nodes/mood';
 import type { CustomIconDef } from './customIconLibrary';
 import { svgToDataUrl, type Tone } from './reactiveSvg';
 import { currentCharacterId } from './legacyAssets';
-import { ARM, HEAD, LEG, SEAT, SEAT_BAR, line, torso, trace } from './styles/figureParts';
-import { paintPictogram, type PictoLook } from './styles/pictogram';
+import { ARM, HEAD, LEG, SEAT, SEAT_BAR, line, torso, trace, type FigureLook } from './styles/figureParts';
+import { ARCH_CHALK, ARCH_INK, contourWidth, paintArchitectural } from './styles/architectural';
+import { svgPen } from './styles/svgPen';
+import { paintPictogram } from './styles/pictogram';
 import { GROUND, PERSON_POSES, REST, characterRig, joints, travellerRig, type Gait, type P, type PersonPose, type Rig, type Segment } from './peopleRig';
 
 /**
- * Two simple people packs from one pose skeleton: solid pictograms, and
- * white line-art figures with a thin dark outline.
+ * Three people packs from one pose skeleton: solid pictograms, white line-art
+ * figures with a thin dark outline, and architectural scale figures.
  *
  * The skeleton and its animations are in peopleRig.ts. This draws it: as
  * layered SVG (thumbnails, and a file to copy) and straight onto the canvas
@@ -16,15 +18,16 @@ import { GROUND, PERSON_POSES, REST, characterRig, joints, travellerRig, type Ga
  */
 
 export { PERSON_POSES, type PersonPose };
-export type PersonStyle = 'picto' | 'line';
+export const PERSON_STYLES = ['picto', 'line', 'architectural'] as const;
+export type PersonStyle = (typeof PERSON_STYLES)[number];
 export type PersonShape = `${PersonStyle}-${PersonPose}`;
 
-export const PERSON_SHAPES: readonly PersonShape[] = (['picto', 'line'] as const).flatMap((style) => PERSON_POSES.map((pose): PersonShape => `${style}-${pose}`));
+export const PERSON_SHAPES: readonly PersonShape[] = PERSON_STYLES.flatMap((style) => PERSON_POSES.map((pose): PersonShape => `${style}-${pose}`));
 
 export const isPersonShape = (shape: string): shape is PersonShape => (PERSON_SHAPES as readonly string[]).includes(shape);
 
 const POSE_NAMES: Record<PersonPose, string> = { stand: 'standing', walk: 'walking', sit: 'sitting', think: 'thinking' };
-const STYLE_NAMES: Record<PersonStyle, string> = { picto: 'Pictogram', line: 'Line figure' };
+const STYLE_NAMES: Record<PersonStyle, string> = { picto: 'Pictogram', line: 'Line figure', architectural: 'Architectural' };
 
 export const personName = (shape: PersonShape): string => {
   const [style, pose] = shape.split('-') as [PersonStyle, PersonPose];
@@ -104,11 +107,17 @@ function figureSvg(rig: Rig, style: PersonStyle, prefix: string): string {
 }
 
 function personSvg(style: PersonStyle, pose: PersonPose): string {
+  const figure = (rig: Rig, mood: Mood): string => {
+    if (style !== 'architectural') return figureSvg(rig, style, mood);
+    const { pen, svg } = svgPen();
+    paintArchitectural(pen, rig, ARCH_INK, '#ffffff', 'casual', 5);
+    return svg();
+  };
   const layers = MOODS.map((mood) => {
     const rig = characterRig(pose, mood);
     const head = joints(rig).head;
     const extra = mood !== 'neutral' ? `<path d="${moodMark(head)}" fill="none" stroke="${MOOD_COLOR[mood]}" stroke-width="${MARK_WIDTH}" stroke-linecap="round"/>` : '';
-    return `<g id="state-${mood}">${figureSvg(rig, style, mood)}${extra}</g>`;
+    return `<g id="state-${mood}">${figure(rig, mood)}${extra}</g>`;
   });
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 262">${layers.join('')}</svg>`;
 }
@@ -118,6 +127,7 @@ const pack = (style: PersonStyle): CustomIconDef[] =>
 
 export const PICTOGRAM_CHARACTERS: readonly CustomIconDef[] = pack('picto');
 export const LINE_CHARACTERS: readonly CustomIconDef[] = pack('line');
+export const ARCHITECTURAL_CHARACTERS: readonly CustomIconDef[] = pack('architectural');
 
 /** The shape a placed character draws, if it is one of these (or an id of
  * removed art that one of these now stands in for). */
@@ -132,19 +142,26 @@ export const isPersonCharacter = (id: string): boolean => characterShape(id) !==
 /* ------------------------------------------------------------------ canvas */
 
 /** A near-black pictogram would vanish on a dark board, so there it takes the
- * board's chalk. A line figure carries its own white fill. */
+ * board's chalk. A line figure carries its own white fill. An architectural
+ * figure has its own charcoal and off-white. */
 export function personInk(shape: PersonShape, color: string, tone: Tone): string {
   const hex = /^#([0-9a-f]{6})$/i.exec(color)?.[1];
   const dim = !!hex && [0, 2, 4].every((i) => parseInt(hex.slice(i, i + 2), 16) < 90);
   // Ink on paper is the only tone with a white fill.
+  if (shape.startsWith('architectural') && dim) return tone.paper !== '#ffffff' ? ARCH_CHALK : ARCH_INK;
   return shape.startsWith('picto') && dim && tone.paper !== '#ffffff' ? tone.ink : color;
 }
 
-/** Draws a rig in drawing units. `outline` is the line figures' edge; a look
- * and the board's darkness only change a pictogram. */
-function paintRig(ctx: CanvasRenderingContext2D, rig: Rig, style: PersonStyle, color: string, outline: number, look?: PictoLook, dark?: boolean): void {
+/** Draws a rig in drawing units. `outline` is the line figures' edge, `paper`
+ * the board's colour; line figures ignore both it and the look. */
+function paintRig(ctx: CanvasRenderingContext2D, rig: Rig, style: PersonStyle, color: string, outline: number, look?: FigureLook, paper = '#ffffff'): void {
   if (style === 'picto') {
-    paintPictogram(ctx, rig, color, look, dark);
+    paintPictogram(ctx, rig, color, look, paper !== '#ffffff');
+    return;
+  }
+  if (style === 'architectural') {
+    const { a, b } = ctx.getTransform();
+    paintArchitectural(ctx, rig, look?.ink ?? color, paper, look?.outfit, contourWidth(Math.hypot(a, b)));
     return;
   }
   const at = joints(rig);
@@ -187,12 +204,12 @@ function paintRig(ctx: CanvasRenderingContext2D, rig: Rig, style: PersonStyle, c
  * A figure standing on the origin, `height` screen pixels tall. `color` as for
  * drawPerson.
  */
-export function drawFigure(ctx: CanvasRenderingContext2D, rig: Rig, style: PersonStyle, color: string, height: number, look?: PictoLook, dark?: boolean): void {
+export function drawFigure(ctx: CanvasRenderingContext2D, rig: Rig, style: PersonStyle, color: string, height: number, look?: FigureLook, paper?: string): void {
   const scale = height / 240;
   ctx.save();
   ctx.scale(scale, scale);
   ctx.translate(-100, -246);
-  paintRig(ctx, rig, style, color, Math.max(OUTLINE, 1 / scale), look, dark);
+  paintRig(ctx, rig, style, color, Math.max(OUTLINE, 1 / scale), look, paper);
   ctx.restore();
 }
 
@@ -216,14 +233,14 @@ export function drawChair(ctx: CanvasRenderingContext2D, style: PersonStyle, col
  * `color` fills a pictogram and outlines a line figure. Without a `gait` it
  * is the still pose.
  */
-export function drawPerson(ctx: CanvasRenderingContext2D, shape: PersonShape, r: number, color: string, gait?: Gait, look?: PictoLook, dark?: boolean): void {
+export function drawPerson(ctx: CanvasRenderingContext2D, shape: PersonShape, r: number, color: string, gait?: Gait, look?: FigureLook, paper?: string): void {
   const [style, pose] = split(shape);
   const scale = (r * 4) / 240;
   ctx.save();
   ctx.scale(scale, scale);
   ctx.translate(-100, -137);
   // Drawn small, a hairline outline would vanish.
-  paintRig(ctx, gait ? travellerRig(pose, gait) : REST[pose], style, color, Math.max(OUTLINE, 1 / scale), look, dark);
+  paintRig(ctx, gait ? travellerRig(pose, gait) : REST[pose], style, color, Math.max(OUTLINE, 1 / scale), look, paper);
   ctx.restore();
 }
 
@@ -240,26 +257,26 @@ export interface PersonFrame {
   ink: string;
   /** Faces left. */
   flip?: boolean;
-  /** Pictograms only. */
-  look?: PictoLook;
-  /** On a dark board. */
-  dark?: boolean;
+  look?: FigureLook;
+  /** What is behind the figure: the board, or its badge. */
+  paper?: string;
 }
 
 export function drawPersonFrame(ctx: CanvasRenderingContext2D, person: PersonFrame): void {
-  const { rig, style, mood, ink, flip, look, dark } = person;
+  const { rig, style, mood, ink, flip, look, paper } = person;
   ctx.save();
   if (flip) {
     ctx.translate(100, 0);
     ctx.scale(-1, 1);
     ctx.translate(-100, 0);
   }
-  if (rig.squash) {
+  // Scale figures keep their proportions.
+  if (rig.squash && style !== 'architectural') {
     ctx.translate(100, GROUND);
     ctx.scale(1 - rig.squash / 2, 1 + rig.squash);
     ctx.translate(-100, -GROUND);
   }
-  paintRig(ctx, rig, style, style === 'picto' ? ink : LINE_INK, OUTLINE, look, dark);
+  paintRig(ctx, rig, style, style === 'line' ? LINE_INK : ink, OUTLINE, look, paper);
   const [x, y] = joints(rig).head;
   if (mood !== 'neutral') {
     ctx.lineWidth = MARK_WIDTH;

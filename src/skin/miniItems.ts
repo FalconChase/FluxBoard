@@ -1,7 +1,7 @@
 /** Small, flat drawings of the things that move in a money story: coins,
  * bills, papers and contracts. Drawn at the origin; `r` is the packet's size
  * in screen pixels, the same measure a round packet uses for its radius. */
-import type { PictoLook } from './styles/pictogram';
+import type { FigureLook } from './styles/figureParts';
 import { darkenHex, roundRectPath } from './canvasUtil';
 import { MARKET_SHAPES, drawMarketItem, type MarketShape } from './marketItems';
 import { PERSON_SHAPES, drawPerson, isPersonShape, type PersonShape } from './people';
@@ -116,8 +116,8 @@ function page(ctx: CanvasRenderingContext2D, r: number, color: string, seal: boo
   ctx.fill();
 }
 
-export function drawMiniItem(ctx: CanvasRenderingContext2D, shape: MiniShape, r: number, color: string, sign = '', gait?: Gait, look?: PictoLook, dark?: boolean): void {
-  if (isPersonShape(shape)) drawPerson(ctx, shape, r, color, gait, look, dark);
+export function drawMiniItem(ctx: CanvasRenderingContext2D, shape: MiniShape, r: number, color: string, sign = '', gait?: Gait, look?: FigureLook, paper?: string): void {
+  if (isPersonShape(shape)) drawPerson(ctx, shape, r, color, gait, look, paper);
   else if (shape === 'coin') coin(ctx, r, color, sign);
   else if (shape === 'bill') bill(ctx, r, color, sign);
   else if (shape === 'paper' || shape === 'contract') page(ctx, r, color, shape === 'contract');

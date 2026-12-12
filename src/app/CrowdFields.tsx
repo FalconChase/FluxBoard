@@ -1,4 +1,5 @@
-import { PictoLookFields } from './PictoLookFields';
+import { FigureLookFields } from './FigureLookFields';
+import { PERSON_STYLES } from '../skin/people';
 import { useState, type CSSProperties } from 'react';
 import { MAX_DESKS, MAX_PEOPLE, SURFACES, connection, type Office, type OfficeSettings, type WalkwaySettings } from '../skin/crowd';
 import type { GraphModel } from '../core/GraphModel';
@@ -61,12 +62,13 @@ function WalkwayFields({ id, layer, onChange }: { id: string; layer: AnnotationL
       <Slider label="People" value={w.people} min={0} max={MAX_PEOPLE} onChange={(people) => set({ people })} />
       <label style={rowStyle}>
         <span style={labelStyle}>Look</span>
-        <select value={w.style} style={inputStyle} onChange={(e) => set({ style: e.target.value === 'line' ? 'line' : 'picto' })}>
+        <select value={w.style} style={inputStyle} onChange={(e) => set({ style: PERSON_STYLES.find((v) => v === e.target.value) ?? 'picto' })}>
           <option value="picto">Pictogram</option>
           <option value="line">Line figure</option>
+          <option value="architectural">Architectural</option>
         </select>
       </label>
-      {w.style === 'picto' && <PictoLookFields look={w.look} onChange={(look) => set({ look })} />}
+      {w.style !== 'line' && <FigureLookFields style={w.style} look={w.look} onChange={(look) => set({ look })} />}
       <Slider label="Height" value={w.height} min={24} max={160} step={4} onChange={(height) => set({ height })} />
       <Slider label="Pace" value={w.pace} min={0.4} max={2.5} step={0.1} unit="x" onChange={(pace) => set({ pace })} />
       {!office && <Check label="Walk there and back" checked={!!w.bothWays} onChange={(bothWays) => set({ bothWays })} />}

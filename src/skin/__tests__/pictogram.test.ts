@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { actionRig, joints, REST, travellerRig, GROUND, type Rig } from '../peopleRig';
-import { foot, hand, lighten, paintPictogram, type PictoLook } from '../styles/pictogram';
+import type { FigureLook } from '../styles/figureParts';
+import { foot, hand, lighten, paintPictogram } from '../styles/pictogram';
 
 /** A context that writes down what it is asked to draw. */
 function recorder(mirrored = false) {
@@ -21,7 +22,7 @@ function recorder(mirrored = false) {
   return { ctx, ops };
 }
 
-const draw = (rig: Rig, look?: PictoLook, dark = false, mirrored = false): string[] => {
+const draw = (rig: Rig, look?: FigureLook, dark = false, mirrored = false): string[] => {
   const r = recorder(mirrored);
   paintPictogram(r.ctx, rig, '#1f2937', look, dark);
   return r.ops;
@@ -40,7 +41,7 @@ describe('pictogram look', () => {
   });
 
   it('adds two hands and two feet', () => {
-    const strokes = (look: PictoLook): number => draw(REST.stand, look).filter((o) => o.startsWith('stroke(')).length;
+    const strokes = (look: FigureLook): number => draw(REST.stand, look).filter((o) => o.startsWith('stroke(')).length;
     expect(strokes({ hands: true }) - strokes({})).toBe(2);
     expect(strokes({ feet: true }) - strokes({})).toBe(2);
   });

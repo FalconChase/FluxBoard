@@ -1,5 +1,5 @@
 import type { PersonStyle } from './people';
-import type { PictoLook } from './styles/pictogram';
+import type { FigureLook } from './styles/figureParts';
 import { GROUND, blend, ease, resting, walking, working, type Rig } from './peopleRig';
 
 /**
@@ -38,7 +38,7 @@ export interface WalkwaySettings {
   /** Walk to the end, turn and come back. Ignored when it leads to an office. */
   bothWays?: boolean;
   /** Pictogram walkers only. */
-  look?: PictoLook;
+  look?: FigureLook;
   /** Draw the line itself in recordings too. */
   showInVideo?: boolean;
 }
@@ -211,7 +211,7 @@ export interface Actor {
   y: number;
   height: number;
   style: PersonStyle;
-  look?: PictoLook;
+  look?: FigureLook;
   rig: Rig;
   facing: 1 | -1;
   alpha: number;

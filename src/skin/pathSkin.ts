@@ -6,7 +6,7 @@ import { hexWithAlpha, roundRectPath } from './canvasUtil';
 import { drawMiniItem, isMiniShape } from './miniItems';
 import { isPersonShape } from './people';
 import type { Gait } from './peopleRig';
-import type { PictoLook } from './styles/pictogram';
+import type { FigureLook } from './styles/figureParts';
 import type { ObjectShape } from './ObjectRegistry';
 import { annotationIcons, type AnnotationIconKind } from './annotationIcons';
 
@@ -407,9 +407,9 @@ export function drawItemToken(
   sign?: string,
   /** How a person on a path is moving. */
   gait?: Gait,
-  /** A pictogram person's colours and extras, and whether the board is dark. */
-  look?: PictoLook,
-  dark?: boolean,
+  /** A person's colours and clothes, and the board's colour behind them. */
+  look?: FigureLook,
+  paper?: string,
 ): void {
   ctx.save();
   ctx.translate(screen.x, screen.y);
@@ -418,7 +418,7 @@ export function drawItemToken(
   else if (Math.cos(rotation) < -0.2) ctx.scale(-1, 1);
 
   if (isMiniShape(shape)) {
-    drawMiniItem(ctx, shape, radius, fillColor, sign, gait, look, dark);
+    drawMiniItem(ctx, shape, radius, fillColor, sign, gait, look, paper);
     ctx.restore();
     return;
   }

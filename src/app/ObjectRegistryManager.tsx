@@ -4,8 +4,8 @@ import { ObjectRegistry, type ObjectShape, type ObjectTypeDef, DEFAULT_OBJECT_TY
 import { darkenHex } from '../skin/canvasUtil';
 import { annotationIcons, ANNOTATION_ICON_ORDER, ANNOTATION_ICON_LABEL, type AnnotationIconKind } from '../skin/annotationIcons';
 import { theme } from './theme';
-import { PictoLookFields } from './PictoLookFields';
-import type { PictoLook } from '../skin/styles/pictogram';
+import { FigureLookFields } from './FigureLookFields';
+import type { FigureLook } from '../skin/styles/figureParts';
 
 interface ObjectRegistryManagerProps {
   objectRegistry: ObjectRegistry;
@@ -292,7 +292,8 @@ function ObjectTypeRow({
             </div>
           </label>
 
-          {def.shape.startsWith('picto-') && <PictoLookFields look={def.look} showInk={false} onChange={(look) => onChange({ look })} />}
+          {def.shape.startsWith('picto-') && <FigureLookFields style="picto" look={def.look} showInk={false} onChange={(look) => onChange({ look })} />}
+          {def.shape.startsWith('architectural-') && <FigureLookFields style="architectural" look={def.look} showInk={false} onChange={(look) => onChange({ look })} />}
         </div>
       )}
     </div>
@@ -329,7 +330,7 @@ function ObjectIconPreview({ icon, color, tiny }: { icon: AnnotationIconKind; co
   return <canvas ref={canvasRef} style={{ flexShrink: 0 }} />;
 }
 
-function MiniPreview({ shape, color, look }: { shape: MiniShape; color: string; look?: PictoLook }) {
+function MiniPreview({ shape, color, look }: { shape: MiniShape; color: string; look?: FigureLook }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const box = 28;
 
@@ -349,7 +350,7 @@ function MiniPreview({ shape, color, look }: { shape: MiniShape; color: string; 
   return <canvas ref={canvasRef} style={{ flexShrink: 0 }} />;
 }
 
-function ShapePreview({ shape, color, size, look }: { shape: ObjectShape; color: string; size: number; look?: PictoLook }) {
+function ShapePreview({ shape, color, size, look }: { shape: ObjectShape; color: string; size: number; look?: FigureLook }) {
   if (isMiniShape(shape)) return <MiniPreview shape={shape} color={color} look={look} />;
   const box = 28;
   const scale = Math.min(1, (box * 0.4) / Math.max(4, size));

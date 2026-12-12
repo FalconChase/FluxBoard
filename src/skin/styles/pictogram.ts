@@ -4,21 +4,7 @@
  * hands, feet and depth are each opt-in.
  */
 import { GROUND, joints, type P, type Posed, type Rig } from '../peopleRig';
-import { ARM, HEAD, LEG, SEAT, SEAT_BAR, line, torso, trace } from './figureParts';
-
-export interface PictoLook {
-  /** #rrggbb. Unset: the board's ink. */
-  ink?: string;
-  /** Torso and arms. Unset: the ink. */
-  top?: string;
-  /** Legs. Unset: the ink. */
-  bottom?: string;
-  /** Mitten hands. */
-  hands?: boolean;
-  feet?: boolean;
-  /** A ground shadow and a lit top-left edge. */
-  depth?: boolean;
-}
+import { ARM, HEAD, LEG, SEAT, SEAT_BAR, line, torso, trace, type FigureLook } from './figureParts';
 
 const HAND = ARM * 1.3;
 const HAND_REACH = 8;
@@ -67,7 +53,7 @@ interface Inks {
   bottom: string;
 }
 
-function silhouette(ctx: CanvasRenderingContext2D, rig: Rig, at: Posed, inks: Inks, look: PictoLook): void {
+function silhouette(ctx: CanvasRenderingContext2D, rig: Rig, at: Posed, inks: Inks, look: FigureLook): void {
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   const arm = (points: readonly [P, P, P]): void => {
@@ -111,7 +97,7 @@ function shadow(ctx: CanvasRenderingContext2D, rig: Rig, at: Posed, dark: boolea
 }
 
 /** Draws in drawing units. `color` is the ink when the look names none. */
-export function paintPictogram(ctx: CanvasRenderingContext2D, rig: Rig, color: string, look: PictoLook = {}, dark = false): void {
+export function paintPictogram(ctx: CanvasRenderingContext2D, rig: Rig, color: string, look: FigureLook = {}, dark = false): void {
   const at = joints(rig);
   const ink = look.ink ?? color;
   const inks: Inks = { ink, top: look.top ?? ink, bottom: look.bottom ?? ink };
