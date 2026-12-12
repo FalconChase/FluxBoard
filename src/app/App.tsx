@@ -69,7 +69,8 @@ import { setVirtualNow } from './timeSource';
 import { chooseSaveTarget, describeDrawProfile, formatDuration, describeTimings, frameCount, runOfflineExport } from './offlineExport';
 import { CueFields } from './CueFields';
 import { ANNOTATION_KEY, actionsFor, cueGroup, isOneShot } from '../core/cues';
-import { pruneLayout, withEdge, withElement, withoutEdge, withoutElement, type ElementOverride, type SceneLayout } from '../core/sceneLayout';
+import { characterShape } from '../skin/people';
+import { pruneLayout, withAction, withEdge, withElement, withoutEdge, withoutElement, type ElementOverride, type SceneLayout } from '../core/sceneLayout';
 import { SceneElementFields, SceneLayoutSection } from './SceneLayoutFields';
 import { defaultFrame } from '../skin/mediaFrameSkin';
 import { buildReveal, hiddenAtStart } from '../core/reveal';
@@ -4718,6 +4719,11 @@ export function App() {
                 onEdgeBow={(edgeId, bow) => updateSceneLayout(scene.id, (layout) => withEdge(layout, edgeId, { bow }))}
                 onResetElement={(elementKey) => updateSceneLayout(scene.id, (layout) => withoutElement(layout, elementKey))}
                 onResetEdge={(edgeId) => updateSceneLayout(scene.id, (layout) => withoutEdge(layout, edgeId))}
+                canAct={(elementKey) => {
+                  const worn = elementKey.startsWith(ANNOTATION_KEY) ? annotationLayer.get(elementKey.slice(ANNOTATION_KEY.length))?.customIconId : skinConfig.getNodeCharacter(elementKey)?.character;
+                  return !!worn && !!characterShape(worn);
+                }}
+                onAction={(elementKey, action) => updateSceneLayout(scene.id, (layout) => withAction(layout, elementKey, action))}
               />
             ) : null;
           })()}

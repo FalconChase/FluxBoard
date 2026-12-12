@@ -138,6 +138,8 @@ Money amounts in config are whole units. Common money fields: `currencyLabel`, `
 
 **Characters** (`nodeSkin.<id>.character.character`): `builtin-sam`, `builtin-saver`, `builtin-investor`, `builtin-founder`, `builtin-gauge`, plus `builtin-picto-*` and `builtin-line-*`.
 
+**Character actions** (jointed figures only: `builtin-picto-*`, `builtin-line-*`): `idle`, `walk`, `run`, `jump`, `dance`, `celebrate`, `think`, `point`. Priority: Timeline cue, then Camera Scene, then the character's default, then the mood's posture. The default and `facing` (`left`\|`right`) sit beside `mood` (`nodeSkin.<id>.character` or an annotation's `reactive`); a node's badge also takes `fullBody` (walk, run, jump and dance show the whole body without it). A Camera Scene sets one with `layout.actions.<node id or a:annotation id>`. Annotations of kind `custom` take `motion` (living motion), as nodes do.
+
 **Annotations:** `kind` = `text`, `icon`, `custom`, `calendar`, `callout`, `media`, `walkway`, `office`. Text: `anchorMode` (`board`\|`screen`\|`world`), `screenPreset` (`top`\|`center`\|`bottom-third`), `timing` (`always`\|`timeline`), `startTimeSec`, `endTimeSec`, `animIn` (`none`\|`fade`\|`typewriter`\|`slide`\|`pop`\|`zoom`), `animDir` (slide only: `bottom` default, `top`, `left`, `right`), `animExit` (`stay`\|`animate`\|`cut`), `bindNodeId`, `numberStyle`. Media frames (`kind: frame`) take the same `timing`, `animIn` (no `typewriter`), `animDir`, `animExit`, `animDurationMs`, `animDelayMs`; text and frames can follow camera scenes with `sceneIds` instead of start/end times.
 
 ---
@@ -157,6 +159,7 @@ Money amounts in config are whole units. Common money fields: `currencyLabel`, `
 | `speed:0.1`, `0.2`, `0.25`, `0.5`, `1`, `2`, `3`, `4`, `5` | `@sim` |
 | `mood:auto`, `neutral`, `happy`, `worried`, `sad` | node or annotation with a character |
 | `gesture:agree`, `gesture:disagree` | same |
+| `do:idle`, `do:walk`, `do:run`, `do:jump`, `do:dance`, `do:celebrate`, `do:think`, `do:point` (optional `durationMs`, default 3000) | node or annotation with a jointed figure |
 | `do:pop`, `do:pop-hold` | counter, buffer, time, operation, salary, account, yield, debt, progress, orderbook, agent, fx, tank, text |
 | `do:rate` (needs `value`), `do:break` | fx |
 | `view:ladder`, `view:both`, `style:blocks`, `style:bars`, `layout:vertical`, `layout:horizontal`, `pace:slow`, `pace:normal`, `auto:on`, `auto:off`, `do:step` | orderbook |

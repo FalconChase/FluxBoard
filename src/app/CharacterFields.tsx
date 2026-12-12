@@ -6,6 +6,8 @@ import { nodeKindLabel } from '../skin/nodeSkin';
 import { BUILTIN_CHARACTERS } from '../skin/characters';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
 import { NODE_CHARACTER_DEFAULT_SIZE, moodPicture, type ReactiveSettings } from '../skin/reactiveCharacter';
+import { characterShape } from '../skin/people';
+import { ACTION_LABEL, CHARACTER_ACTIONS, isCharacterAction } from '../core/actions';
 import { imageStates } from '../skin/reactiveSvg';
 import type { SkinConfig } from '../skin/SkinConfig';
 import { theme } from './theme';
@@ -154,6 +156,29 @@ export function ReactiveFields({
           />
         </div>
       )}
+      {characterShape(character) && (
+        <>
+          <div style={rowStyle}>
+            <label style={labelStyle}>Action</label>
+            <select aria-label="Default action" value={settings.action ?? ''} style={inputStyle} onChange={(e) => onChange({ action: isCharacterAction(e.target.value) ? e.target.value : undefined })}>
+              <option value="">From its mood and pose</option>
+              {CHARACTER_ACTIONS.map((a) => (
+                <option key={a} value={a}>
+                  {ACTION_LABEL[a]}
+                </option>
+              ))}
+            </select>
+            <div style={{ ...hintStyle, color: theme.text3 }}>Timeline cues and Camera Scenes can override this.</div>
+          </div>
+          <div style={rowStyle}>
+            <label style={labelStyle}>Facing</label>
+            <select aria-label="Facing" value={settings.facing ?? 'right'} style={inputStyle} onChange={(e) => onChange({ facing: e.target.value === 'left' ? 'left' : undefined })}>
+              <option value="right">Right</option>
+              <option value="left">Left</option>
+            </select>
+          </div>
+        </>
+      )}
       <div style={rowStyle}>
         <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6 }}>
           <input type="checkbox" checked={settings.motion !== false} onChange={(e) => onChange({ motion: e.target.checked })} />
@@ -239,6 +264,14 @@ export function NodeCharacterFields({
               Badge circle tinted by mood
             </label>
           </div>
+          {current.badge !== false && characterShape(current.character) && (
+            <div style={rowStyle}>
+              <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <input type="checkbox" checked={current.fullBody === true} onChange={(e) => patch({ fullBody: e.target.checked || undefined })} />
+                Full body (walk, run, jump and dance show it anyway)
+              </label>
+            </div>
+          )}
         </>
       )}
     </div>

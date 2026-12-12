@@ -10,7 +10,7 @@
 import { commandSignals, withMarketCommand } from './market';
 import type { RuntimeState } from './NodeRuntimeState';
 
-export type CueTargetKind = 'orderbook' | 'agent' | 'power' | 'character' | 'sim' | 'emit' | 'node' | 'path' | 'board' | 'number' | 'fx' | 'tank' | 'reveal' | 'cascade';
+export type CueTargetKind = 'orderbook' | 'agent' | 'power' | 'character' | 'sim' | 'emit' | 'node' | 'path' | 'board' | 'number' | 'fx' | 'tank' | 'reveal' | 'cascade' | 'actor';
 
 /** What a cue overrides. 'do' is a one-off action and overrides nothing. */
 export type CueGroup = 'view' | 'style' | 'layout' | 'pace' | 'auto' | 'power' | 'mood' | 'gesture' | 'speed' | 'do';
@@ -68,6 +68,15 @@ export const CUE_ACTIONS = [
   { id: 'do:reveal', kind: 'reveal', heading: 'Appear / Disappear', label: 'Reveal (draw on / pop in)', short: 'Reveal' },
   { id: 'do:hide', kind: 'reveal', heading: 'Appear / Disappear', label: 'Hide (retract / fade out)', short: 'Hide' },
   { id: 'do:cascade', kind: 'cascade', heading: 'Appear / Disappear', label: 'Cascade Reveal from here', short: 'Cascade' },
+  // What a jointed figure does, not how the sim runs: worked out in actions.ts.
+  { id: 'do:idle', kind: 'actor', heading: 'Action', label: 'Action: Idle', short: 'Idle' },
+  { id: 'do:walk', kind: 'actor', heading: 'Action', label: 'Action: Walk', short: 'Walk' },
+  { id: 'do:run', kind: 'actor', heading: 'Action', label: 'Action: Run', short: 'Run' },
+  { id: 'do:jump', kind: 'actor', heading: 'Action', label: 'Action: Jump', short: 'Jump' },
+  { id: 'do:dance', kind: 'actor', heading: 'Action', label: 'Action: Dance', short: 'Dance' },
+  { id: 'do:celebrate', kind: 'actor', heading: 'Action', label: 'Action: Celebrate', short: 'Celebrate' },
+  { id: 'do:think', kind: 'actor', heading: 'Action', label: 'Action: Think', short: 'Think' },
+  { id: 'do:point', kind: 'actor', heading: 'Action', label: 'Action: Point', short: 'Point' },
 ] as const;
 
 export type CueAction = (typeof CUE_ACTIONS)[number]['id'];
@@ -165,6 +174,15 @@ export function applyCueAction(state: RuntimeState, action: CueAction, value?: n
     case 'do:reveal':
     case 'do:hide':
     case 'do:cascade':
+    // Drawing only (actions.ts).
+    case 'do:idle':
+    case 'do:walk':
+    case 'do:run':
+    case 'do:jump':
+    case 'do:dance':
+    case 'do:celebrate':
+    case 'do:think':
+    case 'do:point':
       return state;
     default:
       return { ...state, cueMood: action.slice('mood:'.length) };

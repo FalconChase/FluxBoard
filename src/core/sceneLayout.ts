@@ -5,6 +5,7 @@
  * the scenes and the Timeline time, so scrubbing, playing and exporting show
  * the same frame.
  */
+import { isCharacterAction, type CharacterAction } from './actions';
 
 /** A node id, or `a:<annotation id>` (the same keys cues use). */
 export type LayoutKey = string;
@@ -31,6 +32,8 @@ export interface EdgeOverride {
 export interface SceneLayout {
   elements?: Record<LayoutKey, ElementOverride>;
   edges?: Record<string, EdgeOverride>;
+  /** What each jointed figure does while this scene is up. */
+  actions?: Record<LayoutKey, CharacterAction>;
 }
 
 /** Part way (`t`, already eased) from one scene's layout to the next. */
@@ -57,7 +60,7 @@ const mix = (a: number, b: number, t: number): number => (t >= 1 ? b : t <= 0 ? 
 
 const countKeys = (o: object | undefined): number => (o ? Object.keys(o).length : 0);
 
-export const isEmptyLayout = (l: SceneLayout | undefined): boolean => countKeys(l?.elements) === 0 && countKeys(l?.edges) === 0;
+export const isEmptyLayout = (l: SceneLayout | undefined): boolean => countKeys(l?.elements) === 0 && countKeys(l?.edges) === 0 && countKeys(l?.actions) === 0;
 
 /** A scene's layout in full, with no transition. */
 export const settled = (layout: SceneLayout | undefined): LayoutBlend => ({ ...(layout ? { to: layout } : {}), t: 1 });
@@ -104,6 +107,7 @@ function tidy(layout: SceneLayout): SceneLayout | undefined {
   const out: SceneLayout = {};
   if (countKeys(layout.elements) > 0) out.elements = layout.elements;
   if (countKeys(layout.edges) > 0) out.edges = layout.edges;
+  if (countKeys(layout.actions) > 0) out.actions = layout.actions;
   return isEmptyLayout(out) ? undefined : out;
 }
 
@@ -113,6 +117,14 @@ export function withElement(layout: SceneLayout | undefined, key: LayoutKey, pat
 
 export function withEdge(layout: SceneLayout | undefined, edgeId: string, patch: EdgeOverride): SceneLayout {
   return { ...layout, edges: { ...layout?.edges, [edgeId]: { ...layout?.edges?.[edgeId], ...patch } } };
+}
+
+/** undefined takes the scene's action away. */
+export function withAction(layout: SceneLayout | undefined, key: LayoutKey, action: CharacterAction | undefined): SceneLayout | undefined {
+  const actions = { ...layout?.actions };
+  if (action) actions[key] = action;
+  else delete actions[key];
+  return tidy({ ...layout, actions });
 }
 
 export function withoutElement(layout: SceneLayout | undefined, key: LayoutKey): SceneLayout | undefined {
@@ -133,8 +145,9 @@ export function pruneLayout(layout: SceneLayout | undefined, hasElement: (key: L
   if (!layout) return layout;
   const elements = Object.entries(layout.elements ?? {}).filter(([key]) => hasElement(key));
   const edges = Object.entries(layout.edges ?? {}).filter(([id]) => hasEdge(id));
-  if (elements.length === countKeys(layout.elements) && edges.length === countKeys(layout.edges)) return layout;
-  return tidy({ elements: Object.fromEntries(elements), edges: Object.fromEntries(edges) });
+  const actions = Object.entries(layout.actions ?? {}).filter(([key]) => hasElement(key));
+  if (elements.length === countKeys(layout.elements) && edges.length === countKeys(layout.edges) && actions.length === countKeys(layout.actions)) return layout;
+  return tidy({ elements: Object.fromEntries(elements), edges: Object.fromEntries(edges), actions: Object.fromEntries(actions) });
 }
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
@@ -142,7 +155,7 @@ const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFi
 /** Reads a saved layout, dropping anything unreadable. */
 export function normalizeLayout(raw: unknown): SceneLayout | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
-  const { elements: rawElements, edges: rawEdges } = raw as { elements?: Record<string, unknown>; edges?: Record<string, unknown> };
+  const { elements: rawElements, edges: rawEdges, actions: rawActions } = raw as { elements?: Record<string, unknown>; edges?: Record<string, unknown>; actions?: Record<string, unknown> };
   const elements: Record<string, ElementOverride> = {};
   for (const [key, value] of Object.entries(rawElements ?? {})) {
     const v = (value ?? {}) as Record<string, unknown>;
@@ -159,7 +172,9 @@ export function normalizeLayout(raw: unknown): SceneLayout | undefined {
     const bow = (value as { bow?: unknown } | null)?.bow;
     if (finite(bow)) edges[id] = { bow };
   }
-  return tidy({ elements, edges });
+  const actions: Record<string, CharacterAction> = {};
+  for (const [key, value] of Object.entries(rawActions ?? {})) if (isCharacterAction(value)) actions[key] = value;
+  return tidy({ elements, edges, actions });
 }
 
 /** A point on screen or board, taken back to where it would be on the

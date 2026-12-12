@@ -9,6 +9,7 @@ import type { NodeKind } from '../core/types';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
 import { nodeKindLabel } from '../skin/nodeSkin';
 import { findPicture, isMultiState } from '../skin/reactiveCharacter';
+import { characterShape } from '../skin/people';
 import type { SkinConfig } from '../skin/SkinConfig';
 import type { AnnotationLayer } from './annotationLayer';
 
@@ -109,7 +110,10 @@ export function cueTargets(s: CueTargetSources): CueTarget[] {
     if (node.kind === 'tank') kinds.push('tank');
     if (SWITCHABLE.includes(node.kind)) kinds.push('power');
     if (NUMBERED.includes(node.kind)) kinds.push('number');
-    if (s.skinConfig.getNodeCharacter(node.id)) kinds.push('character');
+    const worn = s.skinConfig.getNodeCharacter(node.id);
+    if (worn) kinds.push('character');
+    // Only a jointed figure can act.
+    if (worn && characterShape(worn.character)) kinds.push('actor');
     if (EMITTERS.includes(node.kind)) kinds.push('emit');
     const list = kinds.length === 0 ? clearOnly : out;
     kinds.push('node', 'reveal', 'cascade');
@@ -132,7 +136,7 @@ export function cueTargets(s: CueTargetSources): CueTarget[] {
       continue;
     }
     const name = a.label?.trim() || picture?.name || 'Character';
-    out.push({ key: `${ANNOTATION_KEY}${a.id}`, name: `${name} (${a.id})`, kinds: ['character', 'reveal'], ...hidden });
+    out.push({ key: `${ANNOTATION_KEY}${a.id}`, name: `${name} (${a.id})`, kinds: characterShape(a.customIconId) ? ['character', 'actor', 'reveal'] : ['character', 'reveal'], ...hidden });
   }
   // Last, so a new cue starts on something on the board when there is one.
   out.push({ key: SIM_KEY, name: 'Whole board (simulation)', kinds: ['sim'] });

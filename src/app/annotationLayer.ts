@@ -119,6 +119,9 @@ export interface Annotation {
   /** 'custom' only: how a reactive character picks its mood. A multi-
    * state picture reacts even without this (as 'auto'). */
   reactive?: ReactiveSettings;
+  /** 'custom' only: opt-in living motion (core/motion.ts). Media frames keep
+   * theirs in `frame`. */
+  motion?: MotionSettings;
   /** Free text shown next to the icon (icon kind) or AS the whole
    * annotation (text kind) — optional for an icon annotation (an icon
    * alone is valid), effectively the whole point for a text one. */

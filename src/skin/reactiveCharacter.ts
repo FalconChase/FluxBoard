@@ -5,7 +5,8 @@ import { currentCharacterId } from './legacyAssets';
 import { findMap } from './maps';
 import { isFigure } from './figures';
 import { characterShape, drawPersonFrame, isPersonCharacter, type PersonFrame, type PersonStyle } from './people';
-import { blend, characterRig, ease, type PersonPose } from './peopleRig';
+import { actionRig, blend, characterRig, ease, expressing, type PersonPose, type Rig } from './peopleRig';
+import { isFullBodyAction, type ActionState, type CharacterAction, type Playing } from '../core/actions';
 import type { CustomIconDef, CustomIconLibrary } from './customIconLibrary';
 import type { CueGesture } from '../core/cues';
 import { gestureMotion, moodMotion, STILL, type MoodMotion } from './moodMotion';
@@ -29,6 +30,12 @@ export interface ReactiveSettings {
   motion?: boolean;
   /** Balance in pesos at which an Account or Yield counts as there. */
   goal?: number;
+  /** Jointed figures only: what it does when no cue or scene says. */
+  action?: CharacterAction;
+  /** Jointed figures only. Unset: right. */
+  facing?: 'left' | 'right';
+  /** Jointed figures on a badge: show the whole body, not just knees up. */
+  fullBody?: boolean;
 }
 
 /** A character attached to a node (SkinConfig). */
@@ -87,13 +94,16 @@ export interface CharacterFrame {
   person?: PersonFrame;
   /** Set for a sketched figure: the ink for the ground under its feet. */
   ground?: string;
+  /** 0 framed for a badge, 1 the whole body; in between while changing. */
+  full?: number;
 }
 
 export interface MoodClock {
   tick: number;
   nowMs: number;
-  /** Simulation time, which people move by. Unset: `nowMs`. */
-  simMs?: number;
+  /** The clock cycles run by: Timeline time, so takes match. Unset: `nowMs`.
+   * `nowMs` still times how long ago something happened. */
+  phaseMs?: number;
   running: boolean;
 }
 
@@ -122,11 +132,18 @@ export class CharacterDirector {
 
   constructor(private library: CustomIconLibrary) {}
 
-  private person(key: string, character: string, mood: Mood, still: boolean, clock: MoodClock, ink: string): PersonFrame | undefined {
+  /** Forgets everything seen, so a take starts the same way every time. */
+  reset(): void {
+    this.tracker.clear();
+    this.gestures.clear();
+    this.postures.clear();
+  }
+
+  private person(key: string, character: string, mood: Mood, still: boolean, clock: MoodClock, ink: string, action: ActionState | undefined): PersonFrame | undefined {
     const shape = characterShape(character);
     if (!shape) return undefined;
     const [style, pose] = shape.split('-') as [PersonStyle, PersonPose];
-    const now = clock.simMs ?? clock.nowMs;
+    const now = clock.phaseMs ?? clock.nowMs;
     let held = this.postures.get(key);
     // Set by hand while paused, or the clock wound back: no easing into it.
     if (!held || !clock.running || now < held.at) held = { mood, from: mood, at: -Infinity };
@@ -134,7 +151,18 @@ export class CharacterDirector {
     this.postures.set(key, held);
     const ms = still ? undefined : now + (hash(key) % 4000);
     const t = still ? 1 : ease((now - held.at) / POSTURE_MS);
-    const rig = t >= 1 ? characterRig(pose, mood, ms) : blend(characterRig(pose, held.from, ms), characterRig(pose, mood, ms), t);
+    const from = held.from;
+    const posture = (): Rig => (t >= 1 ? characterRig(pose, mood, ms) : blend(characterRig(pose, from, ms), characterRig(pose, mood, ms), t));
+    const offset = hash(key) % 4000;
+    const rigOf = (p: Playing): Rig => {
+      if (!p.action) return posture();
+      // Motion off holds an unprompted action still; a cued one still plays.
+      const at = p.ambient ? (still ? 0 : p.ms + offset) : p.ms;
+      const acting = actionRig(p.action, at);
+      // The mood moves the head and back; the limbs stay with the action.
+      return t >= 1 ? expressing(acting, mood) : blend(expressing(acting, from), expressing(acting, mood), t);
+    };
+    const rig = !action ? posture() : !action.from ? rigOf(action.to) : blend(rigOf(action.from), rigOf(action.to), ease(action.t));
     return { rig, style, pose, mood, ink };
   }
 
@@ -166,7 +194,17 @@ export class CharacterDirector {
 
   /** Call once a frame for every character, on screen or not, so none
    * misses what happened to the money it watches. */
-  frame(key: string, character: string, settings: ReactiveSettings, host: NodeId | undefined, src: CharacterSources, clock: MoodClock, tone: Tone = INK_ON_PAPER, gesture?: CueGesture): CharacterFrame {
+  frame(
+    key: string,
+    character: string,
+    settings: ReactiveSettings & { fullBody?: boolean },
+    host: NodeId | undefined,
+    src: CharacterSources,
+    clock: MoodClock,
+    tone: Tone = INK_ON_PAPER,
+    gesture?: CueGesture,
+    action?: ActionState,
+  ): CharacterFrame {
     const mood = this.mood(key, settings, host, src, clock);
     const since = this.tracker.since(key, mood, clock.tick, clock.nowMs, clock.running);
     // Load every mood up front, so a switch never flashes empty mid-recording.
@@ -175,21 +213,26 @@ export class CharacterDirector {
       if (url) this.image(url);
     }
     const url = moodPicture(this.library, character, settings.slots, mood, tone);
+    // Cycles and ages are read off the phase clock, so they match between takes.
+    const phase = clock.phaseMs ?? clock.nowMs;
+    const inPhase = (ms: number): number => phase - (clock.nowMs - ms);
+    // Every character is remembered with or without a gesture, so its first
+    // one plays. One already there when first seen is old news.
     const played = this.gestures.get(key);
-    // Only a gesture that arrives while we watch plays. One already in the
-    // state when first seen, or left behind by a seek back, is old news.
-    if (gesture && (!played || played.seq !== gesture.seq)) this.gestures.set(key, { seq: gesture.seq, sinceMs: played && gesture.seq > played.seq ? clock.nowMs : -Infinity });
-    else if (!gesture && played) this.gestures.delete(key);
+    const seq = gesture?.seq ?? 0;
+    if (!played || played.seq !== seq) this.gestures.set(key, { seq, sinceMs: played && seq > played.seq ? clock.nowMs : -Infinity });
     const playing = gesture ? this.gestures.get(key) : undefined;
-    const active = gesture && playing && Number.isFinite(playing.sinceMs) ? { kind: gesture.kind, sinceMs: playing.sinceMs } : undefined;
-    const base = settings.motion === false ? STILL : moodMotion(mood, clock.nowMs, since, hash(key) % 1500, active);
-    const motion = settings.motion === false && active ? moodMotion('neutral', clock.nowMs, -Infinity, 0, active) : base;
+    const active = gesture && playing && Number.isFinite(playing.sinceMs) ? { kind: gesture.kind, sinceMs: inPhase(playing.sinceMs) } : undefined;
+    const base = settings.motion === false ? STILL : moodMotion(mood, phase, inPhase(since), hash(key) % 1500, active);
+    const motion = settings.motion === false && active ? moodMotion('neutral', phase, -Infinity, 0, active) : base;
     // A picture chosen for this mood replaces the jointed figure.
-    const person = settings.slots?.[mood] ? undefined : this.person(key, character, mood, settings.motion === false, clock, tone.ink);
+    const person = settings.slots?.[mood] ? undefined : this.person(key, character, mood, settings.motion === false, clock, tone.ink, action);
     if (person) {
       // Its joints do the moving; only a cued gesture moves the whole figure.
-      const gestured = active ? gestureMotion(active.kind, clock.nowMs - active.sinceMs) : STILL;
-      return { mood, image: undefined, person, motion: gestured, tall: true };
+      const gestured = active ? gestureMotion(active.kind, phase - active.sinceMs) : STILL;
+      const whole = (p: Playing | undefined): number => (settings.fullBody || isFullBodyAction(p?.action) ? 1 : 0);
+      const full = !action?.from ? whole(action?.to) : whole(action.from) + (whole(action.to) - whole(action.from)) * ease(action.t);
+      return { mood, image: undefined, person: { ...person, flip: settings.facing === 'left' }, motion: gestured, tall: true, full };
     }
     return { mood, image: url ? this.image(url) : undefined, motion, tall: standsTall(character), ground: isFigure(character) ? tone.ink : undefined };
   }
@@ -232,26 +275,24 @@ function drawPortrait(ctx: CanvasRenderingContext2D, img: HTMLImageElement, moti
   ctx.drawImage(img, PORTRAIT.x * unit, PORTRAIT.y * unit, PORTRAIT.side * unit, PORTRAIT.side * unit, -size / 2, -size, size, size);
 }
 
-/** The same framing as a pictured figure: whole, or from the knees up on a badge. */
-function drawLivePerson(ctx: CanvasRenderingContext2D, person: PersonFrame, motion: MoodMotion, x: number, y: number, size: number, onBadge: boolean): void {
+/** The same framing as a pictured figure: whole, or from the knees up on a
+ * badge. `full` eases between the two, the circle's crop opening with it. */
+function drawLivePerson(ctx: CanvasRenderingContext2D, person: PersonFrame, motion: MoodMotion, x: number, y: number, size: number, onBadge: boolean, full: number): void {
   const { dx, dy, rot, sx, sy } = motion;
-  if (onBadge) {
+  if (onBadge && full < 1) {
     ctx.beginPath();
-    ctx.arc(x, y, size / 2 - 1, 0, Math.PI * 2);
+    ctx.arc(x, y, size / 2 - 1 + full * size, 0, Math.PI * 2);
     ctx.clip();
   }
   ctx.translate(x + dx * size, y + size / 2 + dy * size);
   ctx.rotate(rot);
   ctx.scale(sx, sy);
-  if (onBadge) {
-    const unit = size / PORTRAIT.side;
-    ctx.scale(unit, unit);
-    ctx.translate(-PORTRAIT.side / 2 - PORTRAIT.x, -PORTRAIT.side - PORTRAIT.y);
-  } else {
-    const unit = size / 262;
-    ctx.scale(unit, unit);
-    ctx.translate(-100, -262);
-  }
+  // How much of the drawing is framed: the portrait square, or all of it.
+  const crop = onBadge ? 1 - full : 0;
+  const mix = (whole: number, portrait: number): number => whole + (portrait - whole) * crop;
+  const unit = size / mix(262, PORTRAIT.side);
+  ctx.scale(unit, unit);
+  ctx.translate(-mix(100, PORTRAIT.x + PORTRAIT.side / 2), -mix(262, PORTRAIT.y + PORTRAIT.side));
   // The badge is light, so there the figure is always in dark ink.
   drawPersonFrame(ctx, onBadge ? { ...person, ink: INK_ON_PAPER.ink } : person);
 }
@@ -272,7 +313,7 @@ export function drawCharacter(ctx: CanvasRenderingContext2D, frame: CharacterFra
   const img = frame.image;
   const ready = !!img && img.complete && img.naturalWidth > 0;
   if (frame.person) {
-    drawLivePerson(ctx, frame.person, frame.motion, x, y, size, !!badge);
+    drawLivePerson(ctx, frame.person, frame.motion, x, y, size, !!badge, frame.full ?? 0);
   } else if (ready && badge && frame.tall) {
     drawPortrait(ctx, img, frame.motion, x, y, size);
   } else if (ready) {

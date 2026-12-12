@@ -1,7 +1,7 @@
 import { MOODS, type Mood } from '../core/nodes/mood';
 import type { CustomIconDef } from './customIconLibrary';
 import { svgToDataUrl, type Tone } from './reactiveSvg';
-import { PERSON_POSES, REST, characterRig, joints, travellerRig, type Gait, type P, type PersonPose, type Rig, type Segment } from './peopleRig';
+import { GROUND, PERSON_POSES, REST, characterRig, joints, travellerRig, type Gait, type P, type PersonPose, type Rig, type Segment } from './peopleRig';
 
 /**
  * Two simple people packs from one pose skeleton: solid pictograms, and
@@ -260,11 +260,23 @@ export interface PersonFrame {
   pose: PersonPose;
   mood: Mood;
   ink: string;
+  /** Faces left. */
+  flip?: boolean;
 }
 
 export function drawPersonFrame(ctx: CanvasRenderingContext2D, person: PersonFrame): void {
-  const { rig, style, mood, ink } = person;
+  const { rig, style, mood, ink, flip } = person;
   ctx.save();
+  if (flip) {
+    ctx.translate(100, 0);
+    ctx.scale(-1, 1);
+    ctx.translate(-100, 0);
+  }
+  if (rig.squash) {
+    ctx.translate(100, GROUND);
+    ctx.scale(1 - rig.squash / 2, 1 + rig.squash);
+    ctx.translate(-100, -GROUND);
+  }
   paintRig(ctx, rig, style, style === 'picto' ? ink : LINE_INK, OUTLINE);
   const [x, y] = joints(rig).head;
   if (mood !== 'neutral') {

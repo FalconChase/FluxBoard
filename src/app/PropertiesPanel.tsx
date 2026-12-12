@@ -4680,6 +4680,18 @@ function AnnotationProperties({
               setReactiveRevision((n) => n + 1);
             }}
           />
+          {!annotation.backdrop && (
+            <>
+              <div style={sectionTitleStyle}>Living motion</div>
+              <MotionFields
+                value={annotation.motion}
+                onChange={(motion) => {
+                  annotationLayer.update(annotationId, { motion: motion && motion.mode !== 'none' ? motion : undefined });
+                  setReactiveRevision((n) => n + 1);
+                }}
+              />
+            </>
+          )}
         </>
       )}
 

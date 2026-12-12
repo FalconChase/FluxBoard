@@ -3,6 +3,7 @@
  * per-element fields shown while that scene's layout is being edited.
  */
 import { useState, type CSSProperties } from 'react';
+import { ACTION_LABEL, CHARACTER_ACTIONS, isCharacterAction, type CharacterAction } from '../core/actions';
 import { ANNOTATION_KEY } from '../core/cues';
 import type { GraphModel } from '../core/GraphModel';
 import { SCALE_LIMITS, isEmptyLayout, type ElementOverride, type SceneLayout } from '../core/sceneLayout';
@@ -81,12 +82,13 @@ export function SceneLayoutSection({
   const [confirming, setConfirming] = useState(false);
   const elements = Object.keys(scene.layout?.elements ?? {}).length;
   const paths = Object.keys(scene.layout?.edges ?? {}).length;
+  const acting = Object.keys(scene.layout?.actions ?? {}).length;
   const empty = isEmptyLayout(scene.layout);
   return (
     <div style={{ marginBottom: 12, paddingTop: 8, borderTop: `1px solid ${theme.border}` }}>
       <div style={headingStyle}>Layout</div>
       <p style={{ fontSize: 12, color: theme.text2, margin: '0 0 6px' }}>
-        {empty ? 'Resting board.' : `${elements} element${elements === 1 ? '' : 's'}, ${paths} path${paths === 1 ? '' : 's'} changed.`}
+        {empty ? 'Resting board.' : `${elements} element${elements === 1 ? '' : 's'}, ${paths} path${paths === 1 ? '' : 's'} changed${acting > 0 ? `, ${acting} acting` : ''}.`}
       </p>
       <div style={rowStyle}>
         <button type="button" style={buttonStyle} onClick={editing ? onDone : onEdit}>
@@ -134,6 +136,8 @@ export function SceneElementFields({
   onEdgeBow,
   onResetElement,
   onResetEdge,
+  canAct,
+  onAction,
 }: {
   selection: Selection;
   layout: SceneLayout | undefined;
@@ -144,6 +148,9 @@ export function SceneElementFields({
   onEdgeBow: (edgeId: string, bow: number) => void;
   onResetElement: (key: string) => void;
   onResetEdge: (edgeId: string) => void;
+  /** Whether this element wears a jointed figure. */
+  canAct: (key: string) => boolean;
+  onAction: (key: string, action: CharacterAction | undefined) => void;
 }) {
   if (selection.type === 'edge') {
     // Both lanes of a two-lane route bend as one.
@@ -193,6 +200,19 @@ export function SceneElementFields({
         <Field label="Turn (°)" step={5} value={o?.rotation ?? 0} onCommit={(n) => onElement(key, { rotation: n })} />
         <Field label="Opacity (%)" step={10} value={(o?.opacity ?? 1) * 100} onCommit={(n) => onElement(key, { opacity: Math.min(1, Math.max(0, n / 100)) })} />
       </div>
+      {canAct(key) && (
+        <label style={{ display: 'block', marginBottom: 6 }}>
+          <span style={labelStyle}>Action</span>
+          <select aria-label="Scene action" style={inputStyle} value={layout?.actions?.[key] ?? ''} onChange={(e) => onAction(key, isCharacterAction(e.target.value) ? e.target.value : undefined)}>
+            <option value="">Its own default</option>
+            {CHARACTER_ACTIONS.map((a) => (
+              <option key={a} value={a}>
+                {ACTION_LABEL[a]}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       {o && <Reset onClick={() => onResetElement(key)} />}
     </Box>
   );

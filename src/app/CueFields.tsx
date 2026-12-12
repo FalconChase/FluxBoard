@@ -1,3 +1,4 @@
+import { DEFAULT_ACTION_MS, isCharacterAction } from '../core/actions';
 import { actionsFor, cueGroup, isCueAction, isOneShot } from '../core/cues';
 import { Num, Row, buttonStyle, hintStyle, inputStyle } from './MarketFields';
 import { theme } from './theme';
@@ -65,6 +66,9 @@ export function CueFields({
       </Row>
       {cue.action === 'do:rate' && <Num label="New rate (quote units for 1 base)" value={cue.value ?? target?.rate ?? 1} min={0.000001} max={1e9} onCommit={(value) => onChange({ value })} />}
       {cue.action === 'do:level' && <Num label="New level (tank units)" value={cue.value ?? target?.level ?? 0} min={0} max={1e9} onCommit={(value) => onChange({ value })} />}
+      {target?.kinds.includes('actor') && isCharacterAction(cue.action.slice('do:'.length)) && (
+        <Num label="Duration (ms)" value={cue.durationMs ?? DEFAULT_ACTION_MS} min={1} max={60000} onCommit={(durationMs) => onChange({ durationMs })} />
+      )}
       {isRevealAction(cue.action) && (
         <>
           <Num label="Duration (ms)" value={cue.durationMs ?? (cue.action === 'do:hide' ? DEFAULT_HIDE_MS : DEFAULT_REVEAL_MS)} min={1} max={60000} onCommit={(durationMs) => onChange({ durationMs })} />
@@ -97,7 +101,9 @@ export function CueFields({
           ? cue.action === 'do:cascade'
             ? 'Draws what is hidden downstream of this node, one step after another. The simulation itself is not affected.'
             : 'Changes only what is drawn; the simulation runs on either way.'
-          : cue.action === 'do:emit' || cue.action === 'do:burst'
+          : isCharacterAction(cue.action.slice('do:'.length))
+            ? 'The figure does this for the duration, then goes back to its scene or default action.'
+            : cue.action === 'do:emit' || cue.action === 'do:burst'
           ? 'Sends from this node at this time, even while it is held. An Account pays only what its balance covers.'
           : cue.action === 'do:wipe' || cue.action === 'do:reset'
             ? 'Removes items in flight once, as the playhead crosses it.'

@@ -1,3 +1,4 @@
+import type { CharacterAction } from '../core/actions';
 import type { Mood } from '../core/nodes/mood';
 
 /**
@@ -34,6 +35,8 @@ export interface Rig {
   legFront: Limb;
   /** How much of the stool is there, 0..1. */
   seat: number;
+  /** Stretched tall (+) or squashed (-) about the feet; kept very slight. */
+  squash?: number;
 }
 
 export const GROUND = 246;
@@ -159,6 +162,7 @@ export function blend(from: Rig, to: Rig, t: number): Rig {
     legBack: limbs(from.legBack, to.legBack, t),
     legFront: limbs(from.legFront, to.legFront, t),
     seat: mix(from.seat, to.seat, t),
+    squash: mix(from.squash ?? 0, to.squash ?? 0, t),
   };
 }
 
@@ -288,6 +292,162 @@ export function resting(pose: PersonPose, ms: number, keen = 1): Rig {
   if (pose === 'sit') return seated(REST.sit, ms);
   if (pose === 'think') return thinking(REST.think, ms, keen);
   return idle(REST.stand, ms);
+}
+
+/* ------------------------------------------------------------------ actions */
+
+/* Each is a cycle and a pure function of the time into it. The head and spine
+ * run a little behind the limbs (follow-through). */
+
+/** How far down a leg reaches below its hip. */
+const reach = (l: Limb): number => l[0].l * Math.cos(l[0].a) + l[1].l * Math.cos(l[1].a);
+/** Puts the lower foot on the ground, `lift` above it when airborne. */
+const planted = (rig: Rig, lift = 0): Rig => ({ ...rig, hip: [rig.hip[0], GROUND - Math.max(reach(rig.legFront), reach(rig.legBack)) - lift] });
+
+/** A stand-rest limb bent out by `b`, in the front view. `side` -1 is the back limb. */
+const crooked = ([a, c]: Limb, side: 1 | -1, b: number): Limb => [bend(a, side * 0.7 * b), bend(c, -side * 0.6 * b)];
+const held = (side: 1 | -1, upper: number, fore: number): Limb => [{ a: side * upper, l: UPPER_ARM }, { a: side * fore, l: FOREARM }];
+
+const cycle = (ms: number, periodMs: number): number => (((ms % periodMs) + periodMs) % periodMs) / periodMs;
+
+function running(ms: number): Rig {
+  const angle = (ms / 640) * Math.PI * 2;
+  const leg = (at: number): Limb => {
+    const thigh = 0.1 + 0.72 * Math.sin(at);
+    const fold = 1.45 * Math.max(0, Math.cos(at)) ** 2 + 0.22;
+    return [{ a: thigh, l: THIGH }, { a: thigh - fold, l: SHIN }];
+  };
+  const arm = (at: number): Limb => {
+    const shoulder = -0.9 * Math.sin(at);
+    return [{ a: shoulder, l: UPPER_ARM }, { a: shoulder + 1.55, l: FOREARM }];
+  };
+  const rig: Rig = {
+    hip: [96, 0],
+    spine: { a: 0.27 + 0.03 * Math.sin(2 * angle - 0.9), l: REST.walk.spine.l },
+    head: { a: 0.14 + 0.05 * Math.sin(2 * angle - 1.6), l: REST.walk.head.l },
+    spread: REST.walk.spread,
+    armFront: arm(angle),
+    armBack: arm(angle + Math.PI),
+    legFront: leg(angle),
+    legBack: leg(angle + Math.PI),
+    seat: 0,
+    squash: 0.015 * Math.cos(2 * angle),
+  };
+  // Both feet leave the ground as the legs pass their widest.
+  return planted(rig, 10 * Math.sin(angle) ** 2);
+}
+
+/** Crouch, spring, hang, land, straighten. */
+function jumping(ms: number): Rig {
+  const u = cycle(ms, 1400);
+  const crouch = (v: number): number => {
+    const at = ((v % 1) + 1) % 1;
+    if (at < 0.22) return ease(at / 0.22);
+    if (at < 0.72) return 1 - ease((at - 0.22) / 0.09);
+    return 0.85 * (ease((at - 0.72) / 0.09) - ease((at - 0.82) / 0.18));
+  };
+  const air = Math.max(0, Math.min(1, (u - 0.27) / 0.45));
+  const arc = 4 * air * (1 - air);
+  const bent = crouch(u) + 0.35 * arc;
+  const raised = ease((u - 0.22) / 0.18) - ease((u - 0.66) / 0.2);
+  const stand = REST.stand;
+  const arm = (rest: Limb, side: 1 | -1): Limb => blend({ ...stand, armFront: rest }, { ...stand, armFront: held(side, 2.6, 2.9) }, raised).armFront;
+  const rig: Rig = {
+    ...stand,
+    spine: { a: stand.spine.a, l: stand.spine.l - 5 * crouch(u) },
+    head: bend(stand.head, 0.14 * crouch(u - 0.06)),
+    armFront: arm(stand.armFront, 1),
+    armBack: arm(stand.armBack, -1),
+    legFront: crooked(stand.legFront, 1, bent),
+    legBack: crooked(stand.legBack, -1, bent),
+    squash: 0.025 * arc - 0.03 * crouch(u),
+  };
+  return planted(rig, 32 * arc);
+}
+
+/** Hips side to side, a knee lifting on each beat, arms answering. */
+function dancing(ms: number): Rig {
+  const beat = (ms / 900) * Math.PI * 2;
+  const s = Math.sin(beat);
+  const stand = REST.stand;
+  const leg = (rest: Limb, side: 1 | -1): Limb => swing(crooked(rest, side, 0.8 * Math.max(0, -side * s)), -0.09 * s);
+  const rig: Rig = {
+    ...stand,
+    hip: [stand.hip[0] + 9 * s, stand.hip[1]],
+    spine: bend(stand.spine, -0.11 * Math.sin(beat - 0.6)),
+    head: bend(stand.head, 0.18 * Math.sin(beat - 1.3)),
+    armFront: held(1, 1.7 - 0.7 * s, 2.5 - 0.6 * Math.sin(beat + 0.8)),
+    armBack: held(-1, 1.7 + 0.7 * s, 2.5 + 0.6 * Math.sin(beat + 0.8)),
+    legFront: leg(stand.legFront, 1),
+    legBack: leg(stand.legBack, -1),
+    squash: 0.012 * Math.cos(2 * beat),
+  };
+  return planted(rig);
+}
+
+/** Both arms up and pumping, with a small hop. */
+function celebrating(ms: number): Rig {
+  const beat = (ms / 700) * Math.PI * 2;
+  const pump = Math.sin(beat);
+  const late = Math.sin(beat - 0.8);
+  const hop = Math.sin(beat / 2) ** 2;
+  const stand = REST.stand;
+  const rig: Rig = {
+    ...stand,
+    spine: bend(stand.spine, -0.03 * late),
+    head: bend(stand.head, -0.14 + 0.06 * late),
+    armFront: held(1, 2.45 + 0.25 * pump, 2.8 + 0.3 * late),
+    armBack: held(-1, 2.45 + 0.25 * pump, 2.8 + 0.3 * late),
+    legFront: crooked(stand.legFront, 1, 0.3 * (1 - hop)),
+    legBack: crooked(stand.legBack, -1, 0.3 * (1 - hop)),
+    squash: 0.02 * (2 * hop - 1),
+  };
+  return planted(rig, 14 * hop);
+}
+
+/** The front arm out at what's ahead, overshooting once as it arrives. */
+function pointing(ms: number): Rig {
+  const rest = idle(REST.stand, ms);
+  const over = 0.17 * Math.exp(-Math.max(0, ms) / 260) * Math.sin(Math.max(0, ms) / 75);
+  const hold = 0.025 * wave(ms, 2600);
+  return {
+    ...rest,
+    spine: bend(rest.spine, 0.05),
+    head: bend(rest.head, 0.1),
+    armFront: [{ a: 1.5 + over + hold, l: UPPER_ARM }, { a: 1.62 + 1.4 * over + hold, l: FOREARM }],
+  };
+}
+
+/** The joints of an action `ms` into it. */
+export function actionRig(action: CharacterAction, ms: number): Rig {
+  switch (action) {
+    case 'walk': {
+      const rig = walking(ms / 1200);
+      return { ...rig, head: bend(rig.head, 0.04 * Math.sin((ms / 600) * Math.PI * 2 - 1)) };
+    }
+    case 'run':
+      return running(ms);
+    case 'jump':
+      return jumping(ms);
+    case 'dance':
+      return dancing(ms);
+    case 'celebrate':
+      return celebrating(ms);
+    case 'think':
+      return thinking(REST.think, ms, 1.9);
+    case 'point':
+      return pointing(ms);
+    default:
+      return idle(REST.stand, ms);
+  }
+}
+
+/** A mood on top of an action: the spine and head only, the limbs are its own. */
+export function expressing(rig: Rig, mood: Mood): Rig {
+  if (mood === 'sad') return { ...rig, spine: { a: rig.spine.a + 0.1, l: rig.spine.l - 3 }, head: bend(rig.head, 0.4) };
+  if (mood === 'worried') return { ...rig, spine: bend(rig.spine, 0.05), head: bend(rig.head, 0.18) };
+  if (mood === 'happy') return { ...rig, head: bend(rig.head, -0.1) };
+  return rig;
 }
 
 /* -------------------------------------------------------------------- moods */

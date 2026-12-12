@@ -102,6 +102,7 @@ import { TrimmedPath } from '../floor/trimmedPath';
 import { RevealLayer, drawGlowTip, type RevealLook } from '../skin/revealSkin';
 import { SCALE_LIMITS, blendKeys, edgeBow, elementPose, layoutAt, settled, unpose, type ElementOverride, type ElementPose, type LayoutBlend } from '../core/sceneLayout';
 import { layoutSpans } from './cameraScenes';
+import { resolveAction, type ActionState } from '../core/actions';
 import type { NodePose } from '../floor/floorLayout';
 import { SceneDirector, easeInOutCubic, unionBox, type DirectorWorld, type Spotlight } from './sceneDirector';
 import { drawSpotlight } from '../skin/spotlight';
@@ -125,8 +126,7 @@ import {
   findPicture,
   isMultiState,
   type CharacterFrame,
-  type CharacterSources,
-} from '../skin/reactiveCharacter';
+  type CharacterSources, type ReactiveSettings } from '../skin/reactiveCharacter';
 import { CANVAS_THEMES, type CanvasBackground } from './theme';
 import { formatPeso, currencySymbol, pesoToCentavos } from '../core/money';
 import { CAMERA_SCENE_TRANSITION_DURATIONS_MS, zoomForViewport, type CameraScene, type CameraSceneTransitionKind, type CameraSceneTransitionSpeed } from './cameraScenes';
@@ -1287,7 +1287,9 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         if (m && rest) nodes.set(node.id, add(nodes.get(node.id) ?? { x: rest.x, y: rest.y, scale: 1, rotation: 0, opacity: 1 }, m, { x: 1, y: 1 }));
       }
       for (const a of annotationLayer.getAll()) {
-        const m = a.frame && motionAt(a.frame.motion, sec, a.id);
+        // A frame keeps its motion with its picture; a character has its own.
+        const settings = a.frame ? a.frame.motion : a.kind === 'custom' && !a.backdrop ? a.motion : undefined;
+        const m = motionAt(settings, sec, a.id);
         if (!m) continue;
         // A frame on screen is placed in fractions of the video frame.
         const frame = a.anchorMode === 'screen' ? currentFrame() : undefined;
@@ -1379,11 +1381,11 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
     // running, so RUN/HOLD freezes every visual, not just item
     // progress along the path.
     let animElapsedMs = 0;
-    const iconAnimator = new NodeIconAnimator();
+    let iconAnimator = new NodeIconAnimator();
     // Animated numbers (badges, cards, bound captions): per-key tracks, fed by elapsedMs.
-    const numberAnimator = new NumberAnimator();
+    let numberAnimator = new NumberAnimator();
     const characters = new CharacterDirector(customIconLibrary);
-    const ladders = new LadderAnimator();
+    let ladders = new LadderAnimator();
 
     /** A node's reactive character, as drawNode's art. */
     function nodeCharacterArt(nodeId: string, frames: Map<string, CharacterFrame>, screen: Point): (() => void) | undefined {
@@ -2799,7 +2801,24 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         getOutputEdges: (id) => graph.outputEdges(id),
         getEdge: (id) => graph.getEdge(id),
       };
-      const moodClock = { tick: engine.getTick(), nowMs: elapsedMs, simMs: driver.getClockMs(), running: driver.isRunning() };
+      // Characters cycle on Timeline time, so scrubbing and every export take
+      // show the same pose; parked at 0:00, on the animation clock.
+      const timelineMs = overlayClock.isPlaying() || overlayClock.getElapsedMs() > 0 ? overlayClock.getElapsedMs() : undefined;
+      const moodClock = { tick: engine.getTick(), nowMs: elapsedMs, phaseMs: timelineMs ?? elapsedMs, running: driver.isRunning() };
+      const actionScenes = cameraScenesPropRef.current;
+      const actionSpans = layoutSpans(actionScenes);
+      const posedScene = isLive() ? undefined : actionScenes.find((s) => s.id === (layoutEditRef.current ?? selectedSceneRef.current));
+      const actionOf = (key: string, fallback: ReactiveSettings['action']): ActionState =>
+        resolveAction({
+          cues: cuesRef.current,
+          spans: actionSpans,
+          key,
+          fallback,
+          // A scene being edited shows its own action.
+          picked: posedScene?.layout?.actions?.[key],
+          timelineMs: posedScene ? undefined : timelineMs,
+          ambientMs: elapsedMs,
+        });
       const tone = boardTone(CANVAS_THEMES[canvasBackgroundRef.current].background);
       const nodeFrames = new Map<string, CharacterFrame>();
       for (const node of graph.getAllNodes()) {
@@ -2809,7 +2828,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         const onBadge = c.badge !== false;
         const cueState = engine.getNodeState(node.id);
         const cued = cueState?.cueMood as MoodSetting | undefined;
-        const frame = characters.frame(`n:${node.id}`, c.character, cued ? { ...c, mood: cued } : c, node.id, characterSources, moodClock, onBadge ? undefined : tone, cueGesture(cueState));
+        const frame = characters.frame(`n:${node.id}`, c.character, cued ? { ...c, mood: cued } : c, node.id, characterSources, moodClock, onBadge ? undefined : tone, cueGesture(cueState), actionOf(node.id, c.action));
         nodeFrames.set(node.id, frame);
       }
       const annotationFrames = new Map<string, CharacterFrame>();
@@ -2817,7 +2836,7 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         if (a.kind !== 'custom' || a.backdrop || !a.customIconId || !(a.reactive || isMultiState(customIconLibrary, a.customIconId))) continue;
         const cueState = engine.getNodeState(`${ANNOTATION_KEY}${a.id}`);
         const cued = cueState?.cueMood as MoodSetting | undefined;
-        annotationFrames.set(a.id, characters.frame(`a:${a.id}`, a.customIconId, cued ? { ...a.reactive, mood: cued } : (a.reactive ?? {}), undefined, characterSources, moodClock, a.badge ? undefined : tone, cueGesture(cueState)));
+        annotationFrames.set(a.id, characters.frame(`a:${a.id}`, a.customIconId, cued ? { ...a.reactive, mood: cued } : (a.reactive ?? {}), undefined, characterSources, moodClock, a.badge ? undefined : tone, cueGesture(cueState), actionOf(`${ANNOTATION_KEY}${a.id}`, a.reactive?.action)));
       }
 
       for (const { node, pos } of visibleNodes) {
@@ -3618,6 +3637,13 @@ export const FluxCanvas = forwardRef<FluxCanvasHandle, FluxCanvasProps>(function
         offlineRef.current = true;
         cancelAnimationFrame(raf);
         driver.restartClock();
+        // A take starts every animation from the same place.
+        animElapsedMs = 0;
+        lastFrameMs = null;
+        iconAnimator = new NodeIconAnimator();
+        numberAnimator = new NumberAnimator();
+        ladders = new LadderAnimator();
+        characters.reset();
       },
       step: (ms) => frame(ms),
       resume: () => {
