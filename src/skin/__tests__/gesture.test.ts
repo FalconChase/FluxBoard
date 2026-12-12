@@ -25,8 +25,8 @@ describe('gesture cues', () => {
 
   it('adds to the mood motion without replacing it', () => {
     const base = moodMotion('happy', 5000, -Infinity);
-    const nodding = moodMotion('happy', 5000, -Infinity, 0, false, { kind: 'agree', sinceMs: 5000 - GESTURE_MS / 4 });
+    const nodding = moodMotion('happy', 5000, -Infinity, 0, { kind: 'agree', sinceMs: 5000 - GESTURE_MS / 4 });
     expect(nodding.dy).not.toBe(base.dy);
-    expect(moodMotion('happy', 5000, -Infinity, 0, false, { kind: 'agree', sinceMs: 0 })).toEqual(base);
+    expect(moodMotion('happy', 5000, -Infinity, 0, { kind: 'agree', sinceMs: 0 })).toEqual(base);
   });
 });

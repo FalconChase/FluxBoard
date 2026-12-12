@@ -2,6 +2,7 @@ import type { NodeId, EdgeId } from '../core/types';
 import { type EdgeSkin, defaultEdgeSkin } from './pathSkin';
 import type { AnnotationIconKind } from './annotationIcons';
 import type { NodeCharacter } from './reactiveCharacter';
+import { currentCharacterId, currentSlots } from './legacyAssets';
 import type { SfxId } from './sfx';
 import type { MotionSettings } from '../core/motion';
 
@@ -115,7 +116,8 @@ export class SkinConfig {
     const current = this.nodeCharacters.get(nodeId);
     const character = patch.character ?? current?.character;
     if (!character) return;
-    this.nodeCharacters.set(nodeId, { ...current, ...patch, character });
+    const slots = patch.slots ?? current?.slots;
+    this.nodeCharacters.set(nodeId, { ...current, ...patch, character: currentCharacterId(character), ...(slots ? { slots: currentSlots(slots) } : {}) });
   }
 
   getNodeCharacter(nodeId: NodeId): NodeCharacter | undefined {

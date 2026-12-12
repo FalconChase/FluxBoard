@@ -53,19 +53,10 @@ const torso = (rig: Rig, neck: P): readonly P[] => [
 const MOOD_COLOR: Record<Exclude<Mood, 'neutral'>, string> = { happy: '#16a34a', worried: '#d97706', sad: '#dc2626' };
 const MARK_WIDTH = 7;
 
-/** A small coloured mark by the head, so a figure can still react. */
-function moodMark(mood: Exclude<Mood, 'neutral'>, [x, y]: P): string {
-  const marks = {
-    happy: `M${n(x + 30)} ${n(y - 6)}l14 -10M${n(x + 20)} ${n(y - 24)}l8 -13M${n(x + 34)} ${n(y + 10)}l17 -1`,
-    worried: `M${n(x + 38)} ${n(y - 26)}v20M${n(x + 38)} ${n(y + 5)}v0.1`,
-    sad: `M${n(x + 34)} ${n(y - 16)}v13M${n(x + 47)} ${n(y - 6)}v13M${n(x + 34)} ${n(y + 8)}v8`,
-  };
-  return marks[mood];
+/** A small coloured status bar above the head, so a figure can still react. */
+function moodMark([x, y]: P): string {
+  return `M${n(x - 15)} ${n(y - HEAD - 12)}h30`;
 }
-
-/** Offsets and radius of the dots of a thought. */
-const THOUGHT: readonly (readonly [number, number, number])[] = [[32, -8, 4], [42, -22, 6], [58, -32, 8]];
-const THOUGHT_COLOR = '#94a3b8';
 
 /* --------------------------------------------------------------------- svg */
 
@@ -131,12 +122,7 @@ function personSvg(style: PersonStyle, pose: PersonPose): string {
   const layers = MOODS.map((mood) => {
     const rig = characterRig(pose, mood);
     const head = joints(rig).head;
-    const extra =
-      mood !== 'neutral'
-        ? `<path d="${moodMark(mood, head)}" fill="none" stroke="${MOOD_COLOR[mood]}" stroke-width="${MARK_WIDTH}" stroke-linecap="round"/>`
-        : pose === 'think'
-          ? THOUGHT.map(([x, y, r]) => `<circle cx="${n(head[0] + x)}" cy="${n(head[1] + y)}" r="${r}" fill="${THOUGHT_COLOR}"/>`).join('')
-          : '';
+    const extra = mood !== 'neutral' ? `<path d="${moodMark(head)}" fill="none" stroke="${MOOD_COLOR[mood]}" stroke-width="${MARK_WIDTH}" stroke-linecap="round"/>` : '';
     return `<g id="state-${mood}">${figureSvg(rig, style, mood)}${extra}</g>`;
   });
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 262">${layers.join('')}</svg>`;
@@ -277,7 +263,7 @@ export interface PersonFrame {
 }
 
 export function drawPersonFrame(ctx: CanvasRenderingContext2D, person: PersonFrame): void {
-  const { rig, style, pose, mood, ink } = person;
+  const { rig, style, mood, ink } = person;
   ctx.save();
   paintRig(ctx, rig, style, style === 'picto' ? ink : LINE_INK, OUTLINE);
   const [x, y] = joints(rig).head;
@@ -285,14 +271,7 @@ export function drawPersonFrame(ctx: CanvasRenderingContext2D, person: PersonFra
     ctx.lineWidth = MARK_WIDTH;
     ctx.lineCap = 'round';
     ctx.strokeStyle = MOOD_COLOR[mood];
-    ctx.stroke(new Path2D(moodMark(mood, [x, y])));
-  } else if (pose === 'think') {
-    ctx.fillStyle = THOUGHT_COLOR;
-    for (const [dx, dy, r] of THOUGHT) {
-      ctx.beginPath();
-      ctx.arc(x + dx, y + dy, r, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    ctx.stroke(new Path2D(moodMark([x, y])));
   }
   ctx.restore();
 }

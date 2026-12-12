@@ -2,6 +2,7 @@ import type { MotionSettings } from '../core/motion';
 import type { Point } from '../floor/bezier';
 import type { AnnotationIconKind } from '../skin/annotationIcons';
 import type { ReactiveSettings } from '../skin/reactiveCharacter';
+import { currentCharacterId, currentSlots } from '../skin/legacyAssets';
 import type { BackdropSettings } from '../skin/backdrop';
 import type { NodeId } from '../core/types';
 import type { NumberStyleConfig } from '../skin/numberAnimator';
@@ -219,6 +220,17 @@ export function timingMode(a: Pick<Annotation, 'timing' | 'startTimeSec' | 'endT
   return a.startTimeSec !== undefined || a.endTimeSec !== undefined || (a.sceneIds?.length ?? 0) > 0 ? 'timeline' : 'always';
 }
 
+/** A board saved with art that has since been removed opens with its stand-in. */
+function withoutRemovedArt(a: Annotation): Annotation {
+  const slots = a.reactive?.slots;
+  if (a.customIconId === undefined && !slots) return a;
+  return {
+    ...a,
+    ...(a.customIconId === undefined ? {} : { customIconId: currentCharacterId(a.customIconId) }),
+    ...(slots ? { reactive: { ...a.reactive, slots: currentSlots(slots) } } : {}),
+  };
+}
+
 /**
  * Mutated directly and read by FluxCanvas's render loop every frame —
  * same pattern as GraphModel/FloorLayout/SkinConfig/SketchLayer — so
@@ -236,7 +248,7 @@ export class AnnotationLayer {
 
   add(annotation: Annotation): void {
     this.version++;
-    this.annotations.set(annotation.id, annotation);
+    this.annotations.set(annotation.id, withoutRemovedArt(annotation));
   }
 
   remove(id: string): void {

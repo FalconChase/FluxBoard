@@ -1003,30 +1003,15 @@ const laptopWorker: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
   ctx.lineJoin = 'round';
   ctx.lineWidth = Math.max(1, u * 0.1);
 
-  // Person: shoulders and a head that tilts a little as they type.
+  // Person: a solid pictogram head, detached, over solid shoulders.
   ctx.save();
   ctx.translate(0, bob);
   ctx.beginPath();
-  ctx.ellipse(-u * 0.1, u * 0.1, u * 0.5, u * 0.26, 0, Math.PI, Math.PI * 2);
-  ctx.stroke();
-  ctx.translate(-u * 0.1, -u * 0.12);
-  ctx.rotate(headTilt);
-  ctx.translate(u * 0.1, u * 0.12);
+  ctx.ellipse(-u * 0.1, u * 0.1, u * 0.5, u * 0.34, 0, Math.PI, Math.PI * 2);
+  ctx.fill();
   ctx.beginPath();
-  ctx.arc(-u * 0.1, -u * 0.44, u * 0.3, 0, Math.PI * 2);
-  ctx.stroke();
-  for (const side of [-1, 1]) {
-    ctx.beginPath();
-    ctx.arc(-u * 0.1 + side * u * 0.3, -u * 0.44, u * 0.07, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  ctx.save();
-  ctx.strokeStyle = OUTLINE_ACCENT;
-  ctx.lineWidth = Math.max(1, u * 0.12);
-  ctx.beginPath();
-  ctx.arc(-u * 0.1, -u * 0.44, u * 0.37, Math.PI * 1.02, Math.PI * 1.98);
-  ctx.stroke();
-  ctx.restore();
+  ctx.arc(-u * 0.1 + headTilt * u, -u * 0.5, u * 0.23, 0, Math.PI * 2);
+  ctx.fill();
   ctx.restore();
 
   // Laptop (seen from the back) tilting on its base, logo pulsing.
@@ -1072,32 +1057,28 @@ const laptopWorker: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
   ctx.restore();
 };
 
-/** Support agent -- a headset face that tilts as if listening to a
- * caller, blinks, and sends little sound waves from the mic. */
+/** Support agent -- a faceless pictogram head in a headset, tilting as if
+ * listening to a caller, with sound waves from the mic. */
 const supportAgent: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
   const u = size * 0.5;
   const ph = anim.phaseMs;
   const tilt = Math.sin(ph * 0.0045) * 0.13;
-  const blink = ph % 2400 < 120 ? 0.2 : 1;
   ctx.save();
   ctx.translate(cx + shudder(anim, u * 0.03), cy - u * 0.1);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.lineWidth = Math.max(1, u * 0.1);
-  // Neck / shoulders stay still.
+  // Shoulders stay still.
   ctx.beginPath();
-  ctx.moveTo(-u * 0.22, u * 0.46);
-  ctx.lineTo(-u * 0.22, u * 0.8);
-  ctx.lineTo(u * 0.22, u * 0.8);
-  ctx.lineTo(u * 0.22, u * 0.46);
-  ctx.stroke();
+  ctx.ellipse(0, u * 0.92, u * 0.55, u * 0.34, 0, Math.PI, Math.PI * 2);
+  ctx.fill();
   // Head and headset tilt together about the neck.
   ctx.translate(0, u * 0.55);
   ctx.rotate(tilt);
   ctx.translate(0, -u * 0.55);
   ctx.beginPath();
-  ctx.ellipse(0, u * 0.02, u * 0.42, u * 0.5, 0, 0, Math.PI * 2);
-  ctx.stroke();
+  ctx.arc(0, 0, u * 0.38, 0, Math.PI * 2);
+  ctx.fill();
   ctx.beginPath();
   ctx.arc(0, 0, u * 0.6, Math.PI, Math.PI * 2);
   ctx.stroke();
@@ -1105,20 +1086,6 @@ const supportAgent: AnimatedIconDrawFn = (ctx, cx, cy, size, anim) => {
   ctx.stroke();
   roundRectPath(ctx, u * 0.52, -u * 0.2, u * 0.16, u * 0.36, u * 0.06);
   ctx.stroke();
-  // Hairline with a little cowlick.
-  ctx.beginPath();
-  ctx.moveTo(-u * 0.4, -u * 0.16);
-  ctx.lineTo(u * 0.06, -u * 0.18);
-  ctx.lineTo(u * 0.14, -u * 0.3);
-  ctx.lineTo(u * 0.2, -u * 0.17);
-  ctx.lineTo(u * 0.4, -u * 0.15);
-  ctx.stroke();
-  // Eyes (they blink now and then).
-  for (const ex of [-u * 0.16, u * 0.16]) {
-    ctx.beginPath();
-    ctx.ellipse(ex, -u * 0.02, u * 0.05, u * 0.05 * blink, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
   // Mic boom, mic and (while working) sound waves.
   ctx.beginPath();
   ctx.moveTo(-u * 0.52, u * 0.1);

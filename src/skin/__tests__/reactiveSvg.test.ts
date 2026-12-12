@@ -91,8 +91,6 @@ describe('mood motion', () => {
     expect(moodMotion('happy', 260, -Infinity).dy).toBeLessThan(-0.05);
     expect(moodMotion('sad', 5000, -Infinity).sy).toBeLessThan(1);
     expect(Math.abs(moodMotion('worried', 22, -Infinity).dx)).toBeGreaterThan(0.004);
-    // The cartoons keep their bigger bounce.
-    expect(moodMotion('happy', 220, -Infinity, 0, true).dy).toBeLessThan(-0.1);
     expect(moodMotion('neutral', 850, -Infinity).dy).toBe(0);
   });
 });

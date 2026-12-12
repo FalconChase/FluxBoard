@@ -146,43 +146,18 @@ const neck = (form: Form_, p: Pose): string => form({ points: limb([add(p.chest,
 /** The line of action, left on the sheet as construction. */
 const action = (p: Pose): string => stroke(`M${at(add(p.legBack[1], 3, 12))}Q${at(add(p.hip, -6, 4))} ${at(p.chest)}T${at(add(p.head, 3, -30))}`, 0.8, 0.28);
 
+/** A small coloured status bar over the head, plus the trend line a mood draws. */
 function accents(mood: Mood, p: Pose): string {
   if (mood === 'neutral') return '';
   const c = ACCENT[mood];
-  const h = p.head;
+  const bar = stroke(`M${at(add(p.head, -11, -33))}h22`, 4.5, 1, c);
   if (mood === 'happy') {
-    return (
-      taper([160, 112], [175, 90], 3.2, c) +
-      taper([175, 90], [180, 98], 2.4, c) +
-      taper([180, 98], [192, 70], 3.2, c) +
-      stroke('M184 72L193 68L195 78', 2.8, 1, c) +
-      taper(add(h, -22, -14), add(h, -32, -25), 2.6, c) +
-      taper(add(h, -4, -25), add(h, -5, -36), 2.6, c) +
-      taper(add(h, 16, -20), add(h, 24, -29), 2.6, c) +
-      taper([30, 108], [30, 88], 2.2, c) +
-      taper([41, 112], [41, 98], 1.8, c)
-    );
+    return bar + taper([160, 112], [175, 90], 3.2, c) + taper([175, 90], [180, 98], 2.4, c) + taper([180, 98], [192, 70], 3.2, c) + stroke('M184 72L193 68L195 78', 2.8, 1, c);
   }
-  if (mood === 'worried') {
-    return (
-      taper(add(h, 22, -18), add(h, 33, -24), 2.6, c) +
-      taper(add(h, 25, -5), add(h, 39, -6), 2.6, c) +
-      taper(add(h, 22, 8), add(h, 33, 13), 2.2, c) +
-      stroke(`M${at(add(h, -22, -22))}l5 -6l5 6l5 -6l5 6l5 -6`, 2, 1, c) +
-      stroke(`M${at(add(h, -27, -4))}q-5 5 0 10q5 5 0 10`, 1.8, 0.9, c) +
-      stroke(`M${at(add(h, -36, 0))}q-4 4 0 8q4 4 0 8`, 1.4, 0.7, c)
-    );
+  if (mood === 'sad') {
+    return bar + taper([160, 112], [177, 128], 3.2, c) + taper([177, 128], [180, 118], 2.4, c) + taper([180, 118], [192, 152], 3.2, c) + stroke('M183 151L193 155L197 145', 2.8, 1, c);
   }
-  return (
-    taper([160, 112], [177, 128], 3.2, c) +
-    taper([177, 128], [180, 118], 2.4, c) +
-    taper([180, 118], [192, 152], 3.2, c) +
-    stroke('M183 151L193 155L197 145', 2.8, 1, c) +
-    taper(add(h, -14, -36), add(h, -14, -24), 2.2, c) +
-    taper(add(h, -2, -41), add(h, -2, -26), 2.2, c) +
-    taper(add(h, 10, -36), add(h, 10, -24), 2.2, c) +
-    stroke('M44 258L66 252M58 260L88 252M128 260L150 252M142 261L160 255', 1.3, 0.5)
-  );
+  return bar;
 }
 
 /* ------------------------------------------------------------- the figures */

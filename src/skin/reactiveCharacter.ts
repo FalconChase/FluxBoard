@@ -1,6 +1,7 @@
 import { MoodTracker, commandedMood, moodSubject, readMood, MOODS, type Mood, type MoodDeps, type MoodSetting } from '../core/nodes/mood';
 import type { EdgeId, NodeId } from '../core/types';
-import { BUILTIN_CHARACTERS, isBuiltinCharacter, isCartoon } from './characters';
+import { BUILTIN_CHARACTERS, isBuiltinCharacter } from './characters';
+import { currentCharacterId } from './legacyAssets';
 import { findMap } from './maps';
 import { isFigure } from './figures';
 import { characterShape, drawPersonFrame, isPersonCharacter, type PersonFrame, type PersonStyle } from './people';
@@ -58,7 +59,8 @@ export function boardTone(background: string): Tone {
 export const MOOD_BADGE: Record<Mood, string> = { neutral: '#ffffff', happy: '#dcfce7', worried: '#fef3c7', sad: '#fee2e2' };
 
 export function findPicture(library: CustomIconLibrary, id: string): CustomIconDef | undefined {
-  return BUILTIN_CHARACTERS.find((c) => c.id === id) ?? findMap(id) ?? library.get(id);
+  const current = currentCharacterId(id);
+  return BUILTIN_CHARACTERS.find((c) => c.id === current) ?? findMap(id) ?? library.get(id);
 }
 
 /** Whether a library picture changes with mood by itself. */
@@ -180,8 +182,8 @@ export class CharacterDirector {
     else if (!gesture && played) this.gestures.delete(key);
     const playing = gesture ? this.gestures.get(key) : undefined;
     const active = gesture && playing && Number.isFinite(playing.sinceMs) ? { kind: gesture.kind, sinceMs: playing.sinceMs } : undefined;
-    const base = settings.motion === false ? STILL : moodMotion(mood, clock.nowMs, since, hash(key) % 1500, isCartoon(character), active);
-    const motion = settings.motion === false && active ? moodMotion('neutral', clock.nowMs, -Infinity, 0, false, active) : base;
+    const base = settings.motion === false ? STILL : moodMotion(mood, clock.nowMs, since, hash(key) % 1500, active);
+    const motion = settings.motion === false && active ? moodMotion('neutral', clock.nowMs, -Infinity, 0, active) : base;
     // A picture chosen for this mood replaces the jointed figure.
     const person = settings.slots?.[mood] ? undefined : this.person(key, character, mood, settings.motion === false, clock, tone.ink);
     if (person) {

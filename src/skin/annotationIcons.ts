@@ -232,8 +232,7 @@ const envelope: AnnotationIconDrawFn = (ctx, cx, cy, size) => {
   ctx.restore();
 };
 
-/** Piggy bank — savings (own drawing, stroke only): round body, snout,
- * ear, two legs, coin slot, tail and an eye. */
+/** Savings jar with coins (stroke only). Keeps the `piggyBank` id saved boards use. */
 const piggyBank: AnnotationIconDrawFn = (ctx, cx, cy, size) => {
   const u = size / 24;
   ctx.save();
@@ -242,41 +241,25 @@ const piggyBank: AnnotationIconDrawFn = (ctx, cx, cy, size) => {
   ctx.lineWidth = 1.8;
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
-  // body
   ctx.beginPath();
-  ctx.ellipse(-1, 1, 9, 7, 0, 0, Math.PI * 2);
+  // Lid, then the jar.
+  ctx.rect(-6, -11, 12, 3);
+  ctx.moveTo(-5, -8);
+  ctx.lineTo(-8, -4);
+  ctx.lineTo(-8, 9);
+  ctx.quadraticCurveTo(-8, 11, -6, 11);
+  ctx.lineTo(6, 11);
+  ctx.quadraticCurveTo(8, 11, 8, 9);
+  ctx.lineTo(8, -4);
+  ctx.lineTo(5, -8);
   ctx.stroke();
-  // snout
-  ctx.beginPath();
-  ctx.rect(8, 0, 4, 5);
-  ctx.stroke();
-  // ear
-  ctx.beginPath();
-  ctx.moveTo(3, -5.6);
-  ctx.lineTo(5, -9);
-  ctx.lineTo(7, -4);
-  ctx.stroke();
-  // legs
-  ctx.beginPath();
-  ctx.moveTo(-6, 7.6);
-  ctx.lineTo(-6, 11);
-  ctx.moveTo(3, 7.6);
-  ctx.lineTo(3, 11);
-  ctx.stroke();
-  // coin slot
-  ctx.beginPath();
-  ctx.moveTo(-5, -4.6);
-  ctx.lineTo(1, -4.6);
-  ctx.stroke();
-  // tail
-  ctx.beginPath();
-  ctx.moveTo(-10, 0);
-  ctx.quadraticCurveTo(-13, -1, -12, -4);
-  ctx.stroke();
-  // eye
-  ctx.beginPath();
-  ctx.arc(5, -1, 0.9, 0, Math.PI * 2);
-  ctx.fill();
+  // A stack of coins inside.
+  for (const y of [7.5, 4.5, 1.5]) {
+    ctx.beginPath();
+    ctx.moveTo(-4, y);
+    ctx.lineTo(4, y);
+    ctx.stroke();
+  }
   ctx.restore();
 };
 
@@ -815,7 +798,7 @@ export const ANNOTATION_ICON_COLOR: Record<keyof typeof annotationIcons, string>
   moneyLine: '#334155',
   services: '#6366f1',
   envelope: '#2563eb',
-  piggyBank: '#ec4899',
+  piggyBank: '#334155',
   goods: '#a16207',
   worker: '#92400e',
   cityWorker: '#0369a1',
@@ -851,7 +834,7 @@ export const ANNOTATION_ICON_LABEL: Record<keyof typeof annotationIcons, string>
   moneyLine: 'Money (line)',
   services: 'Services',
   envelope: 'Envelope',
-  piggyBank: 'Piggy bank',
+  piggyBank: 'Savings jar',
   goods: 'Goods',
   worker: 'Worker',
   cityWorker: 'City worker',

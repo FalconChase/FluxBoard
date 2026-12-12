@@ -136,7 +136,7 @@ Money amounts in config are whole units. Common money fields: `currencyLabel`, `
 
 **Node icons** (`nodeSkin.<id>.icon`) include `bank`, `buildings`, `factory`, `house`, `farm`, `person`, `worker`, `piggyBank`, `moneyStack`, `envelope`, and animated `machineGear`, `machinePress`, `machineConveyor`, `machineFurnace`, `machineSmokestack`, `machineDrill`, `machineRobotArm`, `machineMixer`, `machineTank`, `machinePump`, `machineFan`, `machineCrane`.
 
-**Characters** (`nodeSkin.<id>.character.character`): `builtin-sam`, `builtin-saver`, `builtin-investor`, `builtin-founder`, `builtin-trader`, `builtin-piggy`, `builtin-gauge`, plus `builtin-picto-*` and `builtin-line-*`.
+**Characters** (`nodeSkin.<id>.character.character`): `builtin-sam`, `builtin-saver`, `builtin-investor`, `builtin-founder`, `builtin-gauge`, plus `builtin-picto-*` and `builtin-line-*`.
 
 **Annotations:** `kind` = `text`, `icon`, `custom`, `calendar`, `callout`, `media`, `walkway`, `office`. Text: `anchorMode` (`board`\|`screen`\|`world`), `screenPreset` (`top`\|`center`\|`bottom-third`), `timing` (`always`\|`timeline`), `startTimeSec`, `endTimeSec`, `animIn` (`none`\|`fade`\|`typewriter`\|`slide`\|`pop`\|`zoom`), `animDir` (slide only: `bottom` default, `top`, `left`, `right`), `animExit` (`stay`\|`animate`\|`cut`), `bindNodeId`, `numberStyle`. Media frames (`kind: frame`) take the same `timing`, `animIn` (no `typewriter`), `animDir`, `animExit`, `animDurationMs`, `animDelayMs`; text and frames can follow camera scenes with `sceneIds` instead of start/end times.
 
