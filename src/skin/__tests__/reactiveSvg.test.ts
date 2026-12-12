@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { MOODS } from '../../core/nodes/mood';
 import { BUILTIN_CHARACTERS } from '../characters';
-import { FIGURE_CHARACTERS } from '../figures';
+import { BUILDING_CHARACTERS } from '../figures';
 import { boardTone } from '../reactiveCharacter';
 import { findStateLayers, imageStates, moodImageUrl, svgForMood, svgFromDataUrl, svgStates, svgToDataUrl } from '../reactiveSvg';
 import { moodMotion } from '../moodMotion';
@@ -57,10 +57,10 @@ describe('multi-state SVG files', () => {
   });
 });
 
-describe('architectural figures', () => {
+describe('sketch buildings', () => {
   it('use the state-* layer ids', () => {
-    expect(FIGURE_CHARACTERS.map((c) => c.id)).toEqual(['builtin-investor', 'builtin-saver', 'builtin-founder', 'builtin-sam', 'builtin-company', 'builtin-bank', 'builtin-exchange']);
-    for (const c of FIGURE_CHARACTERS) {
+    expect(BUILDING_CHARACTERS.map((c) => c.id)).toEqual(['builtin-company', 'builtin-bank', 'builtin-exchange']);
+    for (const c of BUILDING_CHARACTERS) {
       for (const mood of MOODS) expect(svgFromDataUrl(c.dataUrl)).toContain(`id="state-${mood}"`);
     }
   });
@@ -70,7 +70,7 @@ describe('architectural figures', () => {
     expect(dark.paper).toBe('#15181d');
     expect(boardTone('#00ff00').paper).toBe('#ffffff');
     for (const tone of [boardTone('#ffffff'), dark]) {
-      const svg = svgFromDataUrl(moodImageUrl(FIGURE_CHARACTERS[0]!.dataUrl, 'sad', tone))!;
+      const svg = svgFromDataUrl(moodImageUrl(BUILDING_CHARACTERS[0]!.dataUrl, 'sad', tone))!;
       expect(svg).toContain(tone.ink);
       expect(svg).not.toMatch(/currentColor|#fdfcf8/i);
       expect(svg).not.toContain('NaN');

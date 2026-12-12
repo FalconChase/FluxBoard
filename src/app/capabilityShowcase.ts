@@ -216,7 +216,7 @@ const exhibits: Exhibit[] = [
       b.path('pay', 'bank', '#16a34a');
       b.path('bank', 'vault', '#17b3a3');
       b.skin.setNodeIcon(b.id('pay'), { icon: 'moneyStack' });
-      b.skin.setNodeCharacter(b.id('bank'), { character: 'builtin-saver', size: 90 });
+      b.skin.setNodeCharacter(b.id('bank'), { character: 'builtin-line-stand', size: 90 });
       b.skin.setNodeIcon(b.id('vault'), { icon: 'piggyBank' });
       b.skin.setNodeSound(b.id('bank'), 'cash');
       b.text('Cues: burst · worried · happy · agree · pop', -20, -120, 14, { color: DIM, bold: false });

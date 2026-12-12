@@ -1,5 +1,5 @@
 import type { CustomIconDef } from './customIconLibrary';
-import { FIGURE_CHARACTERS } from './figures';
+import { BUILDING_CHARACTERS } from './figures';
 import { currentCharacterId } from './legacyAssets';
 import { LINE_CHARACTERS, PICTOGRAM_CHARACTERS } from './people';
 import { svgToDataUrl } from './reactiveSvg';
@@ -44,8 +44,8 @@ const gauge = svg(
 
 const sentimentGauge: CustomIconDef = { id: 'builtin-gauge', name: 'Sentiment gauge', dataUrl: svgToDataUrl(gauge) };
 
-/** What INSERT > Characters / Figures offers. */
-export const FEATURED_CHARACTERS: readonly CustomIconDef[] = [...FIGURE_CHARACTERS, sentimentGauge];
+/** What INSERT > Landmarks offers. People are in the packs (people.ts). */
+export const FEATURED_CHARACTERS: readonly CustomIconDef[] = [...BUILDING_CHARACTERS, sentimentGauge];
 
 export const BUILTIN_CHARACTERS: readonly CustomIconDef[] = [...FEATURED_CHARACTERS, ...PICTOGRAM_CHARACTERS, ...LINE_CHARACTERS];
 

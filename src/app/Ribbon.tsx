@@ -915,7 +915,7 @@ export function Ribbon({
                 </div>
               </div>
             </RibbonGroup>
-            <RibbonGroup title="Characters / Figures" info="Drag onto a node to attach it, or onto empty canvas to place it. Its mood follows the money it watches; set it by hand in Properties or with a Sensor → Command wire.">
+            <RibbonGroup title="Landmarks" info="Buildings and the sentiment gauge. Drag onto a node to attach one, or onto empty canvas to place it. Its mood follows the money it watches; set it by hand in Properties or with a Sensor → Command wire.">
               <div style={{ display: 'flex', gap: 4, alignItems: 'flex-start' }}>
                 {FEATURED_CHARACTERS.map((icon) => (
                   <CustomIconSwatchButton key={icon.id} icon={icon} />

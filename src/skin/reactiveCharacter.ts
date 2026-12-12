@@ -3,7 +3,7 @@ import type { EdgeId, NodeId } from '../core/types';
 import { BUILTIN_CHARACTERS, isBuiltinCharacter } from './characters';
 import { currentCharacterId } from './legacyAssets';
 import { findMap } from './maps';
-import { isFigure } from './figures';
+import { isBuilding } from './figures';
 import { characterShape, drawPersonFrame, isPersonCharacter, type PersonFrame, type PersonStyle } from './people';
 import { actionRig, blend, characterRig, ease, expressing, type PersonPose, type Rig } from './peopleRig';
 import { isFullBodyAction, type ActionState, type CharacterAction, type Playing } from '../core/actions';
@@ -50,7 +50,7 @@ export const NODE_CHARACTER_DEFAULT_SIZE = 64;
 /** The size a character dropped on empty canvas starts at. */
 export const FREE_CHARACTER_SIZE = 90;
 /** People stand taller than an icon. */
-const standsTall = (id: string): boolean => isFigure(id) || isPersonCharacter(id);
+const standsTall = (id: string): boolean => isBuilding(currentCharacterId(id)) || isPersonCharacter(id);
 export const freeCharacterSize = (id: string): number => (standsTall(id) ? 160 : FREE_CHARACTER_SIZE);
 
 /** Pencil on a light board, chalk on a dark one. */
@@ -234,7 +234,7 @@ export class CharacterDirector {
       const full = !action?.from ? whole(action?.to) : whole(action.from) + (whole(action.to) - whole(action.from)) * ease(action.t);
       return { mood, image: undefined, person: { ...person, flip: settings.facing === 'left' }, motion: gestured, tall: true, full };
     }
-    return { mood, image: url ? this.image(url) : undefined, motion, tall: standsTall(character), ground: isFigure(character) ? tone.ink : undefined };
+    return { mood, image: url ? this.image(url) : undefined, motion, tall: standsTall(character), ground: isBuilding(currentCharacterId(character)) ? tone.ink : undefined };
   }
 }
 

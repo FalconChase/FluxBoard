@@ -7,6 +7,7 @@ import { BUILTIN_CHARACTERS } from '../skin/characters';
 import type { CustomIconLibrary } from '../skin/customIconLibrary';
 import { NODE_CHARACTER_DEFAULT_SIZE, moodPicture, type ReactiveSettings } from '../skin/reactiveCharacter';
 import { characterShape } from '../skin/people';
+import { currentCharacterId } from '../skin/legacyAssets';
 import { ACTION_LABEL, CHARACTER_ACTIONS, isCharacterAction } from '../core/actions';
 import { imageStates } from '../skin/reactiveSvg';
 import type { SkinConfig } from '../skin/SkinConfig';
@@ -192,7 +193,7 @@ export function ReactiveFields({
           return (
             <div key={m} style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 5 }}>
               <div style={thumbStyle}>{url && <img src={url} alt={m} style={{ width: 30, height: 30, objectFit: 'contain' }} />}</div>
-              <select value={slots[m] ?? ''} style={{ ...inputStyle, flex: 1, minWidth: 0 }} title={`Picture shown when ${MOOD_LABEL[m]}`} onChange={(e) => setSlot(m, e.target.value)}>
+              <select value={currentCharacterId(slots[m] ?? '')} style={{ ...inputStyle, flex: 1, minWidth: 0 }} title={`Picture shown when ${MOOD_LABEL[m]}`} onChange={(e) => setSlot(m, e.target.value)}>
                 <option value="">{MOOD_LABEL[m]}: from main</option>
                 <PictureOptions library={library} />
               </select>
@@ -235,7 +236,7 @@ export function NodeCharacterFields({
   return (
     <div style={{ marginBottom: 10 }}>
       <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
-        <select value={current?.character ?? ''} style={{ ...inputStyle, flex: 1, minWidth: 0 }} onChange={(e) => choose(e.target.value)}>
+        <select value={currentCharacterId(current?.character ?? '')} style={{ ...inputStyle, flex: 1, minWidth: 0 }} onChange={(e) => choose(e.target.value)}>
           <option value="">None</option>
           <PictureOptions library={library} />
         </select>

@@ -3,10 +3,11 @@ import { AnnotationLayer } from '../../app/annotationLayer';
 import { BUILTIN_CHARACTERS, isBuiltinCharacter } from '../characters';
 import { CustomIconLibrary } from '../customIconLibrary';
 import { LEGACY_CHARACTERS } from '../legacyAssets';
+import { characterShape } from '../people';
 import { findPicture, isMultiState } from '../reactiveCharacter';
 import { SkinConfig } from '../SkinConfig';
 
-describe('removed cartoon art', () => {
+describe('removed art', () => {
   const library = new CustomIconLibrary();
 
   it('is gone from every built-in list', () => {
@@ -21,15 +22,17 @@ describe('removed cartoon art', () => {
     }
   });
 
-  it('a saved node character is renamed, per-mood pictures too', () => {
+  it('keeps the saved id, so the stand-in can be improved later', () => {
     const skin = new SkinConfig();
-    skin.setNodeCharacter('n', { character: 'builtin-trader', slots: { sad: 'builtin-piggy' } });
-    expect(skin.getNodeCharacter('n')).toMatchObject({ character: 'builtin-investor', slots: { sad: 'builtin-bank' } });
+    skin.setNodeCharacter('n', { character: 'builtin-sam', slots: { sad: 'builtin-piggy' } });
+    expect(skin.getNodeCharacter('n')).toMatchObject({ character: 'builtin-sam', slots: { sad: 'builtin-piggy' } });
+    const layer = new AnnotationLayer();
+    layer.add({ id: 'a', position: { x: 0, y: 0 }, kind: 'custom', customIconId: 'builtin-investor' });
+    expect(layer.get('a')).toMatchObject({ customIconId: 'builtin-investor' });
   });
 
-  it('a saved character on the canvas is renamed', () => {
-    const layer = new AnnotationLayer();
-    layer.add({ id: 'a', position: { x: 0, y: 0 }, kind: 'custom', customIconId: 'builtin-piggy', reactive: { slots: { happy: 'builtin-trader' } } });
-    expect(layer.get('a')).toMatchObject({ customIconId: 'builtin-bank', reactive: { slots: { happy: 'builtin-investor' } } });
+  it('every removed person can act, as a jointed figure', () => {
+    for (const id of ['builtin-investor', 'builtin-saver', 'builtin-founder', 'builtin-sam', 'builtin-trader']) expect(characterShape(id)).toBe('line-stand');
+    expect(characterShape('builtin-piggy')).toBeUndefined();
   });
 });

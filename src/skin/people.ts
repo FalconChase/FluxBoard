@@ -1,6 +1,7 @@
 import { MOODS, type Mood } from '../core/nodes/mood';
 import type { CustomIconDef } from './customIconLibrary';
 import { svgToDataUrl, type Tone } from './reactiveSvg';
+import { currentCharacterId } from './legacyAssets';
 import { GROUND, PERSON_POSES, REST, characterRig, joints, travellerRig, type Gait, type P, type PersonPose, type Rig, type Segment } from './peopleRig';
 
 /**
@@ -134,10 +135,15 @@ const pack = (style: PersonStyle): CustomIconDef[] =>
 export const PICTOGRAM_CHARACTERS: readonly CustomIconDef[] = pack('picto');
 export const LINE_CHARACTERS: readonly CustomIconDef[] = pack('line');
 
-export const isPersonCharacter = (id: string): boolean => id.startsWith('builtin-') && isPersonShape(id.slice('builtin-'.length));
+/** The shape a placed character draws, if it is one of these (or an id of
+ * removed art that one of these now stands in for). */
+export function characterShape(id: string): PersonShape | undefined {
+  const current = currentCharacterId(id);
+  const shape = current.startsWith('builtin-') ? current.slice('builtin-'.length) : '';
+  return isPersonShape(shape) ? shape : undefined;
+}
 
-/** The shape a placed character draws, if it is one of these. */
-export const characterShape = (id: string): PersonShape | undefined => (isPersonCharacter(id) ? (id.slice('builtin-'.length) as PersonShape) : undefined);
+export const isPersonCharacter = (id: string): boolean => characterShape(id) !== undefined;
 
 /* ------------------------------------------------------------------ canvas */
 
